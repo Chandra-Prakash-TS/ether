@@ -458,6 +458,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			for i, t := range items {
 				if full, ok := byRemote[t.Key]; ok {
 					full.SearchScore = t.SearchScore
+					full.SearchOutside = t.SearchOutside
 					full.SearchExactName = t.SearchExactName
 					full.SearchOutside = t.SearchOutside
 					items[i] = full
@@ -972,6 +973,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		}
 		tailAnswered = tailAnswers(tail, scores)
 		if len(tail) > 0 {
+			liftKnownTitles(out)
 			out = mergeTailHits(out, tail, scores, limit)
 			for _, t := range out {
 				seen[t.Key] = true
@@ -1165,7 +1167,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			t.SearchScore = searchRemoteOnly + popularityPrior(t.Popularity, t.VoteCount)
 		}
 		if !inLibrary(t.Key) {
-			t.SearchScore = outsideScore(t.SearchScore)
+			t.SearchScore, t.SearchOutside = outsideScore(t.SearchScore), true
 		}
 		if tailKeys[t.Key] {
 			// TMDB's summary of a tail hit: its display title, date,

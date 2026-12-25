@@ -72,14 +72,15 @@ const attemptStalled = "stalled"
 // are equal say that nothing moved. The zero Motion says nothing: the item was
 // not asked for.
 type Motion struct {
-	State    string // one of the three below
+	State    string // one of those below
 	Told     bool   // Progress is known
 	Progress int64  // in millionths of a percent
 }
 
 const (
 	MotionTransferring = "transferring" // it has its turn
-	MotionWaiting      = "waiting"      // for a slot, for its metadata, paused
+	MotionQueued       = "queued"       // for its turn, or paused: it can stand there for as long as it takes
+	MotionWaiting      = "waiting"      // for its metadata
 	MotionUnknown      = "unknown"      // the account does not say
 )
 
@@ -105,8 +106,13 @@ func (t transfer) next(m Motion, at int64) (transfer, bool) {
 	return t, true
 }
 
-// stalled reports that the item has not moved for long enough at at.
+// stalled reports that the item has not moved for long enough at at. One whose turn has
+// not come never does: with a full account every queued add would be given up, and the
+// next one queued behind it.
 func (t transfer) stalled(at int64) bool {
+	if t.State == MotionQueued {
+		return false
+	}
 	limit := stallState
 	if t.Told && t.State == MotionTransferring {
 		limit = stallProgress

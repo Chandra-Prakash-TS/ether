@@ -395,6 +395,9 @@ func (p *pass) findNZB(ctx context.Context, j keep.Job, r core.Release) (vault.K
 // right before the request leaves, and stays whatever became of it. Only an
 // answer that asks to wait lets it leave again.
 func (p *pass) fetchNZB(ctx context.Context, j keep.Job, r core.Release) (vault.Key, nzbEnd) {
+	if !p.on() {
+		return "", nzbEnd{err: keep.ErrOff}
+	}
 	g := p.Store.NewGrabFor(j)
 	key, err := p.Usenet.Fetch(core.WithKeepGrab(ctx, g), r)
 	// What follows is about a download that was made: it is written even when

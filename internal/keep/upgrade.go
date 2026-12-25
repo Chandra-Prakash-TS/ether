@@ -120,7 +120,8 @@ var (
 	// pin does: it is not replaced, and there is no pick to drop.
 	ErrChosen = fmt.Errorf("keep: the title's copy is chosen: %w", ErrPicked)
 
-	// ErrOff is the answer of a comparison while Keep is switched off.
+	// ErrOff is the answer of a comparison while Keep is switched off, and of a request
+	// that a running step wants to send then.
 	ErrOff = errors.New("keep is off")
 
 	errNoCopy = errors.New("keep: the title has no copy to replace")

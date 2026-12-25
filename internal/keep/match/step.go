@@ -35,6 +35,7 @@ type Sources struct {
 	RemovalStarted  func(context.Context, string, string, string) (bool, error)
 	InstallID       string
 	Download        func() bool
+	On              func() bool // the owner's switch for Keep, asked again right before a request leaves; nil is on
 	Store           *keep.Store
 	Vault           vault.Store
 	StoredPrivate   func(ctx context.Context, hash, releaseID string) (bool, error) // debrid.Service.StoredPrivate

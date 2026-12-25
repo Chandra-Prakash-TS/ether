@@ -62,7 +62,7 @@ func (a *App) initKeep(installID string) {
 			Inventories: a.debrid.KeepInventories, Add: a.debrid.AcquireForKeep,
 			ResumeSelection: a.debrid.ResumeKeepSelection, StoredPrivate: a.storedPrivate, StoredPrivates: storedPrivates,
 			Claim: a.debrid.ReadKeepClaim, RemovalStarted: a.debrid.KeepAdoptionRemovalStarted,
-			InstallID: installID, Download: func() bool { return !a.cfg.Read().Debrid.CachedOnly },
+			InstallID: installID, On: a.keepOn, Download: func() bool { return !a.cfg.Read().Debrid.CachedOnly },
 			RankHeld: a.resolver.RankHeldForKeep, Episodes: a.showEpisodes, Stories: kept.Stories, SearchSeason: a.resolver.SearchSeasonForKeep, Offered: a.resolver.OfferedForKeep, Version: a.resolver.ReviewVersionForKeep, Bars: a.resolver.KeepBars, Better: a.betterForKeep,
 		}
 	}

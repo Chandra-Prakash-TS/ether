@@ -784,11 +784,7 @@ func TestShowLookPlans(t *testing.T) {
 		{"a show's keeps", "keep_reasons_show", showKeepsSQL, []any{"7"}},
 		{"one episode of a show", "keep_members_id", `SELECT ` + memberColumns + ` FROM keep_members WHERE show_id=? AND external_id IN (?)`, []any{7, "tmdb:101"}},
 	})
-	for _, m := range store.MigrationScripts(map[string]int{"keep": showPassStep - 1}) {
-		if m.Component == "keep" && m.Version == showPassStep && (len(m.Statements) != 8 || len(m.Postgres) != 8) {
-			t.Errorf("before listening %d and %d statements", len(m.Statements), len(m.Postgres))
-		}
-	}
+
 }
 
 // What a show keeps is found from its list, and the keep of a binding by its id, also

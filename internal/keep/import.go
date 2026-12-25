@@ -22,19 +22,13 @@ import (
 // and confirms (ImportReady); then the leader looks for the copies, keeps the titles and
 // binds what it found (ImportConfirmed on), and each row goes with its title. Nothing
 // is kept before the confirmation. Once it is given the server is not asked any more.
-const importStep = 53
 
-// ImportStep is the version of Keep's schema every server has to know before there is
-// an import: an older one would search for what a look at the accounts is to find.
-const ImportStep = importStep
-
-func init() {
-	// source is the connection and item the title there. step is how far it is, after_at
-	// until when it is put off and tries how often that was in a row. arr_profile is
-	// the profile it has there, profile the one it gets here, empty for the usual one;
-	// disk that it is brought in though its file is only on a disk. detail is an
-	// ImportTitle.
-	store.Register("keep", importStep, `
+// source is the connection and item the title there. step is how far it is, after_at
+// until when it is put off and tries how often that was in a row. arr_profile is
+// the profile it has there, profile the one it gets here, empty for the usual one;
+// disk that it is brought in though its file is only on a disk. detail is an
+// ImportTitle.
+const importTables = `
 CREATE TABLE keep_imports(
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  source TEXT NOT NULL,
@@ -52,8 +46,7 @@ CREATE TABLE keep_imports(
  UNIQUE(source,item)
 );
 CREATE INDEX keep_imports_step ON keep_imports(step,after_at,id);
-`)
-}
+`
 
 // The steps of a title, in their order.
 const (
@@ -191,7 +184,7 @@ func (s *Store) importReady(ctx context.Context) error {
 	if err := s.showReady(ctx); err != nil {
 		return err
 	}
-	ok, err := s.applied(ctx, "keep", seasonTurnStep, listStep, importStep)
+	ok, err := s.applied(ctx, "keep", SchemaStep)
 	if err == nil && !ok {
 		err = ErrPending
 	}

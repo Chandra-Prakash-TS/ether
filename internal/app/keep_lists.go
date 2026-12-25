@@ -133,7 +133,7 @@ func (a *App) storedWatchlist(ctx context.Context, viewer int64) (keep.ListReadi
 }
 
 // keptListNeeds is what is missing before a list can be switched on. A server that
-// knows keep.ShowStep knows lists, and takes what the feeds bring for seasons and for
+// knows keep.SchemaStep knows lists, and takes what the feeds bring for seasons and for
 // films. Without feeds a list would be searched for once and then forgotten.
 func (a *App) keptListNeeds(ctx context.Context) ([]keep.ListNeed, error) {
 	nodes, err := a.cluster.Nodes(ctx)
@@ -152,7 +152,7 @@ func listNeeds(nodes []cluster.Node, keepOn, monitor bool, feeds int, addsOn boo
 		missing = append(missing, keep.ListNeedKeep)
 	}
 	if !slices.ContainsFunc(nodes, func(n cluster.Node) bool { return n.Live }) ||
-		!nodesKnow(nodes, keep.ShowStep) {
+		!nodesKnow(nodes, keep.SchemaStep) {
 		missing = append(missing, keep.ListNeedServers)
 	}
 	if !monitor {

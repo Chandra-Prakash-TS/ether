@@ -475,7 +475,7 @@ func (s Service) ClearPick(ctx context.Context, p Principal, key core.RatingKey)
 func (s Service) pickTx(ctx context.Context, key core.RatingKey, clearing bool, fn func(*Store, *sql.Tx, Keep, []Keep, *Job) error) error {
 	return s.Store.personTx(ctx, func(tx *sql.Tx) error {
 		st := s.Store.WithTx(tx)
-		if ok, err := st.applied(ctx, "keep", 22); err != nil || !ok {
+		if ok, err := st.applied(ctx, "keep", SchemaStep); err != nil || !ok {
 			return cmp.Or(err, ErrPending)
 		}
 		k, err := st.lockTitle(ctx, key, ScopeTitle)
@@ -544,7 +544,7 @@ func (s *Store) revokeChoices(ctx context.Context, keepID int64, key core.Rating
 	if _, err := s.db.ExecContext(ctx, `UPDATE keep_candidates SET choices='[]' WHERE keep_id=? AND title_key=? AND choices<>'[]'`, keepID, key); err != nil {
 		return err
 	}
-	if ok, err := s.applied(ctx, "keep", seasonStep); err != nil || !ok {
+	if ok, err := s.applied(ctx, "keep", SchemaStep); err != nil || !ok {
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE keep_season_candidates SET choices='[]' WHERE keep_id=? AND title_key=? AND choices<>'[]'`, keepID, key)

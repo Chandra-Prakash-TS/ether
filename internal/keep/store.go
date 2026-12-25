@@ -702,7 +702,7 @@ VALUES(?,?,?,?,?,?,1,?,?) ON CONFLICT(title_key,scope,slot) DO UPDATE SET slot=e
 					return err
 				}
 			} else if k.story.Known() {
-				ok, err := s.WithTx(tx).applied(ctx, "keep", renumberStep)
+				ok, err := s.WithTx(tx).applied(ctx, "keep", SchemaStep)
 				if err == nil && ok {
 					_, err = tx.ExecContext(ctx, `UPDATE keep_bindings SET story=? WHERE keep_id=? AND title_key=?`, k.story.id(), got.ID, got.TitleKey)
 				}
@@ -1001,7 +1001,7 @@ func (s *Store) endRows(ctx context.Context, ids []int64) error {
 	if err := s.endLosses(ctx, ids); err != nil {
 		return err
 	}
-	if ok, err := s.applied(ctx, "keep", seasonStep); err != nil {
+	if ok, err := s.applied(ctx, "keep", SchemaStep); err != nil {
 		return err
 	} else if ok {
 		if err := s.lockSeasonEpisodes(ctx, `keep_id`+in, args...); err != nil {

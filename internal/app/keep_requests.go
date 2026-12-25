@@ -17,7 +17,7 @@ import (
 
 // keptRequestsKnown reports whether every live server knows what people ask for.
 func (a *App) keptRequestsKnown(ctx context.Context) (bool, error) {
-	return a.keepKnown(ctx, keep.RequestStep)
+	return a.keepKnown(ctx, keep.SchemaStep)
 }
 
 // viewerActive reports whether a viewer is not switched off. Of one who is gone the

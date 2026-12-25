@@ -88,7 +88,7 @@ func (s Service) UnkeepShow(ctx context.Context, p Principal, key core.RatingKey
 
 // showReady is nil once shows can be kept.
 func (s *Store) showReady(ctx context.Context) error {
-	ok, err := s.applied(ctx, "keep", renumberStep, everHeldStep, showReasonsStep, showPassStep)
+	ok, err := s.applied(ctx, "keep", SchemaStep)
 	if err == nil && !ok {
 		err = ErrPending
 	}
@@ -389,7 +389,7 @@ func (s *Store) showChanged(ctx context.Context, id int64) error {
 	if err := changed(s.db.ExecContext(ctx, `UPDATE keep_titles SET revision=revision+1,looks=looks+1,look_at=? WHERE id=?`, ms(at), id)); err != nil {
 		return err
 	}
-	if turns, err := s.applied(ctx, "keep", seasonTurnStep); err != nil {
+	if turns, err := s.applied(ctx, "keep", SchemaStep); err != nil {
 		return err
 	} else if turns {
 		if _, err := s.askWhere(ctx, at, `show_key=(SELECT title_key FROM keep_titles WHERE id=?)`, id); err != nil {

@@ -381,7 +381,7 @@ func TestListNeeds(t *testing.T) {
 	node := func(live bool, step int) cluster.Node {
 		return cluster.Node{Live: live, Migrations: map[string]int{"keep": step}}
 	}
-	ready := []cluster.Node{node(true, keep.ShowStep), node(false, 1)}
+	ready := []cluster.Node{node(true, keep.SchemaStep), node(false, 1)}
 	for _, tc := range []struct {
 		name    string
 		nodes   []cluster.Node
@@ -392,7 +392,7 @@ func TestListNeeds(t *testing.T) {
 		want    []keep.ListNeed
 	}{
 		{"nothing", ready, true, true, 1, true, nil},
-		{"an older server", append(slices.Clone(ready), node(true, keep.ShowStep-1)), true, true, 1, true, []keep.ListNeed{keep.ListNeedServers}},
+		{"an older server", append(slices.Clone(ready), node(true, keep.SchemaStep-1)), true, true, 1, true, []keep.ListNeed{keep.ListNeedServers}},
 		{"no server", nil, true, true, 1, true, []keep.ListNeed{keep.ListNeedServers}},
 		{"feeds not watched", ready, true, false, 1, true, []keep.ListNeed{keep.ListNeedMonitor}},
 		{"no feed", ready, true, true, 0, true, []keep.ListNeed{keep.ListNeedFeed}},
@@ -532,7 +532,7 @@ func TestListNeedsAFeedThatIsRead(t *testing.T) {
 			t.Fatal(err)
 		}
 		a := &App{db: db, cfg: cfg, log: quietLog(), indexers: fleet, availability: watch,
-			cluster: someNodes{nodes: []cluster.Node{{Live: true, Migrations: map[string]int{"keep": keep.ShowStep}}}}}
+			cluster: someNodes{nodes: []cluster.Node{{Live: true, Migrations: map[string]int{"keep": keep.SchemaStep}}}}}
 		got, err := a.keptListNeeds(t.Context())
 		if err != nil || slices.Contains(got, keep.ListNeedFeed) == tc.feed || slices.Contains(got, keep.ListNeedMonitor) || slices.Contains(got, keep.ListNeedServers) {
 			t.Errorf("%s: %v, %v", tc.name, got, err)

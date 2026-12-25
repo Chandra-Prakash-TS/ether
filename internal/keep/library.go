@@ -39,7 +39,7 @@ func (s *Store) LibraryTitles(ctx context.Context) (map[core.MediaType]LibraryTi
 	type in struct{ kept, here bool }
 	found := map[core.RatingKey]in{}
 	err := s.snapshot(ctx, func(st *Store) error {
-		ok, err := st.applied(ctx, "keep", 25, showReasonsStep)
+		ok, err := st.applied(ctx, "keep", SchemaStep)
 		if ok {
 			var done int64
 			_, done, err = st.listReads(ctx)

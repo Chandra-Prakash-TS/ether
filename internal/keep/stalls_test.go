@@ -537,47 +537,6 @@ func TestPruneExclusions(t *testing.T) {
 	}
 }
 
-// TestStallsBeforeStep: without the tables nothing is asked, remembered or
-// closed, and nothing fails.
-func TestStallsBeforeStep(t *testing.T) {
-	w := newStallWorld(t)
-	ctx := t.Context()
-	for _, column := range []string{"motion", "motion_progress", "motion_since", "motion_readings", "motion_read_at"} {
-		must(w.db.ExecContext(ctx, `ALTER TABLE keep_dispatches DROP COLUMN `+column))
-	}
-	must(w.db.ExecContext(ctx, `DROP TABLE keep_exclusions`))
-	must(w.db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE component='keep' AND version=?`, stallStep))
-	appliedSteps.Range(func(k, _ any) bool {
-		if s := k.(appliedStep); s.version == stallStep {
-			appliedSteps.Delete(k)
-		}
-		return true
-	})
-	j, d := w.follow("a", hashA, "T1", "")
-	for range 8 {
-		w.pass(6 * time.Hour)
-		if !w.read(d, ItemTransfer, "T1", "", at(MotionTransferring, .4)) {
-			t.Fatal("closed")
-		}
-	}
-	if w.read(d, ItemFailed, "T1", "", Motion{}) {
-		t.Error("a failed add stays open")
-	}
-	if a := w.last(j); a.Outcome != attemptFailed || a.Account != "" || !Spent([]Attempt{a}, "rel", hashA) {
-		t.Errorf("attempt %+v: the same job may send it there again", a)
-	}
-	if _, _, err := w.begin("a", hashA); err != nil {
-		t.Error(err)
-	}
-	if more, err := w.s.PruneExclusions(ctx); more || err != nil {
-		t.Error(more, err)
-	}
-	if out, err := w.s.Exclusions(ctx, Job{}, []string{"a"}, []string{hashA}, w.clock.db); len(out) != 0 || err != nil {
-		t.Error(out, err)
-	}
-	check(t, w.s.Arrived(ctx, hashA, []string{"a"}))
-}
-
 // TestExclusions: what a job reads before it asks is what the gate of its
 // add says (excluded).
 func TestExclusions(t *testing.T) {

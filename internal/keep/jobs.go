@@ -289,10 +289,6 @@ func (j Job) active() bool {
 	return j.Status == JobQueued || j.Status == JobRunning || j.Status == JobParked
 }
 
-// jobColumnsStep is the newest keep version jobColumns reads a column of; a
-// read that can run before it waits for it.
-const jobColumnsStep = 21
-
 const jobColumns = `id,keep_id,title_key,keep_revision,binding_revision,batch,kind,status,outcome,reason,adds,tried,attempts,retry_at,owner_node,lease_until,resume_release,wait_until,waiting_since,park,coverage,revision,created_at,updated_at,wait_provider_id,wait_account_fp,COALESCE(flag_at,0),selection_stop,found`
 
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
@@ -375,7 +371,7 @@ func (s *Store) addJob(ctx context.Context, j Job) (Job, error) {
 		rank, value := ``, ``
 		behind := lists // else it has the column's default, if that is there yet
 		if j.Kind == JobPutBack {
-			if behind, err = s.WithTx(tx).applied(ctx, "keep", listStep); err != nil {
+			if behind, err = s.WithTx(tx).applied(ctx, "keep", SchemaStep); err != nil {
 				return err
 			}
 		} else if j.Kind == JobUpgrade { // a person's press, whoever wants the title, or nobody's
@@ -727,7 +723,7 @@ func (s *Store) WalkDueJobs(ctx context.Context, pageSize int, visit func(Job) (
 	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id),0) FROM keep_jobs`).Scan(&last); err != nil {
 		return now, err
 	}
-	if ok, err := s.applied(ctx, "keep", listStep, listRankStep); err != nil {
+	if ok, err := s.applied(ctx, "keep", SchemaStep); err != nil {
 		return now, err
 	} else if !ok {
 		return now, s.walkDue(ctx, "", now, last, pageSize, func(j Job) error { _, err := visit(j); return err })

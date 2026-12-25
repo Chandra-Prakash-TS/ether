@@ -41,7 +41,7 @@ type Imports struct {
 	Prepare func(context.Context)
 	Forget  func()
 	// Profile is Service.ProfileFor, AddsOn as with Lists, Known whether every live server
-	// knows ImportStep.
+	// knows SchemaStep.
 	Profile ProfileFor
 	AddsOn  func() bool
 	Known   func(context.Context) (bool, error)
@@ -176,7 +176,7 @@ func scanImport(row interface{ Scan(...any) error }) (r importRow, err error) {
 // importing are the shows that an import has kept and not bound yet. Nothing is searched
 // for them until then. They are one or two at most: a show goes on before the next is kept.
 func (s *Store) importing(ctx context.Context) (map[core.RatingKey]bool, error) {
-	if ok, err := s.applied(ctx, "keep", importStep); err != nil || !ok {
+	if ok, err := s.applied(ctx, "keep", SchemaStep); err != nil || !ok {
 		return nil, err
 	}
 	var out map[core.RatingKey]bool

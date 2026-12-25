@@ -57,7 +57,7 @@ func (a *App) keptImports(sources func() match.Sources) *runner.Imports {
 
 // keptImportsKnown reports whether every live server knows imports.
 func (a *App) keptImportsKnown(ctx context.Context) (bool, error) {
-	return a.keepKnown(ctx, keep.ImportStep)
+	return a.keepKnown(ctx, keep.SchemaStep)
 }
 
 // loadImported has the catalogue load these seasons of a show, behind what people ask.

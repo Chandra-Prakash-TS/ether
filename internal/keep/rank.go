@@ -55,7 +55,7 @@ var jobRankSQL = `CASE WHEN keep_jobs.kind='` + string(JobPutBack) + `' THEN 1 W
 // ListOnly reports whether only lists want the title of keep id. Its rank then is
 // 1, that of every other 0.
 func (s *Store) ListOnly(ctx context.Context, id int64) (bool, error) {
-	if ok, err := s.applied(ctx, "keep", listStep); err != nil || !ok {
+	if ok, err := s.applied(ctx, "keep", SchemaStep); err != nil || !ok {
 		return false, err
 	}
 	var rank int
@@ -72,7 +72,7 @@ func (s *Store) ListOnly(ctx context.Context, id int64) (bool, error) {
 // was; one at work keeps it, and its lease. up reports whether some job is a
 // person's now that was not before, which is a change to notify of.
 func (s *Store) rerank(ctx context.Context, where string, args ...any) (up bool, err error) {
-	if ok, err := s.applied(ctx, "keep", listStep); err != nil || !ok {
+	if ok, err := s.applied(ctx, "keep", SchemaStep); err != nil || !ok {
 		return false, err
 	}
 	moved := map[bool][]int64{}

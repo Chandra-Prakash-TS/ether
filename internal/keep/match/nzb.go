@@ -20,7 +20,7 @@ type Usenet struct {
 	// Set is the fingerprint of the providers now, "" without any.
 	Set func() string
 	// Known reports whether every live server knows kept NZBs as this one does
-	// (keep.NZBCheckStep); nil for yes. While one does not, no job takes one: that
+	// (keep.SchemaStep); nil for yes. While one does not, no job takes one: that
 	// server may get the job next.
 	Known func(context.Context) (bool, error)
 	// Playing reports that somebody plays on this server.

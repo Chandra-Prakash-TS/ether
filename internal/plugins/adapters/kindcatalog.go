@@ -2255,7 +2255,7 @@ func (c *KindCatalog) FacetsAtLevel(ctx context.Context, lib core.Library, level
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(level) != "" && targetLevel != "" {
+		if (strings.TrimSpace(level) != "" || policy.HasPluginViewerScope()) && targetLevel != "" {
 			var entries []core.FacetValue
 			seen := make(map[int64]bool)
 			for _, fd := range rec.Decl.Fields {

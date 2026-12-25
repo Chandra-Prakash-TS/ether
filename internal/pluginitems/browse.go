@@ -2223,6 +2223,24 @@ func (s *Service) FacetBuckets(ctx context.Context, libraryID core.LibraryID, le
 	if err != nil {
 		return nil, err
 	}
+	if fd, found := fieldsByKey[fieldKey]; found {
+		values, limited, err := s.limitedFacet(ctx, rec, viewerFacet{level: targetLevel, field: fieldKey, people: fd.Type == "people", only: fd.FacetValues}, policy.HasPluginViewerScope(), fieldDrivenWhere, itemArgs)
+		if err != nil {
+			return nil, err
+		}
+		if limited {
+			counts, atLeast := make([]FacetCount, len(values)), map[string]bool{}
+			for i, v := range values {
+				counts[i], atLeast[v.text] = FacetCount{Value: v.text, Count: v.count}, v.atLeast
+			}
+			orderFacetValues(counts, fd.Type, fd.Enum)
+			out := make([]FacetBucket, len(counts))
+			for i, c := range counts {
+				out[i] = FacetBucket{ID: c.Value, Label: c.Value, Count: c.Count, CountLowerBound: atLeast[c.Value]}
+			}
+			return out, nil
+		}
+	}
 	var libTally libraryTallyState
 	if policy.Passive() {
 		libTally, err = s.libraryTally(ctx, libraryID)
@@ -3629,6 +3647,12 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 	if err != nil {
 		return FacetCollectionsPage{}, err
 	}
+	isText := fieldType == "string" || fieldType == "strings" || fieldType == "enum" || fieldType == "bool"
+	limited, isLimited, err := s.limitedFacet(ctx, rec, viewerFacet{level: targetLevel, field: fieldKey, people: fieldType == "people", only: pickerValues, terms: terms},
+		q.Policy.HasPluginViewerScope() && (isText || fieldType == "people"), fieldDrivenWhere, itemArgs)
+	if err != nil {
+		return FacetCollectionsPage{}, err
+	}
 	var libTally libraryTallyState
 	if q.Policy.Passive() {
 		libTally, err = s.libraryTally(ctx, q.LibraryID)
@@ -3639,7 +3663,7 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 	var smallLib bool
 	if q.Policy.Passive() && libTally.active {
 		smallLib = libTally.countFor(targetLevel) <= smallPluginLibraryMax
-	} else {
+	} else if !isLimited {
 		smallLib, err = s.libraryHasAtMostItems(ctx, itemWhere, itemArgs, smallPluginLibraryMax)
 		if err != nil {
 			return FacetCollectionsPage{}, err
@@ -3662,6 +3686,19 @@ func (s *Service) FacetCollections(ctx context.Context, q FacetCollectionsQuery)
 
 	isPG := store.DialectOf(s.db) == store.Postgres
 	switch {
+	case isLimited:
+		slices.SortStableFunc(limited, func(a, b viewerFacetValue) int {
+			if !orderByName && a.count != b.count {
+				return b.count - a.count
+			}
+			return a.byName(b)
+		})
+		page := limited[min(offset, len(limited)):min(offset+limit, len(limited))]
+		for _, v := range page {
+			pageBuckets = append(pageBuckets, FacetBucket{ID: v.text, Label: v.text, Count: v.count, CountLowerBound: v.atLeast})
+			pagePersonIDs, pageRepRefs = append(pagePersonIDs, v.person), append(pageRepRefs, v.ref)
+		}
+		more = offset+limit < len(limited)
 	case !isEnv && !isDateDecade && fieldType == "people":
 		if q.Policy.Passive() && libTally.active {
 			if err := s.requirePersonTallies(ctx, q.LibraryID); err != nil {
@@ -4098,9 +4135,10 @@ SELECT idx, (
 	out := make([]FacetCollection, len(pageBuckets))
 	for i, b := range pageBuckets {
 		out[i] = FacetCollection{
-			ID:    b.ID,
-			Label: b.Label,
-			Count: b.Count,
+			ID:              b.ID,
+			Label:           b.Label,
+			Count:           b.Count,
+			CountLowerBound: b.CountLowerBound,
 		}
 		if i < len(newest) && newest[i] != nil {
 			out[i].NewestItem = newest[i]

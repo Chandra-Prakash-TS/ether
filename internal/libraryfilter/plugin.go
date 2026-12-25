@@ -72,6 +72,9 @@ func (f *Filter) WithPluginViewerScope(predicate string, args []any) *Filter {
 	return out
 }
 
+// HasPluginViewerScope reports whether f has what one viewer may see (WithPluginViewerScope).
+func (f *Filter) HasPluginViewerScope() bool { return f != nil && f.pluginViewerSQL != "" }
+
 func (f *Filter) HasPluginDiscoveryScope() bool {
 	return f != nil && f.pluginDiscoverySQL != ""
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -32,6 +33,35 @@ func TestFirstTablesAreMadeAnewOrGrow(t *testing.T) {
 	if len(made) < 100 || !slices.Equal(made, grown) {
 		t.Errorf("made anew\n%q\nand grown\n%q", made, grown)
 	}
+}
+
+// An older server beside reads the first tables while they are made anew: neither of the
+// two fails, and it goes on with the new ones.
+func TestFirstTablesBesideAnOlderServer(t *testing.T) {
+	db := must(store.OpenMemory(store.WithMigrationCeiling(t.Context(), map[string]int{"keep": SchemaStep - 1})))
+	t.Cleanup(func() { db.Close() })
+	if store.DialectOf(db) != store.Postgres {
+		t.Skip("only PostgreSQL has two servers")
+	}
+	older := must(db.BeginTx(t.Context(), nil))
+	defer older.Rollback()
+	var n int
+	check(t, older.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM keep_holds`).Scan(&n)) // held until its end
+	done := make(chan error, 1)
+	go func() { done <- store.Migrate(t.Context(), db) }()
+	for at := 0; at == 0; {
+		select {
+		case err := <-done:
+			t.Fatalf("the tables were made anew under a reader: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+		check(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND state='active' AND (query LIKE '%LOCK TABLE keep_holds%' OR query LIKE '%DROP TABLE keep_dispatches%') AND query NOT LIKE '%pg_stat_activity%'`).Scan(&at))
+	}
+	const pins = `SELECT COUNT(*) FROM keep_holds h JOIN keep_bindings b ON b.hold_id=h.id`
+	check(t, older.QueryRowContext(t.Context(), pins).Scan(&n))
+	check(t, older.Commit())
+	check(t, <-done)
+	check(t, db.QueryRowContext(t.Context(), pins).Scan(&n))
 }
 
 // tablesOf are the columns and the indexes of Keep's tables, in no order of theirs.

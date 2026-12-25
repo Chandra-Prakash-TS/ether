@@ -470,12 +470,19 @@ func (f pollFeeds) Recent(ctx context.Context, id string, offset, limit int) ([]
 
 // The indexes are built after the server listens, which can take an hour. Feeds are
 // polled meanwhile, but nothing is pruned, and what feeds brought is not known, which is
-// not the same as nothing.
+// not the same as nothing. A torrent that only an old row calls private stays that,
+// though its feed lists it as public meanwhile.
 func TestFedRowsBeforeTheIndexes(t *testing.T) {
 	x := setup(t)
+	t.Cleanup(core.ForgetPrivateHashes)
+	row := lantern("r", "Harbor.Lights.S01E01.1080p.WEB-DL-GRP")
+	row.Private = true
 	x.exec(t, `UPDATE schema_migrations SET component='pending' WHERE component=? AND version=2`, FedRows)
-	x.brings(t, true, lantern("r", "Harbor.Lights.S01E01.1080p.WEB-DL-GRP"))
-	x.exec(t, `UPDATE availability_feed_items SET feed_keys=0`) // as from before the update
+	x.brings(t, true, row)
+	x.asBefore(t)
+	core.ForgetPrivateHashes()
+	row.Private = false
+	x.brings(t, true, row)
 	polled := false
 	x.s.d.Feeds = pollFeeds{x.f, func() { polled = true }}
 	if err := errors.Join(x.s.Cycle(t.Context()), x.s.prune(t.Context())); err != nil || !polled {
@@ -489,8 +496,12 @@ func TestFedRowsBeforeTheIndexes(t *testing.T) {
 	if err := x.s.Cycle(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := x.found(t, 10, fedKeys("Harbor Lights")...); len(got) != 1 {
+	if got := x.found(t, 10, fedKeys("Harbor Lights")...); len(got) != 1 || !got["r"].Private {
 		t.Errorf("once they are there: %+v", got)
+	}
+	core.ForgetPrivateHashes()
+	if private, err := x.s.StoredPrivate(t.Context(), row.InfoHash); err != nil || !private {
+		t.Errorf("private %t, %v", private, err)
 	}
 }
 

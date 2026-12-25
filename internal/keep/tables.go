@@ -14,6 +14,23 @@ DROP TABLE keep_holds;
 DROP TABLE keep_titles;
 `
 
+// lockFirstTables takes all of them or none: another server of the household reads them
+// meanwhile, some of them in one statement and in no one order, and PostgreSQL would end
+// one of the two as a deadlock. It also keeps a row from coming after makeTables looked
+// for one. After ten seconds without a free moment it waits in line like anybody.
+const lockFirstTables = `DO $$
+BEGIN
+ FOR i IN 1..200 LOOP
+  BEGIN
+   LOCK TABLE keep_holds,keep_bindings,keep_titles,keep_routes,keep_reasons,keep_account_reads,keep_jobs,keep_dispatches IN ACCESS EXCLUSIVE MODE NOWAIT;
+   RETURN;
+  EXCEPTION WHEN lock_not_available THEN
+   PERFORM pg_sleep(0.05);
+  END;
+ END LOOP;
+ LOCK TABLE keep_holds,keep_bindings,keep_titles,keep_routes,keep_reasons,keep_account_reads,keep_jobs,keep_dispatches IN ACCESS EXCLUSIVE MODE;
+END $$`
+
 // Of keep_titles: look_at is when a show is looked at next and looks how often that was;
 // narrowed and order_by are told of in showpass.go. version_of is the first row of a
 // title that is kept in a further version (versions.go).

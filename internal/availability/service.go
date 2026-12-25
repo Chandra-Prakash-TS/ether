@@ -619,7 +619,7 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 	verify := seedDiscovery || s.settled()
 	seedDiscovery = s.discoveryDemand.Swap(false) || seedDiscovery
 	_, cfg := s.discoverySnap()
-	// What the feeds bring meanwhile has its keys, and a cached search leaves the old rows alone.
+	// What the feeds bring meanwhile has its keys, and leaves the old rows alone.
 	if _, err := s.keyRows(ctx); err != nil && !benign(err) {
 		s.log.Warn("retained releases were not indexed", "error", err)
 	}

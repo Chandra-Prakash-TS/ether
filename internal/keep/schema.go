@@ -247,6 +247,11 @@ func allTables() string {
 // server listens, and there would be forty. If any of the tables has a row they get the
 // columns that way all the same, and nothing is lost.
 func makeTables(ctx context.Context, tx *sql.Tx, d store.Dialect) error {
+	if d == store.Postgres {
+		if _, err := tx.ExecContext(ctx, lockFirstTables); err != nil {
+			return err
+		}
+	}
 	var used bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM keep_titles) OR EXISTS(SELECT 1 FROM keep_reasons) OR EXISTS(SELECT 1 FROM keep_holds)
  OR EXISTS(SELECT 1 FROM keep_bindings) OR EXISTS(SELECT 1 FROM keep_routes) OR EXISTS(SELECT 1 FROM keep_account_reads)

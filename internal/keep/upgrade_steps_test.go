@@ -115,7 +115,8 @@ func TestUpgradeFromEveryStep(t *testing.T) {
 		drop := `DROP TRIGGER stop_seed`
 		if store.DialectOf(db) == store.Postgres {
 			must(db.ExecContext(t.Context(), `CREATE FUNCTION stop_seed() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$`))
-			must(db.ExecContext(t.Context(), `CREATE TRIGGER stop_seed BEFORE UPDATE OF job_need ON keep_bindings FOR EACH ROW WHEN (NEW.keep_id=500) EXECUTE FUNCTION stop_seed()`))
+			// Not OF job_need: PostgreSQL wants the column there, and SchemaStep adds it.
+			must(db.ExecContext(t.Context(), `CREATE TRIGGER stop_seed BEFORE UPDATE ON keep_bindings FOR EACH ROW WHEN (NEW.keep_id=500) EXECUTE FUNCTION stop_seed()`))
 			drop += ` ON keep_bindings`
 		} else {
 			must(db.ExecContext(t.Context(), `CREATE TRIGGER stop_seed BEFORE UPDATE OF job_need ON keep_bindings WHEN NEW.keep_id=500 BEGIN SELECT RAISE(ABORT,'injected'); END`))

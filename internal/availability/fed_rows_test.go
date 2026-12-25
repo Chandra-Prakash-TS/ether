@@ -468,26 +468,24 @@ func (f pollFeeds) Recent(ctx context.Context, id string, offset, limit int) ([]
 	return f.fakeFeeds.Recent(ctx, id, offset, limit)
 }
 
-// While an upgrade has not built the tables no feed is polled and nothing is
-// pruned, and what feeds brought is not known, which is not the same as nothing.
-func TestFedRowsBeforeTheTables(t *testing.T) {
+// The indexes are built after the server listens, which can take an hour. Feeds are
+// polled meanwhile, but nothing is pruned, and what feeds brought is not known, which is
+// not the same as nothing.
+func TestFedRowsBeforeTheIndexes(t *testing.T) {
 	x := setup(t)
-	x.exec(t, `UPDATE schema_migrations SET component='pending' WHERE component=?`, FedRows)
-	row := lantern("r", "Harbor.Lights.S01E01.1080p.WEB-DL-GRP")
-	x.brings(t, false, row)
-	x.s.d.Feeds = pollFeeds{x.f, func() { t.Error("a feed was polled") }}
-	if err := errors.Join(x.s.Cycle(t.Context()), x.s.prune(t.Context())); err != nil {
-		t.Fatal(err)
+	x.exec(t, `UPDATE schema_migrations SET component='pending' WHERE component=? AND version=2`, FedRows)
+	x.brings(t, true, lantern("r", "Harbor.Lights.S01E01.1080p.WEB-DL-GRP"))
+	x.exec(t, `UPDATE availability_feed_items SET feed_keys=0`) // as from before the update
+	polled := false
+	x.s.d.Feeds = pollFeeds{x.f, func() { polled = true }}
+	if err := errors.Join(x.s.Cycle(t.Context()), x.s.prune(t.Context())); err != nil || !polled {
+		t.Fatalf("polled %t, %v", polled, err)
 	}
 	if n := x.count(t, `SELECT COUNT(*) FROM availability_feed_items WHERE feed_keys=0`); n != 1 {
 		t.Errorf("%d rows", n)
 	}
-	x.unknown(t, "before the tables")
-	if err := x.s.notePrivate(t.Context(), []string{row.InfoHash}); !errors.Is(err, core.ErrSourceUnavailable) {
-		t.Errorf("a private hash that is not stored: %v", err)
-	}
+	x.unknown(t, "before the indexes")
 	x.exec(t, `UPDATE schema_migrations SET component=? WHERE component='pending'`, FedRows)
-	x.s.d.Feeds = x.f
 	if err := x.s.Cycle(t.Context()); err != nil {
 		t.Fatal(err)
 	}

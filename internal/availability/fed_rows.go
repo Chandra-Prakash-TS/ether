@@ -21,9 +21,9 @@ import (
 // the hashes of private torrents for good. A server whose binary does not know
 // it writes rows without a mark and without keys: they count as a feed's and get
 // their keys from the worker (keyRows), as those from before the update do. Until
-// all have them, what feeds brought is not known (FedRows), no feed is polled, no
-// search writes over such a row and none is pruned: it can be the only one that says
-// that a torrent is private.
+// all have them, what feeds brought is not known (FedRows), no search writes over such
+// a row and none is pruned: it can be the only one that says that a torrent is private.
+// Feeds are polled all the same: after an update that wait can take an hour.
 const (
 	FedRows = "availability_fed_rows"
 	// FedRowsStep is the version a server has to know: the columns and tables.

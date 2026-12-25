@@ -2,10 +2,11 @@ package availability
 
 import (
 	"context"
-	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/resolver"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/resolver"
 )
 
 func (c *fakeCatalog) CachedDiscoveryEpisodes(_ context.Context, keys []core.RatingKey) (map[core.RatingKey][]core.Title, error) {

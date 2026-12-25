@@ -619,14 +619,9 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 	verify := seedDiscovery || s.settled()
 	seedDiscovery = s.discoveryDemand.Swap(false) || seedDiscovery
 	_, cfg := s.discoverySnap()
-	// Before anything can take the place of an old row.
-	ready, err := s.keyRows(ctx)
-	if err != nil && !benign(err) {
+	// What the feeds bring meanwhile has its keys, and a cached search leaves the old rows alone.
+	if _, err := s.keyRows(ctx); err != nil && !benign(err) {
 		s.log.Warn("retained releases were not indexed", "error", err)
-	}
-	if seedDiscovery && !ready {
-		s.discoveryDemand.Store(true) // in the next cycle
-		seedDiscovery = false
 	}
 	if seedDiscovery && !s.cacheSeeded {
 		s.backfillConsoleEvidence(ctx)
@@ -635,7 +630,7 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 		}
 		s.cacheSeeded = true
 	}
-	if cfg.Monitor && ready {
+	if cfg.Monitor {
 		live := s.budgets()
 		feeds := s.feedSources()
 		type due struct {

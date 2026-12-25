@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -35,6 +34,7 @@ type compiledFilter struct {
 	allowRatings, denyRatings []string
 	maxRating, minRating      string
 	allowLabels, denyLabels   []string
+	leavesOut                 sharefilter.RatingList // denyRatings
 }
 
 type compiledShare struct {
@@ -149,6 +149,7 @@ func compileFilter(spec string) compiledFilter {
 			}
 		}
 	}
+	out.leavesOut = sharefilter.NewRatingList(out.denyRatings)
 	return out
 }
 
@@ -207,13 +208,10 @@ func ratingCompiledPasses(rating, enf string, f compiledFilter) bool {
 			return false
 		}
 	}
-	if len(f.allowRatings) > 0 && !ratingClausePasses(rating, enf, shareClause{values: f.allowRatings}) {
+	if len(f.allowRatings) > 0 && !sharefilter.RatingsIn(rating, enf, f.allowRatings) {
 		return false
 	}
-	if len(f.denyRatings) > 0 && !ratingClausePasses(rating, enf, shareClause{negate: true, values: f.denyRatings}) {
-		return false
-	}
-	return true
+	return len(f.denyRatings) == 0 || !f.leavesOut.LeavesOut(rating, enf)
 }
 
 func (s *Service) labelCompiledPasses(ctx context.Context, t *core.Title, f compiledFilter) bool {
@@ -357,81 +355,18 @@ func (s *Service) taggedLabelPasses(ctx context.Context, t *core.Title, f compil
 }
 
 func ratingClausePasses(rating, enf string, c shareClause) bool {
-	if c.lte || c.gte {
-		if len(c.values) == 0 {
-			return true
-		}
-		limit := contentrating.EnforceLevelOf(c.values[0])
-		have := contentrating.EnforceLevelOf(enf)
-		if have == contentrating.Unrated {
-			have = contentrating.EnforceLevelOf(rating)
-		}
-		if limit == contentrating.Unrated || have == contentrating.Unrated {
-			return false
-		}
-		if c.lte {
-			return have <= limit
-		}
-		return have >= limit
+	limit := contentrating.EnforceLevelOf(c.values[0])
+	have := contentrating.EnforceLevelOf(enf)
+	if have == contentrating.Unrated {
+		have = contentrating.EnforceLevelOf(rating)
 	}
-	match := ratingValueMatch(rating, enf, c.values, c.negate)
-	if c.negate {
-		return !match
+	if limit == contentrating.Unrated || have == contentrating.Unrated {
+		return false
 	}
-	return match
-}
-
-// ratingValueMatch is sqlMatchRatings (internal/catalog) for one title. A US
-// rating matches another country's by level. Where a stored rating names no
-// country, a list of what stays out takes it for a foreign one and a list of
-// what is let in does not: in doubt the title stays out.
-func ratingValueMatch(rating, enf string, values []string, deny bool) bool {
-	have := strings.TrimSpace(rating)
-	haveLevel := contentrating.EnforceLevelOf(enf)
-	if haveLevel == contentrating.Unrated {
-		haveLevel = contentrating.EnforceLevelOf(have)
+	if c.lte {
+		return have <= limit
 	}
-	country, _, _ := strings.Cut(contentrating.Parse(have).Country, "-")
-	byLevel := have == "" || contentrating.IsNotRated(have) || strings.Contains(have, "/") && country != "US"
-	if deny {
-		byLevel = !contentrating.PlainUS(have)
-	}
-	for _, want := range values {
-		w := strings.TrimSpace(want)
-		if deny && rating == want { // the word itself, also beside a level
-			return true
-		}
-		if isNoneRating(w) {
-			if enf == "" && haveLevel == contentrating.Unrated && (have == "" || contentrating.IsNotRated(have)) {
-				return true
-			}
-			continue
-		}
-		if strings.EqualFold(have, w) {
-			return true
-		}
-		if !byLevel || contentrating.Parse(w).Country != "US" {
-			continue
-		}
-		levels := []contentrating.Level{contentrating.EnforceLevelOf(w)}
-		if levels[0] == contentrating.Unrated {
-			continue
-		}
-		if strings.EqualFold(w, "TV-MA") {
-			// US television has nothing above TV-MA.
-			levels = append(levels, contentrating.Adult)
-		}
-		for _, level := range levels {
-			if haveLevel == level || deny && slices.Contains(contentrating.OverrideLabelsForLevel(level), strings.ToLower(have)) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func isNoneRating(v string) bool {
-	return strings.EqualFold(v, "None") || strings.EqualFold(v, "NR")
+	return have >= limit
 }
 
 func labelClausePasses(t *core.Title, c shareClause) bool {

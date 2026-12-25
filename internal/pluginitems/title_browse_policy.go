@@ -304,6 +304,9 @@ func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePoli
 			args = append(args, int(minimum))
 		}
 	}
+	if len(f.ContentRatings) > 0 || len(f.ExcludeContentRatings) > 0 {
+		conds = append(conds, projectedRatingText(d)+"<>'"+contentrating.UncertifiedAdult+"'")
+	}
 	for _, part := range []struct {
 		values []string
 		deny   bool
@@ -313,9 +316,10 @@ func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePoli
 		if len(part.values) == 0 {
 			continue
 		}
-		match, bind := pluginRatingMatches(d, part.values)
+		match, bind := sharefilter.RatingsInSQL(projectedRating(d), "i.rating_level", part.values)
 		if part.deny {
-			match = "NOT (" + match + ")"
+			match, bind = sharefilter.RatingsOutSQL(projectedRating(d), "i.rating_level", part.values)
+			match = "NOT " + match
 		}
 		conds = append(conds, match)
 		args = append(args, bind...)
@@ -365,29 +369,11 @@ func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePoli
 	return conds, args
 }
 
-func pluginRatingMatches(d store.Dialect, values []string) (string, []any) {
-	var parts []string
-	var args []any
-	display := "COALESCE(NULLIF(trim(" + projectedTextField(d, "contentRating") + "),''),NULLIF(trim(" + projectedTextField(d, "certification") + "),''),NULLIF(trim(" + projectedTextField(d, "mpaa") + "),''),'')"
-	for _, v := range foldProjectionValues(values) {
-		if v == "none" || v == "nr" {
-			parts = append(parts, "(i.rating_level=0 AND i.browse_rating_kind=0)")
-			continue
-		}
-		exact, bind := store.FoldInSQL(d, display, []string{v})
-		args = append(args, bind...)
-		if level := contentrating.EnforceLevelOf(v); level != contentrating.Unrated && contentrating.Parse(v).Country == "US" {
-			exact = "(" + exact + " OR (i.browse_rating_kind<>1 AND i.rating_level=?"
-			args = append(args, int(level))
-			if v == "tv-ma" {
-				exact += " OR i.browse_rating_kind<>1 AND i.rating_level=?"
-				args = append(args, int(contentrating.Adult))
-			}
-			exact += "))"
-		}
-		parts = append(parts, "("+exact+")")
-	}
-	return "(" + strings.Join(parts, " OR ") + ")", args
+// projectedRating is ItemContentRating in SQL, in lower case.
+func projectedRating(d store.Dialect) string { return "LOWER(" + projectedRatingText(d) + ")" }
+
+func projectedRatingText(d store.Dialect) string {
+	return "COALESCE(NULLIF(trim(" + projectedTextField(d, "contentRating") + "),''),NULLIF(trim(" + projectedTextField(d, "certification") + "),''),NULLIF(trim(" + projectedTextField(d, "mpaa") + "),''),'')"
 }
 
 func foldProjectionValues(values []string) []string {

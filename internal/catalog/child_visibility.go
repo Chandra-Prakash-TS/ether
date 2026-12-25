@@ -7,6 +7,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/sharefilter"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -127,12 +128,15 @@ func (c *Catalog) childVisibilityCondsOn(p *core.Filter, e childCols) ([]string,
 		}
 	}
 	if len(p.ContentRatings) > 0 {
-		sql, vals := sqlMatchRatings(rating, rank, p.ContentRatings, false)
+		sql, vals := sharefilter.RatingsInSQL(rating, rank, p.ContentRatings)
 		conds = append(conds, sql)
 		args = append(args, vals...)
 	}
 	if len(p.ExcludeContentRatings) > 0 {
-		sql, vals := sqlMatchRatings(rating, rank, p.ExcludeContentRatings, true)
+		// A rating without a level takes the series' level here, as the title
+		// read by key does, and in no list of what is let in.
+		inherited := "(CASE WHEN " + e.rank + "=0 THEN t.content_rating_rank ELSE " + e.rank + " END)"
+		sql, vals := sharefilter.RatingsOutSQL(rating, inherited, p.ExcludeContentRatings)
 		conds = append(conds, "NOT "+sql)
 		args = append(args, vals...)
 	}

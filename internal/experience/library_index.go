@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/sharefilter"
 )
 
 const maxIndexedExclusions = 2000
@@ -439,7 +440,7 @@ func intersectRatingAllow(a, b []string) ([]string, bool) {
 	var out []string
 	for _, x := range a {
 		enf := contentrating.EnforceRating(x)
-		if matchesFilterRatings(x, enf, b) {
+		if sharefilter.RatingsIn(x, enf, b) {
 			out = append(out, x)
 		}
 	}

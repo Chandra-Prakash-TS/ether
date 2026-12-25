@@ -1,7 +1,6 @@
 package contentrating
 
 import (
-	"slices"
 	"sort"
 	"strings"
 )
@@ -73,35 +72,20 @@ func OverrideLabelsForLevel(lvl Level) []string {
 	return overrideQualifiedByLevel[lvl]
 }
 
-// PlainUSKeys are the American ratings as they are stored without a country,
-// in the form of PlainUSKey. Every other stored rating is another country's,
-// or says too little to tell, and is compared by its level.
-func PlainUSKeys() []string { return plainUSKeys }
+// USKeys are the American film and television ratings of a level in lower case
+// without separators: "nc17", "x", "tvx", "ao".
+func USKeys(level Level) []string { return usKeys[level] }
 
-var plainUSKeys = func() []string {
-	var out []string
+var usKeys = func() map[Level][]string {
+	out := map[Level][]string{}
 	for label, level := range index["US"] {
-		if level != Unrated {
-			out = append(out, strings.ToLower(label))
-		}
+		out[level] = append(out[level], strings.ToLower(label))
 	}
-	sort.Strings(out)
+	for level := range out {
+		sort.Strings(out[level])
+	}
 	return out
 }()
-
-// PlainUSKey folds a stored rating the way a SQL filter can: lower case,
-// without spaces, hyphens, underscores and dots.
-func PlainUSKey(rating string) string {
-	return plainUSFold.Replace(strings.ToLower(strings.TrimSpace(rating)))
-}
-
-var plainUSFold = strings.NewReplacer(" ", "", "-", "", "_", "", ".", "")
-
-// PlainUS reports whether rating is an American one stored without a country.
-func PlainUS(rating string) bool {
-	_, found := slices.BinarySearch(plainUSKeys, PlainUSKey(rating))
-	return found
-}
 
 func normalizeCountryCode(country string) string {
 	c := strings.ToUpper(strings.TrimSpace(country))

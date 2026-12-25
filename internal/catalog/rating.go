@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -196,62 +195,6 @@ func sqlBlockUncertifiedAdult(titleAlias string) string {
 	return titleAlias + `.enforcement_rating<>'` + contentrating.UncertifiedAdult + `' AND ` +
 		titleAlias + `.content_rating_rank<>` + strconv.Itoa(uncertifiedAdultRank) + ` AND NOT (` +
 		titleAlias + `.content_rating_rank=0 AND ` + titleAlias + `.enforcement_rating='' AND ` + adultKeywordsExistsSQL(titleAlias+`.key`) + `)`
-}
-
-// sqlMatchRatings builds a SQL predicate matching values (PlexShare or browse
-// ContentRatings / ExcludeContentRatings) against ratingExpr (normalized
-// lowercase trimmed content_rating) and rankExpr (content_rating_rank).
-// Foreign certifications and display-unrated enforcement overrides match their
-// mapped US enforcement band without conflating US MPAA ("PG") and US TV ("TV-PG").
-// deny says that a match keeps the title out. A stored rating that names no
-// country and is not an American one ("18", "19+") then counts as foreign; in a
-// list of what is let in it does not. In doubt the title stays out.
-// internal/safety's ratingValueMatch is the same rule for one title.
-func sqlMatchRatings(ratingExpr, rankExpr string, values []string, deny bool) (string, []any) {
-	folded := `REPLACE(REPLACE(REPLACE(REPLACE(` + ratingExpr + `,' ',''),'-',''),'_',''),'.','')`
-	unratedExpr := `(` + ratingExpr + `='' OR ` + folded + ` IN ('nr','notrated','unrated'))`
-	byLevel := `(` + unratedExpr + ` OR (` + ratingExpr + ` LIKE '%/%' AND ` + ratingExpr + `<>'n/a' AND ` +
-		ratingExpr + ` NOT LIKE 'us/%' AND ` + ratingExpr + ` NOT LIKE 'us-__/%'))`
-	if deny {
-		byLevel = folded + ` NOT IN (` + sqlQuotedStrings(contentrating.PlainUSKeys()) + `)`
-	}
-	var parts []string
-	var vals []any
-	for _, value := range values {
-		v := strings.TrimSpace(value)
-		if strings.EqualFold(v, "NR") || strings.EqualFold(v, "None") {
-			parts = append(parts, `(`+unratedExpr+` AND `+rankExpr+`=0)`)
-			continue
-		}
-		clause := ratingExpr + `=?`
-		vals = append(vals, strings.ToLower(v))
-		if lvl := contentrating.EnforceLevelOf(v); lvl != contentrating.Unrated && contentrating.Parse(v).Country == "US" {
-			ranks, overrides := `=?`, contentrating.OverrideLabelsForLevel(lvl)
-			vals = append(vals, int(lvl))
-			if strings.EqualFold(v, "TV-MA") {
-				// US TV Parental Guidelines top out at TV-MA (no NC-17 tier),
-				// so foreign 18+/19 TV certifications also match TV-MA.
-				ranks = ` IN (?,?)`
-				vals = append(vals, int(contentrating.Adult))
-				overrides = append(slices.Clone(overrides), contentrating.OverrideLabelsForLevel(contentrating.Adult)...)
-			}
-			match := rankExpr + ranks
-			if len(overrides) > 0 {
-				// Labels whose level this release knows and the stored rank may not.
-				known := ratingExpr + ` IN (` + sqlQuotedStrings(overrides) + `)`
-				if !deny {
-					known = `(` + rankExpr + `=0 AND ` + known + `)`
-				}
-				match = `(` + match + ` OR ` + known + `)`
-			}
-			clause = `(` + clause + ` OR (` + byLevel + ` AND ` + match + `))`
-		}
-		parts = append(parts, clause)
-	}
-	if len(parts) == 0 {
-		return "1=0", nil
-	}
-	return "(" + strings.Join(parts, " OR ") + ")", vals
 }
 
 // Changing the numbering requires a new scale migration that converts the

@@ -19,6 +19,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/sharefilter"
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
@@ -1897,7 +1898,7 @@ func (c *Catalog) browseConditionsWithPerson(ctx context.Context, f core.Filter,
 		conds = append(conds, sqlBlockUncertifiedAdult("t"))
 	}
 	if len(f.ContentRatings) > 0 {
-		sql, vals := sqlMatchRatings("LOWER(TRIM(t.content_rating))", "t.content_rating_rank", f.ContentRatings, false)
+		sql, vals := sharefilter.RatingsInSQL("LOWER(TRIM(t.content_rating))", "t.content_rating_rank", f.ContentRatings)
 		conds = append(conds, sql)
 		args = append(args, vals...)
 	}
@@ -1906,7 +1907,7 @@ func (c *Catalog) browseConditionsWithPerson(ctx context.Context, f core.Filter,
 		for _, v := range f.ExcludeContentRatings {
 			args = append(args, v)
 		}
-		sql, vals := sqlMatchRatings("LOWER(TRIM(t.content_rating))", "t.content_rating_rank", f.ExcludeContentRatings, true)
+		sql, vals := sharefilter.RatingsOutSQL("LOWER(TRIM(t.content_rating))", "t.content_rating_rank", f.ExcludeContentRatings)
 		conds = append(conds, "NOT "+sql)
 		args = append(args, vals...)
 	}

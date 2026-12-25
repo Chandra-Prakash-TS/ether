@@ -78,8 +78,9 @@ func WrittenTitle(s string) string { return strings.Join(normalizeTitleFields(s)
 
 var apostrophes = strings.NewReplacer("'", "", "’", "")
 
-// leadingArticle returns the article that NormalizeTitle leaves out, or the initials
-// that the title begins with.
+// leadingArticle returns the article that NormalizeTitle leaves out, or initials that
+// spell one ("L.A."), which are none. Other initials are a word like any other: "K.G.B."
+// is written "KGB", too.
 func leadingArticle(s string) (article, initials string) {
 	letters := strings.FieldsFunc(apostrophes.Replace(strings.ToLower(s)), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 	n := 0
@@ -90,7 +91,10 @@ func leadingArticle(s string) (article, initials string) {
 		n++
 	}
 	if n > 1 {
-		return "", strings.Join(letters[:n], "")
+		if initials = strings.Join(letters[:n], ""); len(stripLeadingArticle([]string{initials, ""})) > 1 {
+			initials = ""
+		}
+		return "", initials
 	}
 	fields := normalizeTitleFields(s)
 	if len(stripLeadingArticle(fields)) == len(fields) {

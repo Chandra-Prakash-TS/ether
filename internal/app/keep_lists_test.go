@@ -42,6 +42,18 @@ func (l *linkedAccount) WatchlistAccount(context.Context, int64) (string, bool, 
 	return l.name, l.name != "", nil
 }
 
+func keepSwitchedOn(t *testing.T) *config.Store {
+	t.Helper()
+	cfg, err := config.Open(t.TempDir())
+	if err == nil {
+		err = cfg.Update(func(c *config.Config) error { c.Keep.Enabled = true; return nil })
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
 // What Keep is told of a list, and that every way a list changes has it read.
 func TestKeptLists(t *testing.T) {
 	ctx, db := t.Context(), store.OpenTest(t)
@@ -63,7 +75,7 @@ func TestKeptLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &App{db: db, catalog: cat, users: users, log: quietLog()}
+	a := &App{db: db, catalog: cat, users: users, cfg: keepSwitchedOn(t), log: quietLog()}
 	t.Cleanup(a.background.Close)
 	a.keepRunner.Store = keep.NewStore(db, nil)
 	if a.collections, err = collections.New(db, cat, quietLog(), collections.WithOnRebuilt(a.onCollectionRebuilt), collections.WithReader(a.keptListMayChange, func(_ context.Context, id int64) {
@@ -554,7 +566,7 @@ func TestKeptListRefusesPicks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a := &App{db: db, catalog: cat, collections: cols, log: quietLog()}
+	a := &App{db: db, catalog: cat, collections: cols, cfg: keepSwitchedOn(t), log: quietLog()}
 	lib := core.Library{Source: core.LibraryCollection, CollectionID: id, MediaType: core.TypeMovie}
 	for what, err := range map[string]error{"add": a.addLibraryPicks(ctx, lib, []core.RatingKey{film}), "remove": a.removeLibraryPick(ctx, lib, film)} {
 		if got := libErrStatus(err); got != http.StatusConflict || keptListText(err, "Could not") != (errKeptList{}).Error() {

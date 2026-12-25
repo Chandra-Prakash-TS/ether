@@ -62,7 +62,7 @@ func (a *App) maySeeStored(ctx context.Context, viewer int64, key core.RatingKey
 // tellAskers tells each viewer who has alerts switched on, once, that a title they asked
 // for is there or was refused.
 func (a *App) tellAskers(ctx context.Context, push *notify.ViewerPush) error {
-	if a.keepRunner.Store == nil {
+	if a.keepRunner.Store == nil || !a.keepOn() {
 		return nil
 	}
 	return a.keepRunner.Store.TellAskers(ctx, func(ctx context.Context, viewer int64, q keep.OwnRequest) error {

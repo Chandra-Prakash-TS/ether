@@ -264,7 +264,7 @@ type keptLooks struct {
 // waits for nothing: without it the list is read by the hour. However much happens,
 // one goroutine tells of it, and once of a source that changes again meanwhile.
 func (a *App) lookAtKeptList(source string) {
-	if a.keepRunner.Store == nil {
+	if a.keepRunner.Store == nil || !a.keepOn() {
 		return
 	}
 	looks := &a.keepLooks

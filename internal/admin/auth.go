@@ -327,6 +327,7 @@ func (h *Handler) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"ok":                  true,
 		"version":             h.version,
 		"setupComplete":       cfg.SetupComplete,
+		"keep":                cfg.Keep.Enabled,
 		"ownerConfigured":     h.deps.OwnerConfigured != nil && h.deps.OwnerConfigured(r.Context()),
 		"authenticated":       authed,
 		"authRequired":        authRequired,

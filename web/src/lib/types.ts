@@ -1079,6 +1079,8 @@ export interface Bootstrap {
   plexEnabled?: boolean;
   /** True when at least one enabled plugin contributes seasonal themes. */
   hasSeasons?: boolean;
+  /** Whether Keep is switched on. */
+  keep?: boolean;
 }
 export interface ProviderSpeedResult {
   status: string;

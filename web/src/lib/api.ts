@@ -90,6 +90,7 @@ import type {
   UsenetProvider,
 } from "./types";
 import { getLocale, t } from "../i18n";
+import { setKeepShown } from "./keepShown";
 
 export interface SupportDevice {
   id: string;
@@ -568,7 +569,11 @@ function withoutFormerProfiles(config: EtherConfig): EtherConfig {
 export const api = {
   // ---- Bootstrap, sign-in, setup -----------------------------------------
   redeemSetupCode: (code: string) => post<{ ok: boolean }>("/setup/code", { code }),
-  bootstrap: () => apiFetch<Bootstrap>("/bootstrap"),
+  bootstrap: async () => {
+    const boot = await apiFetch<Bootstrap>("/bootstrap");
+    setKeepShown(boot.keep);
+    return boot;
+  },
   localSignIn: (username: string, password: string) =>
     post<{ token: string }>("/auth/local", { username, password }),
   requestOwnerReset: () => post<{ ok: boolean }>("/auth/owner-reset/request"),

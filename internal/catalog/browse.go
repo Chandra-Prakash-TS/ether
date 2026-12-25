@@ -1897,7 +1897,7 @@ func (c *Catalog) browseConditionsWithPerson(ctx context.Context, f core.Filter,
 		conds = append(conds, sqlBlockUncertifiedAdult("t"))
 	}
 	if len(f.ContentRatings) > 0 {
-		sql, vals := sqlMatchRatings("LOWER(TRIM(t.content_rating))", "t.content_rating_rank", f.ContentRatings)
+		sql, vals := sqlMatchRatings("LOWER(TRIM(t.content_rating))", "t.content_rating_rank", f.ContentRatings, false)
 		conds = append(conds, sql)
 		args = append(args, vals...)
 	}
@@ -1906,7 +1906,7 @@ func (c *Catalog) browseConditionsWithPerson(ctx context.Context, f core.Filter,
 		for _, v := range f.ExcludeContentRatings {
 			args = append(args, v)
 		}
-		sql, vals := sqlMatchRatings("LOWER(TRIM(t.content_rating))", "t.content_rating_rank", f.ExcludeContentRatings)
+		sql, vals := sqlMatchRatings("LOWER(TRIM(t.content_rating))", "t.content_rating_rank", f.ExcludeContentRatings, true)
 		conds = append(conds, "NOT "+sql)
 		args = append(args, vals...)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
@@ -373,22 +374,33 @@ func ratingClausePasses(rating, enf string, c shareClause) bool {
 		}
 		return have >= limit
 	}
-	match := ratingValueMatch(rating, enf, c.values)
+	match := ratingValueMatch(rating, enf, c.values, c.negate)
 	if c.negate {
 		return !match
 	}
 	return match
 }
 
-func ratingValueMatch(rating, enf string, values []string) bool {
+// ratingValueMatch is sqlMatchRatings (internal/catalog) for one title. A US
+// rating matches another country's by level. Where a stored rating names no
+// country, a list of what stays out takes it for a foreign one and a list of
+// what is let in does not: in doubt the title stays out.
+func ratingValueMatch(rating, enf string, values []string, deny bool) bool {
 	have := strings.TrimSpace(rating)
 	haveLevel := contentrating.EnforceLevelOf(enf)
 	if haveLevel == contentrating.Unrated {
 		haveLevel = contentrating.EnforceLevelOf(have)
 	}
-	nonUSOrUnratedDisplay := have == "" || contentrating.IsNotRated(have) || contentrating.Parse(have).Country != "US"
+	country, _, _ := strings.Cut(contentrating.Parse(have).Country, "-")
+	byLevel := have == "" || contentrating.IsNotRated(have) || strings.Contains(have, "/") && country != "US"
+	if deny {
+		byLevel = !contentrating.PlainUS(have)
+	}
 	for _, want := range values {
 		w := strings.TrimSpace(want)
+		if deny && rating == want { // the word itself, also beside a level
+			return true
+		}
 		if isNoneRating(w) {
 			if enf == "" && haveLevel == contentrating.Unrated && (have == "" || contentrating.IsNotRated(have)) {
 				return true
@@ -398,15 +410,19 @@ func ratingValueMatch(rating, enf string, values []string) bool {
 		if strings.EqualFold(have, w) {
 			return true
 		}
-		if nonUSOrUnratedDisplay && contentrating.Parse(w).Country == "US" {
-			wantLevel := contentrating.EnforceLevelOf(w)
-			if wantLevel == contentrating.Unrated {
-				continue
-			}
-			if haveLevel == wantLevel {
-				return true
-			}
-			if strings.EqualFold(w, "TV-MA") && haveLevel == contentrating.Adult {
+		if !byLevel || contentrating.Parse(w).Country != "US" {
+			continue
+		}
+		levels := []contentrating.Level{contentrating.EnforceLevelOf(w)}
+		if levels[0] == contentrating.Unrated {
+			continue
+		}
+		if strings.EqualFold(w, "TV-MA") {
+			// US television has nothing above TV-MA.
+			levels = append(levels, contentrating.Adult)
+		}
+		for _, level := range levels {
+			if haveLevel == level || deny && slices.Contains(contentrating.OverrideLabelsForLevel(level), strings.ToLower(have)) {
 				return true
 			}
 		}

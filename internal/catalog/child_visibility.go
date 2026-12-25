@@ -127,12 +127,12 @@ func (c *Catalog) childVisibilityCondsOn(p *core.Filter, e childCols) ([]string,
 		}
 	}
 	if len(p.ContentRatings) > 0 {
-		sql, vals := sqlMatchRatings(rating, rank, p.ContentRatings)
+		sql, vals := sqlMatchRatings(rating, rank, p.ContentRatings, false)
 		conds = append(conds, sql)
 		args = append(args, vals...)
 	}
 	if len(p.ExcludeContentRatings) > 0 {
-		sql, vals := sqlMatchRatings(rating, rank, p.ExcludeContentRatings)
+		sql, vals := sqlMatchRatings(rating, rank, p.ExcludeContentRatings, true)
 		conds = append(conds, "NOT "+sql)
 		args = append(args, vals...)
 	}

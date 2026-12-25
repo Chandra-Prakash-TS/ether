@@ -2296,7 +2296,7 @@ func (c *Catalog) countTitles(ctx context.Context, db *sql.DB, f core.Filter, wh
 	} else if ok {
 		return scope.count(ctx, db)
 	}
-	err = store.ScanRead(ctx, db, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+where, args, &total)
+	err = store.ScanRead(ctx, db, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+forManyTitles(where), args, &total)
 	return total, err
 }
 
@@ -2527,6 +2527,7 @@ func (c *Catalog) facetCountSQL(facet, base string) (string, error) {
 // facetCountFrom counts over the titles of from. with adds the table that
 // holds a facet's values, by title key.
 func (c *Catalog) facetCountFrom(facet, from, base string, with func(table, alias string) string) (string, error) {
+	base = forManyTitles(base)
 	var q string
 	switch facet {
 	case "tag":

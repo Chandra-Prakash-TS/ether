@@ -44,29 +44,13 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 	if s.readDirFn != nil {
 		readFn = s.readDirFn
 	}
-	var raw []os.DirEntry
-	var err error
-	if release, ok := run.acquireCall(ctx); !ok {
-		err = errCallTimedOut
-	} else {
-		// The device slot is released when the listing really returns, so
-		// an abandoned call still counts against the device's I/O limit.
-		raw, err = boundCall(ctx, run.callTimeout(), func() ([]os.DirEntry, error) {
-			defer release()
-			return readFn(abs)
-		})
-		if errors.Is(err, errCallTimedOut) {
-			run.stuck.Add(1)
-		}
-	}
+	raw, err := slotCall(ctx, run, func() ([]os.DirEntry, error) { return readFn(abs) })
 	if err != nil {
-		if errors.Is(err, errCallTimedOut) {
-			run.sum.TimedOut++
-			run.sum.Incomplete = true
-			return nil, nil // the mount is stuck: checkOffline would block too
+		if callGaveUp(err) {
+			return nil, err
 		}
 		if !errors.Is(err, fs.ErrPermission) {
-			if offline, oerr := run.checkOffline(); oerr != nil || offline {
+			if offline, oerr := run.checkOffline(ctx); oerr != nil || offline {
 				return nil, oerr
 			}
 		}
@@ -96,7 +80,10 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 	// proves directory times unreliable on this root.
 	fingerprintMoved := !haveFP || !priorFP.ModTime.Equal(fp.ModTime) || priorFP.EntryCount != fp.EntryCount || priorFP.NamesHash != fp.NamesHash
 
-	ign := run.ignoresFor(rel, diskRel)
+	ign, err := run.ignoresFor(ctx, rel, diskRel)
+	if err != nil {
+		return nil, err
+	}
 	indexed := run.indexedDirs[rel]
 
 	prior, err := s.State.Files(run.root.ID, rel)
@@ -113,6 +100,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 	var changedHere []Entry
 	dirChanged := false
 	dirIncomplete := false
+	fileTimedOut := false
 
 	pre := run.prefetchChildDirs(ctx, rel, abs, raw, ign)
 
@@ -134,15 +122,25 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		var linkTarget string
 		if IsLink(de.Type()) {
 			hasLinks = true
-			if e, ok := run.unchangedLink(childRel, childDiskRel, childAbs, priorByKey); ok && !ign.ignored(childRel, false) {
+			if e, ok := run.unchangedLink(ctx, childRel, childDiskRel, childAbs, priorByKey); ok && !ign.ignored(childRel, false) {
 				currentFiles++
-				if err := run.noteSeen(e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
+				if err := run.noteSeen(ctx, e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
 					return nil, err
 				}
 				continue
 			}
 			run.sum.linksFollowed++
-			resolved, err := run.links.ResolveForScan(childAbs)
+			resolved, err := run.resolve(ctx, childAbs)
+			var st os.FileInfo
+			serr := err
+			if err == nil {
+				st, serr = mountCall(ctx, run, func() (os.FileInfo, error) { return os.Stat(resolved) })
+			}
+			if callGaveUp(serr) {
+				dirIncomplete, fileTimedOut = true, true
+				seen[childRel], presentSubs[childRel] = true, true
+				continue
+			}
 			if err != nil {
 				run.skipLink(childRel, resolved, err)
 				if !errors.Is(err, ErrLinkOutside) {
@@ -153,7 +151,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 				continue
 			}
 			linkTarget = resolved
-			if st, serr := os.Stat(resolved); serr == nil && st.IsDir() {
+			if serr == nil && st.IsDir() {
 				isDir = true
 			}
 		}
@@ -182,13 +180,13 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 			}
 			isDisc, discUnreadable := probe.isDisc, probe.discUnreadable
 			if isDisc {
-				e, serr := run.entryFor(childRel, childDiskRel, statAbs, Disc)
+				e, serr := run.entryFor(ctx, childRel, childDiskRel, statAbs, Disc)
 				if serr != nil {
 					dirIncomplete = true
 					seen[childRel] = true
 					continue
 				}
-				if err := run.noteSeen(e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
+				if err := run.noteSeen(ctx, e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
 					return nil, err
 				}
 				currentFiles++
@@ -225,14 +223,17 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		} else if !own {
 			continue
 		}
-		e, serr := run.entryFor(childRel, childDiskRel, childAbs, kind)
+		e, serr := run.entryFor(ctx, childRel, childDiskRel, childAbs, kind)
 		if serr != nil {
 			dirIncomplete = true
 			_, managed := indexed[childRel]
-			seen[childRel] = !managed
+			seen[childRel] = !managed || callGaveUp(serr)
+			if errors.Is(serr, errCallTimedOut) {
+				fileTimedOut = true
+			}
 			if !errors.Is(serr, fs.ErrNotExist) {
 				if !errors.Is(serr, fs.ErrPermission) {
-					if offline, oerr := run.checkOffline(); oerr != nil || offline {
+					if offline, oerr := run.checkOffline(ctx); oerr != nil || offline {
 						return nil, oerr
 					}
 				}
@@ -240,9 +241,15 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 			continue
 		}
 		currentFiles++
-		if err := run.noteSeen(e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
+		if err := run.noteSeen(ctx, e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
 			return nil, err
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if fileTimedOut {
+		run.sum.TimedOut++
 	}
 	for rel, file := range indexed {
 		if run.managed {
@@ -263,7 +270,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 				e.Size, e.Key, e.ModTime = old.Size, old.Key, old.ModTime
 			}
 		}
-		if err := run.noteSeen(e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
+		if err := run.noteSeen(ctx, e, priorByKey, seen, &dirChanged, &changedHere); err != nil || run.offline {
 			return nil, err
 		}
 	}
@@ -283,7 +290,7 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 		}
 	}
 	if len(missingHere) > 0 || len(vanishedSubs) > 0 {
-		if offline, oerr := run.checkOffline(); oerr != nil || offline {
+		if offline, oerr := run.checkOffline(ctx); oerr != nil || offline {
 			return nil, oerr
 		}
 	}
@@ -327,12 +334,12 @@ func (run *scanRun) listAndDiff(ctx context.Context, rel, diskRel, abs string, d
 // entry when it is still the recorded one: same file key, size and time.
 // Following every folder of an unchanged link again made up most of a poll.
 // Anything else, a link that cannot be read included, takes the full check.
-func (run *scanRun) unchangedLink(rel, diskRel, abs string, prior map[string]Entry) (Entry, bool) {
+func (run *scanRun) unchangedLink(ctx context.Context, rel, diskRel, abs string, prior map[string]Entry) (Entry, bool) {
 	p, known := prior[rel]
 	if !run.linksChecked || !known || p.Kind == Disc || p.Key.IsZero() || p.Kind != kindOf(path.Base(diskRel)) {
 		return Entry{}, false
 	}
-	e, err := run.entryFor(rel, diskRel, abs, p.Kind)
+	e, err := run.entryFor(ctx, rel, diskRel, abs, p.Kind)
 	if err != nil || e.Key != p.Key || e.Size != p.Size || !e.ModTime.Equal(p.ModTime) || e.DiskRelPath != p.DiskRelPath {
 		return Entry{}, false
 	}
@@ -340,7 +347,7 @@ func (run *scanRun) unchangedLink(rel, diskRel, abs string, prior map[string]Ent
 }
 
 // noteSeen compares a current entry with its prior record.
-func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[string]bool, dirChanged *bool, changed *[]Entry) error {
+func (run *scanRun) noteSeen(ctx context.Context, e Entry, priorByKey map[string]Entry, seen map[string]bool, dirChanged *bool, changed *[]Entry) error {
 	seen[e.RelPath] = true
 	p, known := priorByKey[e.RelPath]
 	e.IndexedFile = run.indexedDirs[slashClean(path.Dir(e.RelPath))][e.RelPath]
@@ -358,7 +365,13 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 	if known && run.sum.Status.SameStorage && !e.VerifiedRootVolume && p.Key.SameIndexOnDifferentVolume(e.Key) {
 		// The root may have remounted after the scan started. Verify the
 		// new volume before applying the same-index exception.
-		if offline, err := run.checkOffline(); offline || err != nil {
+		offline, err := run.checkOffline(ctx)
+		if errors.Is(err, errCallTimedOut) {
+			run.pendingInDir++ // look at this folder again
+			run.sum.Incomplete = true
+			return nil
+		}
+		if offline || err != nil {
 			return err
 		}
 		e.VerifiedRootVolume = e.Key.Volume == run.sum.Status.FileKeyVolume
@@ -372,7 +385,7 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 		// Save a baseline on local storage while the source still exists.
 		// A later copy has a different file key and may outlive this path.
 		if _, ok := run.s.State.(contentIdentityState); ok && e.IndexRevision == "" && !run.sum.Status.DeferMediaProbe && e.canSample() {
-			run.sampleEntry(&e, false)
+			run.sampleEntry(ctx, &e, false)
 		}
 		*changed = append(*changed, e)
 	} else {
@@ -384,7 +397,7 @@ func (run *scanRun) noteSeen(e Entry, priorByKey map[string]Entry, seen map[stri
 
 // sampleEntry gathers optional evidence for a move. An unreadable sample
 // leaves reconciliation free to use the listing and file key.
-func (run *scanRun) sampleEntry(e *Entry, plausibleMove bool) {
+func (run *scanRun) sampleEntry(ctx context.Context, e *Entry, plausibleMove bool) {
 	if run.callTimeout() > 0 {
 		// Network root: only a plausible move is worth reading for (a
 		// non-move sample is kept for local volumes only). The read is
@@ -393,13 +406,8 @@ func (run *scanRun) sampleEntry(e *Entry, plausibleMove bool) {
 		if !plausibleMove {
 			return
 		}
-		release, ok := run.acquireCall(context.Background())
-		if !ok {
-			return
-		}
 		cp := *e
-		got, err := boundCall(context.Background(), run.callTimeout(), func() (string, error) {
-			defer release()
+		got, err := slotCall(ctx, run, func() (string, error) {
 			abs := filepath.Join(run.root.Path, filepath.FromSlash(entryDiskPath(cp)))
 			f, err := run.links.Open(abs)
 			if err != nil {
@@ -408,9 +416,6 @@ func (run *scanRun) sampleEntry(e *Entry, plausibleMove bool) {
 			defer f.Close()
 			return sampleContent(f, abs, cp)
 		})
-		if errors.Is(err, errCallTimedOut) {
-			run.stuck.Add(1)
-		}
 		if err == nil {
 			e.ContentSample = got
 		}
@@ -547,29 +552,29 @@ func (run *scanRun) settled(e Entry) bool {
 	return false
 }
 
-func (run *scanRun) entryFor(rel, diskRel, abs string, kind Kind) (Entry, error) {
-	release, ok := run.acquireCall(context.Background())
-	if !ok {
-		return Entry{}, errCallTimedOut
+func (run *scanRun) entryFor(ctx context.Context, rel, diskRel, abs string, kind Kind) (Entry, error) {
+	type observed struct {
+		os.FileInfo
+		key FileKey
+		mod time.Time
 	}
-	st, err := boundCall(context.Background(), run.callTimeout(), func() (os.FileInfo, error) {
-		defer release()
-		return os.Stat(abs)
+	st, err := slotCall(ctx, run, func() (observed, error) {
+		info, err := run.s.stat(abs)
+		if err != nil {
+			return observed{}, err
+		}
+		o := observed{FileInfo: info, key: fileKeyOf(abs, info), mod: info.ModTime()}
+		if info.IsDir() && kind == Disc {
+			o.mod = discModTime(abs, o.mod)
+		}
+		return o, nil
 	})
 	if err != nil {
-		if errors.Is(err, errCallTimedOut) {
-			run.stuck.Add(1)
-		}
 		return Entry{}, err
 	}
-	key := fileKeyOf(abs, st)
-	size := st.Size()
-	mod := st.ModTime()
+	key, size, mod := st.key, st.Size(), st.mod
 	if st.IsDir() {
 		size = 0
-		if kind == Disc {
-			mod = discModTime(abs, mod)
-		}
 	}
 	return Entry{
 		RootID: run.root.ID, RelPath: rel, DiskRelPath: diskRel,
@@ -633,17 +638,10 @@ type childDirProbe struct {
 	timedOut               bool
 }
 
-func (run *scanRun) statFn() func(string) (os.FileInfo, error) {
-	if run.s.statDirFn != nil {
-		return run.s.statDirFn
-	}
-	return os.Stat
-}
-
 // probeChildDir runs the disc check and the loop-detection stat for one
 // subdirectory, holding a device slot and bounded like the listing.
 func (run *scanRun) probeChildDir(ctx context.Context, abs string) childDirProbe {
-	stat := run.statFn()
+	stat := run.s.stat
 	if run.class != ClassNetwork {
 		// Local devices: unchanged, sequential and unbounded.
 		var p childDirProbe
@@ -653,12 +651,7 @@ func (run *scanRun) probeChildDir(ctx context.Context, abs string) childDirProbe
 		}
 		return p
 	}
-	release, ok := run.acquireCall(ctx)
-	if !ok {
-		return childDirProbe{timedOut: ctx.Err() == nil, stErr: errCallTimedOut}
-	}
-	p, err := boundCall(ctx, run.callTimeout(), func() (childDirProbe, error) {
-		defer release()
+	p, err := slotCall(ctx, run, func() (childDirProbe, error) {
 		var p childDirProbe
 		p.isDisc, p.discUnreadable = discDirStatusWith(stat, abs)
 		if !p.isDisc {
@@ -667,9 +660,6 @@ func (run *scanRun) probeChildDir(ctx context.Context, abs string) childDirProbe
 		return p, nil
 	})
 	if err != nil {
-		if errors.Is(err, errCallTimedOut) {
-			run.stuck.Add(1)
-		}
 		return childDirProbe{timedOut: errors.Is(err, errCallTimedOut), stErr: err}
 	}
 	return p
@@ -677,17 +667,21 @@ func (run *scanRun) probeChildDir(ctx context.Context, abs string) childDirProbe
 
 // acquireCall takes a device slot for one bounded call. It fails at once
 // when the run has given up on the mount, and after the call bound when
-// abandoned calls hold every slot.
-func (run *scanRun) acquireCall(ctx context.Context) (func(), bool) {
+// abandoned calls hold every slot. The end of the scan is returned as such.
+func (run *scanRun) acquireCall(ctx context.Context) (func(), error) {
 	if run.mountGivenUp() {
-		return nil, false
+		return nil, errCallTimedOut
 	}
 	release, ok := run.s.acquireWithin(ctx, run.device, run.class, run.callTimeout())
-	if !ok && ctx.Err() == nil {
-		// No slot came free: calls that never returned hold them all.
-		run.stuck.Add(1)
+	if ok {
+		return release, nil
 	}
-	return release, ok
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// No slot came free: calls that never returned hold them all.
+	run.stuck.Add(1)
+	return nil, errCallTimedOut
 }
 
 // prefetchChildDirs probes a network directory's plain subdirectories in

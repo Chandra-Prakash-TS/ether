@@ -364,24 +364,28 @@ type Scanner struct {
 	Yield  func(context.Context) bool
 	Resume func(context.Context) *Rest
 
-	// NetworkCallTimeout bounds one directory listing or directory stat on
-	// a network root (ClassNetwork). A call still running then is left to
-	// finish in the background; the walk skips that directory, marks the
-	// scan Incomplete and goes on, so one stuck mount call cannot stop the
-	// whole scan and the matching after it. Defaults to 2 minutes; negative
-	// disables the bound.
+	// NetworkCallTimeout bounds one filesystem call on a network root
+	// (ClassNetwork), and the first look at any root, whose class is only
+	// known after it. A call still running then is left to finish in the
+	// background; the walk skips that directory, marks the scan Incomplete
+	// and goes on, so one stuck mount call cannot stop the whole scan and the
+	// matching after it. Defaults to 2 minutes; negative disables the bound.
 	NetworkCallTimeout time.Duration
 
 	// readDirFn is overridden in tests to inject mid-walk ReadDir errors.
 	readDirFn func(abs string) ([]os.DirEntry, error)
-	// statDirFn is overridden in tests to inject a stuck directory stat.
+	// statDirFn is overridden in tests to inject a stuck stat.
 	statDirFn func(abs string) (os.FileInfo, error)
+	// openIgnoreFn is overridden in tests to inject a stuck ignore file.
+	openIgnoreFn func(abs string) (*os.File, error)
 	// classOverride forces the device class in tests.
 	classOverride DeviceClass
 
 	rootsMu   sync.RWMutex
 	roots     []Root
 	limiter   deviceLimiter
+	stuckMu   sync.Mutex
+	stuckAt   map[string]stuckCall // by path, see rootCall
 	pendingMu sync.Mutex
 	pending   map[string]pendingSample
 	// linkScopes holds, per root, the allowed folders all its links were
@@ -558,7 +562,10 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 	if err != nil {
 		return Summary{}, err
 	}
-	status, online := s.rootOnline(root, rec, haveRec)
+	status, online, err := s.checkRoot(ctx, root, rec, haveRec)
+	if err != nil {
+		return Summary{}, err
+	}
 	if err := s.Sink.RootStatus(status); err != nil {
 		return Summary{Status: status}, err
 	}
@@ -583,7 +590,12 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 			roots = append(roots, registered.Path)
 		}
 	}
-	run.links = NewLinkResolver(roots, paths)
+	run.links = newLinkResolver(roots, paths, func(name string) (string, error) {
+		return rootCall(ctx, s, name, func() (string, error) { return filepath.EvalSymlinks(name) })
+	})
+	if err := ctx.Err(); err != nil {
+		return Summary{Status: status}, err
+	}
 	scope := run.links.scope()
 	s.pendingMu.Lock()
 	// Windows follows folder junctions differently from the resolver.
@@ -694,6 +706,13 @@ func (s *Scanner) scan(ctx context.Context, root Root, onlyDir, onlyDiskRel stri
 		if errors.Is(err, errYield) {
 			return run.interrupt(ctx, &Rest{jobs: append(stack, job)})
 		}
+		if errors.Is(err, errCallTimedOut) {
+			// The mount did not answer for this folder: keep what is stored
+			// for it and do not descend.
+			run.sum.TimedOut++
+			run.sum.Incomplete = true
+			continue
+		}
 		if err != nil {
 			return run.sum, err
 		}
@@ -739,8 +758,10 @@ func (run *scanRun) detectClass(status RootStatus) DeviceClass {
 // checkOffline re-verifies that the root is still online (for example,
 // before emitting Missing or after an I/O error mid-walk). If the root
 // dropped out mid-walk, pending Missing changes are discarded and an
-// offline RootStatus is reported immediately.
-func (run *scanRun) checkOffline() (bool, error) {
+// offline RootStatus is reported immediately. A mount that does not answer is
+// no proof that the root went away: that returns errCallTimedOut, and nothing
+// may be reported as Missing on it.
+func (run *scanRun) checkOffline(ctx context.Context) (bool, error) {
 	if run.offline {
 		return true, nil
 	}
@@ -755,19 +776,12 @@ func (run *scanRun) checkOffline() (bool, error) {
 		st     RootStatus
 		online bool
 	}
-	if run.mountGivenUp() {
-		// A stuck mount is not proof the root went away: keep everything.
-		return false, nil
-	}
-	pr, err := boundCall(context.Background(), run.callTimeout(), func() (probe, error) {
+	pr, err := mountCall(ctx, run, func() (probe, error) {
 		st, online := run.s.rootOnline(run.root, rec, haveRec)
 		return probe{st, online}, nil
 	})
-	if errors.Is(err, errCallTimedOut) {
-		// The check itself did not answer. Report not offline so the walk
-		// goes on; the caller has already marked its folder incomplete.
-		run.stuck.Add(1)
-		return false, nil
+	if err != nil {
+		return false, err
 	}
 	st, online := pr.st, pr.online
 	if online && run.device != "" && st.Device != run.device {
@@ -800,7 +814,7 @@ func ProbeRoot(root Root, record RootRecord) (RootStatus, bool) {
 // can be marked missing. An offline root loses nothing.
 func (s *Scanner) rootOnline(root Root, rec RootRecord, haveRec bool) (RootStatus, bool) {
 	st := RootStatus{RootID: root.ID}
-	info, err := os.Stat(root.Path)
+	info, err := s.stat(root.Path)
 	if err != nil || !info.IsDir() {
 		st.Reason = "the folder is missing or cannot be read"
 		return st, false
@@ -863,11 +877,18 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 		abs = filepath.Join(run.root.Path, filepath.FromSlash(diskRel))
 	}
 	if rel != "" && fromState {
-		resolved, err := run.links.ResolveForScan(abs)
+		resolved, err := run.resolve(ctx, abs)
+		if callGaveUp(err) {
+			return nil, err
+		}
 		if err != nil {
 			// A missing directory retains the normal missing-tree handling.
 			// A dangling link is still present on disk.
-			if info, statErr := os.Lstat(abs); errors.Is(err, ErrLinkOutside) || statErr == nil && IsLink(info.Mode()) {
+			info, statErr := mountCall(ctx, run, func() (os.FileInfo, error) { return os.Lstat(abs) })
+			if callGaveUp(statErr) {
+				return nil, statErr
+			}
+			if errors.Is(err, ErrLinkOutside) || statErr == nil && IsLink(info.Mode()) {
 				run.sum.Incomplete = true
 				run.skipLink(rel, resolved, err)
 				return nil, nil
@@ -875,37 +896,25 @@ func (run *scanRun) visitDir(ctx context.Context, rel, diskRel, abs string, ance
 		} else {
 			abs = resolved
 		}
-		if run.forceDir && (run.forceRel == rel || run.dirs != nil) && run.isAncestorIgnored(rel, diskRel) {
-			return nil, nil
+		if run.forceDir && (run.forceRel == rel || run.dirs != nil) {
+			if ignored, err := run.isAncestorIgnored(ctx, rel, diskRel); err != nil || ignored {
+				return nil, err
+			}
 		}
 	}
-	statFn := os.Stat
-	if s.statDirFn != nil {
-		statFn = s.statDirFn
-	}
-	var info os.FileInfo
-	if run.mountGivenUp() {
-		err = errCallTimedOut
-	} else {
-		info, err = boundCall(ctx, run.callTimeout(), func() (os.FileInfo, error) { return statFn(abs) })
-		if errors.Is(err, errCallTimedOut) {
-			run.stuck.Add(1)
-		}
-	}
+	info, err := mountCall(ctx, run, func() (os.FileInfo, error) { return s.stat(abs) })
 	if err != nil {
-		if errors.Is(err, errCallTimedOut) {
-			run.sum.TimedOut++
-			run.sum.Incomplete = true
-			return nil, nil // the mount is stuck: checkOffline would block too
+		if callGaveUp(err) {
+			return nil, err
 		}
 		if errors.Is(err, fs.ErrNotExist) {
-			if offline, oerr := run.checkOffline(); oerr != nil || offline {
+			if offline, oerr := run.checkOffline(ctx); oerr != nil || offline {
 				return nil, oerr
 			}
 			return nil, run.emitMissingTree(ctx, rel)
 		}
 		if !errors.Is(err, fs.ErrPermission) {
-			if offline, oerr := run.checkOffline(); oerr != nil || offline {
+			if offline, oerr := run.checkOffline(ctx); oerr != nil || offline {
 				return nil, oerr
 			}
 		}
@@ -980,7 +989,7 @@ func (run *scanRun) waitGate(ctx context.Context) error {
 // interrupt stores what the scan has found so far.
 func (run *scanRun) interrupt(ctx context.Context, rest *Rest) (Summary, error) {
 	if run.moves.hasMissing() {
-		if offline, err := run.checkOffline(); offline || err != nil {
+		if offline, err := run.checkOffline(ctx); offline || err != nil && !errors.Is(err, errCallTimedOut) {
 			return run.sum, err
 		}
 	}
@@ -994,10 +1003,17 @@ func (run *scanRun) finish(ctx context.Context) (Summary, error) {
 	if run.offline {
 		return run.sum, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return run.sum, err
+	}
 	// Previously struck files may be confirmed even when this walk
 	// found no new missing files. Recheck the mount in both cases.
 	if run.moves.hasMissing() || run.haveRec || run.device != "" {
-		if offline, oerr := run.checkOffline(); oerr != nil {
+		// The root was there after each listing that found a file missing, so a
+		// mount that stops answering now takes nothing back.
+		if offline, oerr := run.checkOffline(ctx); errors.Is(oerr, errCallTimedOut) {
+			run.sum.Incomplete = true
+		} else if oerr != nil {
 			return run.sum, oerr
 		} else if offline {
 			return run.sum, nil
@@ -1023,6 +1039,11 @@ func (run *scanRun) settleMoves(ctx context.Context) error {
 }
 
 func (run *scanRun) emit(ctx context.Context, c Change) error {
+	// The end of the scan also ends the look at a moved file. Without that look
+	// the move would be told as a new file and a missing one.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	run.batch = append(run.batch, c)
 	run.sum.Changes++
 	if len(run.batch) >= run.s.batchSize() {
@@ -1112,7 +1133,11 @@ func (run *scanRun) callTimeout() time.Duration {
 	if run.class != ClassNetwork {
 		return 0
 	}
-	switch t := run.s.NetworkCallTimeout; {
+	return run.s.networkTimeout()
+}
+
+func (s *Scanner) networkTimeout() time.Duration {
+	switch t := s.NetworkCallTimeout; {
 	case t < 0:
 		return 0
 	case t == 0:
@@ -1151,3 +1176,114 @@ func boundCall[T any](ctx context.Context, timeout time.Duration, fn func() (T, 
 		return zero, ctx.Err()
 	}
 }
+
+// callGaveUp reports an error that says nothing about the file: the mount did
+// not answer in time, or the scan ended.
+func callGaveUp(err error) bool {
+	return errors.Is(err, errCallTimedOut) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// slotCall runs one filesystem call holding a device slot. The slot is released
+// when the call really returns, so an abandoned one still counts against the
+// device's I/O limit.
+func slotCall[T any](ctx context.Context, run *scanRun, fn func() (T, error)) (T, error) {
+	release, err := run.acquireCall(ctx)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	v, err := boundCall(ctx, run.callTimeout(), func() (T, error) {
+		defer release()
+		return fn()
+	})
+	if errors.Is(err, errCallTimedOut) {
+		run.stuck.Add(1)
+	}
+	return v, err
+}
+
+// mountCall is slotCall for the small checks, which take no slot on a local disk.
+func mountCall[T any](ctx context.Context, run *scanRun, fn func() (T, error)) (T, error) {
+	if run.callTimeout() <= 0 {
+		return fn()
+	}
+	return slotCall(ctx, run, fn)
+}
+
+func (run *scanRun) resolve(ctx context.Context, abs string) (string, error) {
+	return mountCall(ctx, run, func() (string, error) { return run.links.ResolveForScan(abs) })
+}
+
+func (s *Scanner) stat(abs string) (os.FileInfo, error) {
+	if s.statDirFn != nil {
+		return s.statDirFn(abs)
+	}
+	return os.Stat(abs)
+}
+
+type stuckCall struct {
+	since    time.Time
+	returned chan struct{}
+}
+
+// stuckRetry is when a root is looked at again although an earlier call there
+// never returned: another mount can have taken its place.
+const stuckRetry = time.Hour
+
+// rootCall bounds a call made before the scan knows the device of path. While one
+// that ran out of time is still there, the next fails at once, so scans of a
+// stuck root don't pile up calls that nobody waits for.
+func rootCall[T any](ctx context.Context, s *Scanner, path string, fn func() (T, error)) (T, error) {
+	s.stuckMu.Lock()
+	if earlier, ok := s.stuckAt[path]; ok {
+		select {
+		case <-earlier.returned:
+			delete(s.stuckAt, path)
+		default:
+			if time.Since(earlier.since) < stuckRetry {
+				s.stuckMu.Unlock()
+				var zero T
+				return zero, errCallTimedOut
+			}
+		}
+	}
+	s.stuckMu.Unlock()
+	returned := make(chan struct{})
+	v, err := boundCall(ctx, s.networkTimeout(), func() (T, error) {
+		defer close(returned)
+		return fn()
+	})
+	if errors.Is(err, errCallTimedOut) {
+		s.stuckMu.Lock()
+		if s.stuckAt == nil {
+			s.stuckAt = make(map[string]stuckCall)
+		}
+		s.stuckAt[path] = stuckCall{since: time.Now(), returned: returned}
+		s.stuckMu.Unlock()
+	}
+	return v, err
+}
+
+// checkRoot is rootOnline for a root whose mount may not answer. Such a root is
+// offline, and loses nothing.
+func (s *Scanner) checkRoot(ctx context.Context, root Root, rec RootRecord, haveRec bool) (RootStatus, bool, error) {
+	var online bool
+	st, err := rootCall(ctx, s, root.Path, func() (RootStatus, error) {
+		st, ok := s.rootOnline(root, rec, haveRec)
+		if !ok {
+			return st, errRootOffline
+		}
+		return st, nil
+	})
+	switch {
+	case err == nil:
+		online = true
+	case errors.Is(err, errCallTimedOut):
+		st = RootStatus{RootID: root.ID, Reason: unverifiedRoot}
+	case !errors.Is(err, errRootOffline):
+		return RootStatus{RootID: root.ID}, false, err
+	}
+	return st, online, nil
+}
+
+var errRootOffline = errors.New("scan: the root is offline")

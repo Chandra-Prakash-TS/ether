@@ -2075,6 +2075,14 @@ func (s *Service) allowTitles(ctx context.Context, v *core.User, titles []core.T
 type parentTitleReader func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 
 func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titles []core.Title, readParents parentTitleReader) ([]core.Title, error) {
+	return s.permittedTitles(ctx, v, titles, readParents, s.d.Visibility.Available)
+}
+
+// permittedTitles applies the viewer's limits to a page, and available to the
+// catalogue titles that pass them. Nil leaves availability to the caller.
+func (s *Service) permittedTitles(ctx context.Context, v *core.User, titles []core.Title, readParents parentTitleReader,
+	available func(context.Context, *core.User, []core.Title) []core.Title,
+) ([]core.Title, error) {
 	if s.d.Visibility.SectionFor == nil {
 		return nil, nil
 	}
@@ -2169,10 +2177,12 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 		}
 		candidates = append(candidates, title)
 	}
-	available := s.d.Visibility.Available(ctx, v, candidates)
+	if available != nil {
+		candidates = available(ctx, v, candidates)
+	}
 	parents := make([]core.RatingKey, 0)
 	seenParent := map[core.RatingKey]bool{}
-	for _, title := range available {
+	for _, title := range candidates {
 		if title.ShowKey != 0 && !seenParent[title.ShowKey] {
 			seenParent[title.ShowKey] = true
 			parents = append(parents, title.ShowKey)
@@ -2204,8 +2214,8 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 			return nil, err
 		}
 	}
-	tmdbOut := make(map[core.RatingKey]core.Title, len(available))
-	for _, title := range available {
+	tmdbOut := make(map[core.RatingKey]core.Title, len(candidates))
+	for _, title := range candidates {
 		if title.ShowKey == 0 {
 			tmdbOut[title.Key] = title
 			continue

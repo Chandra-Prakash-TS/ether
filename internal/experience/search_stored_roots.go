@@ -355,6 +355,9 @@ func (s *Service) searchStoredRoots(ctx context.Context, v *core.User, query str
 	if err := s.hydrateStoredPluginSearchPage(ctx, &page, libs, q); err != nil {
 		return frontend.SearchPage{}, false, true, err
 	}
+	if page.Items, err = s.answerableTitles(ctx, v, page.Items); err != nil {
+		return frontend.SearchPage{}, false, true, err
+	}
 	if err := ctx.Err(); err != nil {
 		return frontend.SearchPage{}, false, true, err
 	}
@@ -363,6 +366,28 @@ func (s *Service) searchStoredRoots(ctx context.Context, v *core.User, query str
 	result.TotalExact = !result.Pending && !page.NoTotal
 	result.Page.TotalExact = result.TotalExact
 	return result, page.Named, true, nil
+}
+
+// answerableTitles is the last check behind every search answer, the one
+// behind lists and pages: SQL has chosen these titles by the viewer's limits,
+// and here each is asked once more. A title turned down leaves its place
+// empty; a total may count it. Whether a new title waits for a release stays
+// with SQL, which knows the library it was found in: the owner's Radarr can
+// have what the catalogue still holds back.
+func (s *Service) answerableTitles(ctx context.Context, v *core.User, titles []core.Title) ([]core.Title, error) {
+	if len(titles) == 0 {
+		return titles, nil
+	}
+	allowed, err := s.permittedTitles(s.preparePageVisibility(ctx, v, titles), v, titles, s.d.CachedGetMany, nil)
+	if err != nil {
+		return nil, err
+	}
+	keep := make(map[core.RatingKey]bool, len(allowed))
+	for i := range allowed {
+		keep[allowed[i].Key] = true
+	}
+	// The titles as search read them, with their places and scores.
+	return slices.DeleteFunc(titles, func(title core.Title) bool { return !keep[title.Key] }), nil
 }
 
 func (s *Service) hydrateStoredPluginSearchPage(ctx context.Context, page *core.CanonicalSearchPage, libs []core.Library, q frontend.ItemQuery) error {

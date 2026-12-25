@@ -134,16 +134,9 @@ func NewRatingList(values []string) RatingList {
 func RatingsOutSQL(rating, level string, values []string) (string, []any) {
 	list := NewRatingList(values)
 	folded := foldRatingSQL(rating)
+	// Most rows have no rating or stand on a level that no value of the list has, so the
+	// spelling, which costs most, is read last. A row without a rating has no spelling.
 	var parts []string
-	var args []any
-	in := quoted(list.words)
-	for _, value := range list.named {
-		in = append(in, "?")
-		args = append(args, value)
-	}
-	if len(in) > 0 {
-		parts = append(parts, folded+" IN ("+strings.Join(in, ",")+")")
-	}
 	if len(list.levels) > 0 {
 		levels := make([]string, len(list.levels))
 		for i, l := range list.levels {
@@ -151,12 +144,29 @@ func RatingsOutSQL(rating, level string, values []string) (string, []any) {
 		}
 		parts = append(parts, "("+level+" IN ("+strings.Join(levels, ",")+") AND "+folded+" NOT IN ("+strings.Join(quoted(ownWords), ",")+"))")
 	}
+	var spelled []string
+	var args []any
+	in := quoted(list.words)
+	for _, value := range list.named {
+		in = append(in, "?")
+		args = append(args, value)
+	}
+	if len(in) > 0 {
+		spelled = append(spelled, folded+" IN ("+strings.Join(in, ",")+")")
+	}
 	if len(list.reasons) > 0 {
 		reasons := make([]string, len(list.reasons))
 		for i, prefix := range list.reasons {
 			reasons[i] = folded + " LIKE '" + prefix + "%'"
 		}
-		parts = append(parts, "(("+rating+" LIKE 'rated%' OR "+rating+" LIKE '% - %') AND ("+strings.Join(reasons, " OR ")+"))")
+		spelled = append(spelled, "(("+rating+" LIKE 'rated%' OR "+rating+" LIKE '% - %') AND ("+strings.Join(reasons, " OR ")+"))")
+	}
+	if len(spelled) > 0 {
+		one := strings.Join(spelled, " OR ")
+		if !slices.Contains(list.named, "") {
+			one = rating + "<>'' AND (" + one + ")"
+		}
+		parts = append(parts, "("+one+")")
 	}
 	if list.unrated {
 		parts = append(parts, level+"=0")

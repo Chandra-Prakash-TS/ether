@@ -375,6 +375,17 @@ var germanSpelling = strings.NewReplacer(
 	"Ä", "Ae", "Ö", "Oe", "Ü", "Ue", "ẞ", "SS",
 )
 
+// GermanSpelling writes title without umlauts and ß, as many German releases
+// do ("München" as "Muenchen"). It is "" for a title without them. Other
+// languages have some of these letters too and nobody spells them so there:
+// a search asks for it only where core.SearchRequest.GermanSpelling says.
+func GermanSpelling(title string) string {
+	if !strings.ContainsAny(title, germanLetters) {
+		return ""
+	}
+	return germanSpelling.Replace(strings.TrimSpace(title))
+}
+
 // TitlesMatch reports whether two raw titles are the same after normalisation.
 func TitlesMatch(a, b string) bool { return readTitle(a).matches(readTitle(b)) }
 
@@ -395,8 +406,8 @@ func withArticleOf(title, first string) string {
 }
 
 // TitleAliases returns alternative search query titles for titles with
-// German spellings, initialisms, explicit subtitles, parenthetical disambiguators
-// or Roman numerals. Ordinary titles return nil so standard searches spend no extra
+// initialisms, explicit subtitles, parenthetical disambiguators or Roman
+// numerals. Ordinary titles return nil so standard searches spend no extra
 // budget hits.
 func TitleAliases(title string) []string {
 	raw := strings.TrimSpace(title)
@@ -417,9 +428,6 @@ func TitleAliases(title string) []string {
 		}
 		seen[k] = true
 		out = append(out, s)
-	}
-	if strings.ContainsAny(raw, germanLetters) {
-		add(germanSpelling.Replace(raw))
 	}
 	if strings.ContainsAny(raw, ".*") {
 		collapsed := collapseDottedInitialisms(raw)

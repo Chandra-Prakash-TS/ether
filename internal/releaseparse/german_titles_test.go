@@ -1,9 +1,6 @@
 package releaseparse
 
-import (
-	"slices"
-	"testing"
-)
+import "testing"
 
 func TestGermanTitleSpellings(t *testing.T) {
 	for _, tc := range []struct{ title, alias string }{
@@ -15,8 +12,11 @@ func TestGermanTitleSpellings(t *testing.T) {
 		{"STRAẞE", "STRASSE"},
 		{"Bären und Löwen", "Baeren und Loewen"},
 	} {
-		if got := TitleAliases(tc.title); !slices.Equal(got, []string{tc.alias}) {
-			t.Errorf("TitleAliases(%q) = %v, want [%s]", tc.title, got, tc.alias)
+		if got := GermanSpelling(tc.title); got != tc.alias {
+			t.Errorf("GermanSpelling(%q) = %q, want %q", tc.title, got, tc.alias)
+		}
+		if got := TitleAliases(tc.title); len(got) != 0 {
+			t.Errorf("TitleAliases(%q) = %v: every server would ask for it", tc.title, got)
 		}
 		if !TitlesMatch(tc.title, tc.alias) || !TitlesMatch(tc.alias, tc.title) {
 			t.Errorf("%q and %q should match in both directions", tc.title, tc.alias)
@@ -28,7 +28,7 @@ func TestGermanTitleSpellings(t *testing.T) {
 	if TitlesMatch("München", "Muenchen 2") || TitlesMatch("Munchen", "Muenchen") {
 		t.Error("matched a sequel or rewrote a plain vowel")
 	}
-	if got := TitleAliases("Muenchen"); len(got) != 0 {
-		t.Errorf("unexpected reverse aliases %v", got)
+	if got := GermanSpelling("Muenchen"); got != "" {
+		t.Errorf("a title without umlauts is also asked for as %q", got)
 	}
 }

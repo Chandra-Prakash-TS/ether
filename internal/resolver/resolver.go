@@ -597,6 +597,7 @@ type Service struct {
 	keepByName           *FormatScorer                    // scorer for a kept copy whose size does not count (keepScale)
 	keepBySize           *FormatScorer                    // and for one whose size does
 	catalogLang          string                           // catalogue metadata language ("en-US"): the server's language
+	germanServer         bool                             // that, or the region, is a German-speaking one
 	debridCachedOnly     bool
 	debridOrder          map[string]int // provider id to its place in the debrid config
 	slowPlaybackPaths    playbackSourcePaths
@@ -911,6 +912,7 @@ func (s *Service) UpdateConfig(cfg config.Config) {
 	s.quality, s.keepUpgrades = withoutUpgrades(cfg.Quality)
 	s.keepFallbacks = fallbackRules(cfg.Quality)
 	s.catalogLang = cfg.Catalog.Language
+	s.germanServer = germanCatalogue(cfg.Catalog)
 	s.debridCachedOnly = cfg.Debrid.CachedOnly
 	s.debridOrder = make(map[string]int, len(cfg.Debrid.Providers))
 	for i, p := range cfg.Debrid.Providers {
@@ -1316,11 +1318,13 @@ func withManualSearch(req core.SearchRequest, terms string) core.SearchRequest {
 func (s *Service) titleSearchRequest(t *core.Title) core.SearchRequest {
 	req := searchRequestFor(t)
 	req.UsenetOnly = usenetOnlyConfigured(s.resolverCfg())
+	req.GermanSpelling = s.germanSpelling(t)
 	return req
 }
 
 func (s *Service) searchRequest(ctx context.Context, t *core.Title) core.SearchRequest {
 	req := searchRequestFor(t)
+	req.GermanSpelling = s.germanSpelling(t)
 	if route, _ := ctx.Value(usenetRoutingKey{}).(*usenetRouting); route != nil {
 		req.UsenetOnly = route.only
 	}

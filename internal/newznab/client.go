@@ -1391,6 +1391,11 @@ func queryTitles(req core.SearchRequest) []string {
 		(req.OriginalTitle == "" || !releaseparse.TitlesMatch(req.EnglishTitle, req.OriginalTitle)) {
 		addClean(req.EnglishTitle)
 	}
+	if req.GermanSpelling {
+		for _, title := range []string{req.Title, req.OriginalTitle, req.EnglishTitle} {
+			addClean(releaseparse.GermanSpelling(title))
+		}
+	}
 	for _, a := range releaseparse.TitleAliases(req.Title) {
 		addClean(a)
 	}

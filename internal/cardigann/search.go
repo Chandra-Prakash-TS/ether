@@ -310,6 +310,11 @@ func (r *Runner) fallbackAttempts(req core.SearchRequest, movieCats, tvCats []in
 	if req.EnglishTitle != "" {
 		addTitle(req.EnglishTitle)
 	}
+	if req.GermanSpelling {
+		for _, title := range []string{req.Title, req.OriginalTitle, req.EnglishTitle} {
+			addTitle(releaseparse.GermanSpelling(title))
+		}
+	}
 	for _, a := range releaseparse.TitleAliases(req.Title) {
 		addTitle(a)
 	}

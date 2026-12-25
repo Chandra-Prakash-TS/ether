@@ -25,7 +25,7 @@ var american = map[string]int{
 	"PG": 2, "TVPG": 2, "TVY7": 2, "TVY7FV": 2, "GP": 2,
 	"PG13": 3, "TV14": 3,
 	"R": 4, "TVMA": 4, "RESTRICTED": 4,
-	"NC17": 5, "X": 5, "XXX": 5, "TVX": 5, "AO": 5, "ADULTSONLY": 5,
+	"NC17": 5, "X": 5, "XXX": 5, "RX": 5, "TVX": 5, "AO": 5, "ADULTSONLY": 5,
 }
 
 // Spelled is Stored in capitals, in small letters and between spaces, too.
@@ -76,7 +76,8 @@ func Stored() []string {
 			add(strings.ReplaceAll(form, "-", "."))
 		}
 	}
-	for _, odd := range []string{"", " ", "NR", "Unrated", "not rated", "Not-Rated", "N/A", "?", "XXX", "PH X", "U/A 16+", "us-ca/R", "xx/18", "zz/unknown", "/18", "18/", "R+", "Exempt from rating", "R for language", "PG‑13"} {
+	for _, odd := range []string{"", " ", "NR", "Unrated", "not rated", "Not-Rated", "N/A", "?", "XXX", "PH X", "U/A 16+", "us-ca/R", "xx/18", "zz/unknown", "/18", "18/", "R+", "Exempt from rating", "R for language", "NC - 17", "TV - MA", "Rx",
+		"Rx - Hentai", "R+ - Mild Nudity", "R - 17+ (violence & profanity)", "PG-13 - Teens 13 or older", "PG - Children", "G - All Ages", "Q - Unknown", "PG‑13"} {
 		add(odd)
 	}
 	return out
@@ -136,8 +137,14 @@ var ages = func() map[string]int {
 	return out
 }()
 
-// plain takes the spelling, "us/" and "Rated … for a reason" off a rating.
+// plain takes the spelling, "us/" and a reason ("Rated … for", "… - ") off a
+// rating.
 func plain(rating string) (word string, rated bool) {
+	if front, _, ok := strings.Cut(rating, " - "); ok {
+		if word, _ := plain(front); american[word] != 0 {
+			return word, true
+		}
+	}
 	word = strings.Map(func(r rune) rune {
 		if strings.ContainsRune(" -_.+", r) {
 			return -1

@@ -45,11 +45,11 @@ func TestRatingsOutByExample(t *testing.T) {
 	for _, tc := range []struct {
 		not, out, in string
 	}{
-		{"NC-17", "NC-17|NC17|NC 17|nc_17|us/NC-17|Rated NC-17|Rated NC-17 for violence|X|AO|TV-X|Rated X|Adults Only|XXX|18|18+|+18|19+|de/18|gb/R18|Rated 18", "R|TV-MA|TVMA|PG-13|G|17|16|de/16|Rated R||NR|Unrated|N/A|?"},
+		{"NC-17", "NC-17|NC17|NC 17|nc_17|us/NC-17|Rated NC-17|Rated NC-17 for violence|X|AO|TV-X|Rated X|Adults Only|XXX|18|18+|+18|19+|de/18|gb/R18|Rated 18|Rx - Hentai|Rx|NC - 17", "R|R - 17+ (violence & profanity)|R+ - Mild Nudity|TV-MA|TVMA|PG-13|G|17|16|de/16|Rated R||NR|Unrated|N/A|?"},
 		{"TV-MA", "TV-MA|TVMA|TV_MA|Rated TV-MA|16|17|18|de/16|de/18|NC-17|X|AO", "R|us/R|Rated R|TV-14|PG-13|12|de/12||NR"},
-		{"R", "R|r|us/R|Rated R|Rated R for language|Restricted|16|17+|de/16", "NC-17|TV-MA|PG-13|18|de/18|PG|Rated PG for language|"},
+		{"R", "R|r|us/R|R - 17+ (violence & profanity)|R+ - Mild Nudity|Rated R|Rated R for language|Restricted|16|17+|de/16", "NC-17|TV-MA|PG-13|18|de/18|PG|Rated PG for language|"},
 		{"PG", "PG|Rated PG|Rated PG for language|6|de/6|gb/PG", "PG-13|Rated PG-13|TV-PG|GP|G|R|12"},
-		{"PG-13", "PG-13|PG13|PG 13|12|de/12", "PG|TV-14|R|G|16"},
+		{"PG-13", "PG-13|PG13|PG 13|PG-13 - Teens 13 or older|12|de/12", "PG|TV-14|R|G|16|PG - Children"},
 		{"NR", "NR|Not Rated|Unrated|N/A||?|Exempt from rating|Rated R", "G|R|18|de/18"},
 		{"None", "NR||?", "PG"},
 		{"18", "18|18+|+18", "16|R|G"},

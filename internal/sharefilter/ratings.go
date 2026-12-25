@@ -17,7 +17,9 @@ import (
 //
 //  1. It is the same rating. Capitals, spaces, hyphens, dots, underscores and
 //     plus signs don't count, nor does "us/" or "Rated" before it: "NC17",
-//     "us/NC-17" and "Rated NC-17 for violence" are NC-17.
+//     "us/NC-17" and "Rated NC-17 for violence" are NC-17. So does a reason
+//     behind a hyphen, as anime lists write it: "R - 17+ (violence)" is R, and
+//     their "Rx - Hentai" is of the adult level.
 //  2. The value is American and the stored rating is another country's, or
 //     names no country ("de/16", "16+"), and both have the same level. For
 //     TV-MA the level above counts as well, because American television has
@@ -34,14 +36,14 @@ import (
 // a rating. Where the two readings differ the title stays out.
 
 // ratingAliases are words sources write for an American rating.
-var ratingAliases = map[string][]string{"r": {"restricted"}, "ao": {"adultsonly"}, "x": {"xxx"}}
+var ratingAliases = map[string][]string{"r": {"restricted"}, "ao": {"adultsonly"}, "x": {"xxx", "rx"}}
 
 // RatingList is what a list of ratings leaves out, in the terms SQL and Go
 // share. All words are folded, see foldRating.
 type RatingList struct {
 	named   []string // the values as given
 	words   []string // American spellings and what this release knows a level of
-	rated   []string // American ratings that may be followed by a reason
+	reasons []string // how an American rating with a reason behind it begins
 	levels  []int    // levels that count for ratings outside ownWords
 	unrated bool
 }
@@ -55,6 +57,7 @@ var ownWords = func() []string {
 		}
 		for _, key := range contentrating.USKeys(level) {
 			out = append(out, key, "us/"+key, "rated"+key)
+			out = append(out, apart(key)...)
 		}
 	}
 	return out
@@ -66,7 +69,8 @@ func NewRatingList(values []string) RatingList {
 	american := func(key string) {
 		for _, word := range append([]string{key}, ratingAliases[key]...) {
 			out.words = append(out.words, word, "us/"+word, "rated"+word)
-			out.rated = append(out.rated, "rated"+word+"for")
+			out.reasons = append(out.reasons, "rated"+word+"for", word+"|")
+			out.words = append(out.words, apart(word)...)
 		}
 	}
 	for _, value := range values {
@@ -79,7 +83,7 @@ func NewRatingList(values []string) RatingList {
 		for _, key := range foldedForms(value) {
 			out.named = append(out.named, key, "us/"+key, "rated"+key)
 		}
-		plain := foldRating(value)
+		plain, _, _ := strings.Cut(foldRating(value), "|")
 		if rest, ok := strings.CutPrefix(plain, "rated"); ok {
 			plain = rest
 		}
@@ -116,7 +120,7 @@ func NewRatingList(values []string) RatingList {
 			}
 		}
 	}
-	for _, list := range []*[]string{&out.named, &out.words, &out.rated} {
+	for _, list := range []*[]string{&out.named, &out.words, &out.reasons} {
 		slices.Sort(*list)
 		*list = slices.Compact(*list)
 	}
@@ -147,12 +151,12 @@ func RatingsOutSQL(rating, level string, values []string) (string, []any) {
 		}
 		parts = append(parts, "("+level+" IN ("+strings.Join(levels, ",")+") AND "+folded+" NOT IN ("+strings.Join(quoted(ownWords), ",")+"))")
 	}
-	if len(list.rated) > 0 {
-		reasons := make([]string, len(list.rated))
-		for i, prefix := range list.rated {
+	if len(list.reasons) > 0 {
+		reasons := make([]string, len(list.reasons))
+		for i, prefix := range list.reasons {
 			reasons[i] = folded + " LIKE '" + prefix + "%'"
 		}
-		parts = append(parts, "("+rating+" LIKE 'rated%' AND ("+strings.Join(reasons, " OR ")+"))")
+		parts = append(parts, "(("+rating+" LIKE 'rated%' OR "+rating+" LIKE '% - %') AND ("+strings.Join(reasons, " OR ")+"))")
 	}
 	if list.unrated {
 		parts = append(parts, level+"=0")
@@ -177,7 +181,7 @@ func (list RatingList) LeavesOut(rating, enforcement string) bool {
 	}
 	for _, key := range foldedForms(rating) {
 		if slices.Contains(list.named, key) || slices.Contains(list.words, key) ||
-			slices.ContainsFunc(list.rated, func(prefix string) bool { return strings.HasPrefix(key, prefix) }) {
+			slices.ContainsFunc(list.reasons, func(prefix string) bool { return strings.HasPrefix(key, prefix) }) {
 			return true
 		}
 	}
@@ -270,11 +274,22 @@ func isNR(value string) bool {
 	return strings.EqualFold(value, "None") || strings.EqualFold(value, "NR")
 }
 
-var ratingFold = strings.NewReplacer(" ", "", "-", "", "_", "", ".", "", "+", "")
+// " - " stands before a reason and stays visible.
+var ratingFold = strings.NewReplacer(" - ", "|", " ", "", "-", "", "_", "", ".", "", "+", "")
 
 // foldRating takes the spelling out of a rating, and is foldRatingSQL.
 func foldRating(rating string) string {
 	return ratingFold.Replace(strings.ToLower(strings.TrimSpace(rating)))
+}
+
+// apart is "nc|17" for "nc17": "NC - 17" is one rating without a reason.
+func apart(key string) []string {
+	for _, board := range []string{"nc", "pg", "tv"} {
+		if rest, ok := strings.CutPrefix(key, board); ok && rest != "" {
+			return []string{board + "|" + rest}
+		}
+	}
+	return nil
 }
 
 // foldedForms adds the form of a database that lowers only A to Z.
@@ -293,6 +308,7 @@ func foldedForms(rating string) []string {
 }
 
 func foldRatingSQL(rating string) string {
+	rating = "REPLACE(" + rating + ",' - ','|')"
 	for _, sign := range []string{" ", "-", "_", ".", "+"} {
 		rating = "REPLACE(" + rating + ",'" + sign + "','')"
 	}

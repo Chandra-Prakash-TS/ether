@@ -520,7 +520,7 @@ func (h *Handler) handleCatalogSearch(w http.ResponseWriter, r *http.Request) {
 	if commandSearch {
 		items = distinctCommandTitles(items)
 		known := knownCommandTitles(q.Get("q"), items)
-		items = keepKnownCommandTitles(diversifyCommandTitles(q.Get("q"), items, limit), known)
+		items = keepKnownCommandTitles(q.Get("q"), diversifyCommandTitles(q.Get("q"), items, limit), known)
 	} else {
 		items = items[:min(limit, len(items))]
 	}
@@ -614,24 +614,29 @@ func knownCommandTitles(query string, items []core.Title) []core.Title {
 	return known
 }
 
-// keepKnownCommandTitles gives up to half the cards, from the last one up, to
-// well-known titles the page left out: many little-known films and episodes
-// are called "Home", and Home Alone is a likelier answer than the fifth.
-func keepKnownCommandTitles(page, known []core.Title) []core.Title {
-	known = slices.DeleteFunc(known, func(t core.Title) bool {
-		return slices.ContainsFunc(page, func(p core.Title) bool { return p.Key == t.Key })
-	})
-	var at []int
-	for i := len(page) - 1; i > 0 && len(at) < min(len(known), len(page)/2); i-- {
-		if page[i].VoteCount < commandKnownVotes {
-			at = append(at, i)
+// keepKnownCommandTitles gives up to half the cards to well-known titles: many
+// little-known films and episodes are called "Home", and Home Alone is a likelier answer
+// than the fifth of them. Titles called exactly what was typed come first, then these,
+// then what else the page had.
+func keepKnownCommandTitles(query string, page, known []core.Title) []core.Title {
+	match := catalog.TitleNameMatcher(query)
+	exact := func(t core.Title) bool { return match(t) == catalog.ExactTitleName }
+	known = slices.DeleteFunc(known, exact)
+	known = known[:min(len(known), len(page)/2)]
+	if len(known) == 0 {
+		return page
+	}
+	var named, others []core.Title
+	for _, t := range page {
+		switch {
+		case exact(t):
+			named = append(named, t)
+		case !slices.ContainsFunc(known, func(k core.Title) bool { return k.Key == t.Key }):
+			others = append(others, t)
 		}
 	}
-	slices.Reverse(at)
-	for n, i := range at {
-		page[i] = known[n]
-	}
-	return page
+	named = named[:min(len(named), len(page)-len(known))]
+	return slices.Concat(named, known, others[:max(0, min(len(others), len(page)-len(named)-len(known)))])
 }
 
 func (h *Handler) handleCatalogFacets(w http.ResponseWriter, r *http.Request) {

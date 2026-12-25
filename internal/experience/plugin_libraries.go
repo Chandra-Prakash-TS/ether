@@ -2453,6 +2453,9 @@ func (s *Service) pluginLibraryFacetsAtLevel(ctx context.Context, viewer *core.V
 		return []core.FacetValue{}, nil
 	}
 	var values []core.FacetValue
+	if ctx, err = s.pluginFacetScope(ctx, v, lib); err != nil {
+		return nil, err
+	}
 	if lf, ok := s.d.PluginLibraries.(PluginLevelFacetLibraries); ok && level != "" {
 		values, err = lf.FacetsAtLevel(ctx, lib, level, name)
 	} else {
@@ -2757,6 +2760,9 @@ func (s *Service) LibraryFacetBucketsAtLevel(ctx context.Context, viewer *core.V
 		return nil, core.ErrNotFound
 	}
 	var buckets []frontend.FacetBucket
+	if ctx, err = s.pluginFacetScope(ctx, v, lib); err != nil {
+		return nil, err
+	}
 	if lf, ok := s.d.PluginLibraries.(PluginLevelFacetLibraries); ok && level != "" {
 		buckets, err = lf.FacetBucketsAtLevel(ctx, lib, level, field)
 	} else {
@@ -2793,6 +2799,9 @@ func (s *Service) LibraryFacetCollections(ctx context.Context, viewer *core.View
 			return frontend.FacetCollectionPage{}, core.ErrNotFound
 		}
 		var out frontend.FacetCollectionPage
+		if ctx, err = s.pluginFacetScope(ctx, v, lib); err != nil {
+			return frontend.FacetCollectionPage{}, err
+		}
 		if page.Level != "" {
 			if lf, ok := s.d.PluginLibraries.(PluginLevelFacetLibraries); ok {
 				out, err = lf.FacetCollectionsAtLevel(ctx, lib, page.Level, field, order, page.Query, page.Offset, page.Limit)
@@ -2928,6 +2937,9 @@ func (s *Service) LibraryFacetPeople(ctx context.Context, viewer *core.Viewer, _
 			return frontend.FacetPersonPage{}, core.ErrNotFound
 		}
 		var raw PluginFacetPeoplePage
+		if ctx, err = s.pluginFacetScope(ctx, v, lib); err != nil {
+			return frontend.FacetPersonPage{}, err
+		}
 		if page.Level != "" {
 			if lf, ok := s.d.PluginLibraries.(PluginLevelFacetLibraries); ok {
 				raw, err = lf.FacetPeopleAtLevel(ctx, lib, page.Level, field, order, page.Query, page.Offset, page.Limit)

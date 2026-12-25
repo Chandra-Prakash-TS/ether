@@ -58,6 +58,20 @@ func (f *Filter) WithPluginDiscoveryScope(predicate string) *Filter {
 	return out
 }
 
+// WithPluginViewerScope adds what one viewer may see, a host-compiled predicate against
+// plugin_items AS i. Without one f stays as it is.
+func (f *Filter) WithPluginViewerScope(predicate string, args []any) *Filter {
+	if predicate == "" {
+		return f
+	}
+	out := &Filter{}
+	if f != nil {
+		*out = *f
+	}
+	out.pluginViewerSQL, out.pluginViewerArgs = predicate, args
+	return out
+}
+
 func (f *Filter) HasPluginDiscoveryScope() bool {
 	return f != nil && f.pluginDiscoverySQL != ""
 }
@@ -121,6 +135,9 @@ func (f *Filter) PluginSQLHiddenForViewer(typ core.MediaType, fields map[string]
 			args = append(args, scopeArgs...)
 		}
 	}
+	if f.pluginViewerSQL != "" {
+		q, args = "(("+q+") OR NOT ("+f.pluginViewerSQL+"))", append(append([]any{}, args...), f.pluginViewerArgs...)
+	}
 	return q, args
 }
 
@@ -137,6 +154,9 @@ func (f *Filter) PluginSQLShownForViewer(typ core.MediaType, fields map[string]s
 	if f.hasPluginCatalogueScope() {
 		q = f.pluginCataloguePredicate(q)
 		args = append(append([]any{}, f.pluginCatalogueArgs...), args...)
+	}
+	if f.pluginViewerSQL != "" {
+		q, args = "("+q+") AND ("+f.pluginViewerSQL+")", append(append([]any{}, args...), f.pluginViewerArgs...)
 	}
 	return q, args
 }

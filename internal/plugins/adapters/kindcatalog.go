@@ -2251,7 +2251,7 @@ func (c *KindCatalog) FacetsAtLevel(ctx context.Context, lib core.Library, level
 		return []core.FacetValue{}, nil
 	}
 	if facet == "person" {
-		policy, err := c.items.DiscoveryPolicy(ctx, lib)
+		policy, err := c.facetPolicy(ctx, lib)
 		if err != nil {
 			return nil, err
 		}
@@ -2338,8 +2338,10 @@ func (c *KindCatalog) FacetsAtLevel(ctx context.Context, lib core.Library, level
 	if err != nil {
 		return nil, err
 	}
+	rule := experience.PluginProjectedPredicate(ctx, lib.ID)
+	discovery = discovery.WithPluginViewerScope(rule.Where, rule.Args)
 	for _, fieldKey := range fields {
-		if discovery.HasPluginDiscoveryScope() {
+		if !discovery.Passive() {
 			buckets, err := c.items.FacetBuckets(ctx, lib.ID, targetLevel, discovery, fieldKey)
 			if err != nil {
 				return nil, err
@@ -4447,6 +4449,14 @@ func (c *KindCatalog) ShelfFacetBuckets(ctx context.Context, lib core.Library, f
 	return out, nil
 }
 
+// facetPolicy is the discovery policy of lib with what the viewer of ctx may see
+// (experience.PluginProjectedPredicate), when the caller has looked.
+func (c *KindCatalog) facetPolicy(ctx context.Context, lib core.Library) (*libraryfilter.Filter, error) {
+	policy, err := c.items.DiscoveryPolicy(ctx, lib)
+	rule := experience.PluginProjectedPredicate(ctx, lib.ID)
+	return policy.WithPluginViewerScope(rule.Where, rule.Args), err
+}
+
 // FacetBucketsAtLevel implements experience.PluginLevelFacetLibraries.
 func (c *KindCatalog) FacetBucketsAtLevel(ctx context.Context, lib core.Library, level, field string) ([]frontend.FacetBucket, error) {
 	if c == nil || c.items == nil {
@@ -4460,7 +4470,7 @@ func (c *KindCatalog) FacetBucketsAtLevel(ctx context.Context, lib core.Library,
 	if !ok {
 		return []frontend.FacetBucket{}, nil
 	}
-	policy, err := c.items.DiscoveryPolicy(ctx, lib)
+	policy, err := c.facetPolicy(ctx, lib)
 	if err != nil {
 		return nil, err
 	}
@@ -4498,7 +4508,7 @@ func (c *KindCatalog) FacetCollectionsAtLevel(ctx context.Context, lib core.Libr
 	if !ok {
 		return frontend.FacetCollectionPage{Items: []frontend.FacetCollection{}}, nil
 	}
-	policy, err := c.items.DiscoveryPolicy(ctx, lib)
+	policy, err := c.facetPolicy(ctx, lib)
 	if err != nil {
 		return frontend.FacetCollectionPage{}, err
 	}
@@ -4563,7 +4573,7 @@ func (c *KindCatalog) FacetPeopleAtLevel(ctx context.Context, lib core.Library, 
 	if !ok {
 		return experience.PluginFacetPeoplePage{Items: []experience.PluginFacetPerson{}}, nil
 	}
-	policy, err := c.items.DiscoveryPolicy(ctx, lib)
+	policy, err := c.facetPolicy(ctx, lib)
 	if err != nil {
 		return experience.PluginFacetPeoplePage{}, err
 	}

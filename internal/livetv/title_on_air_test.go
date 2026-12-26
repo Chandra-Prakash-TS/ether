@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -388,11 +387,8 @@ func TestTitlesWithoutACopyHaveAStandIn(t *testing.T) {
 	}
 	job := func() dvr.Job {
 		t.Helper()
-		// The recorder plans beside it, and when that changes the recording it is asked again.
-		for err := s.recorder.planner.RunViewer(t.Context(), owner.ID); err != nil; err = s.recorder.planner.RunViewer(t.Context(), owner.ID) {
-			if !strings.Contains(err.Error(), "recording channels changed") {
-				t.Fatal(err)
-			}
+		if err := s.recorder.planner.RunViewer(t.Context(), owner.ID); err != nil {
+			t.Fatal(err)
 		}
 		job, err := s.recorder.store.Job(t.Context(), wanted.ID)
 		if err != nil {

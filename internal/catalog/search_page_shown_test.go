@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // A film that the viewer has watched stands before the equals of the same
@@ -299,5 +301,38 @@ func TestTitleFromOutsideIsNotLookedUpWhileTheFileIsFarBehind(t *testing.T) {
 	notStored := s.notStored(context.WithValue(t.Context(), titleMatchesKey{}, m), []core.RatingKey{movie(1), written, outside})
 	if notStored(movie(1)) || notStored(written) || !notStored(outside) {
 		t.Errorf("not stored are taken to be: a stored title %v, one written now %v, one from outside %v", notStored(movie(1)), notStored(written), notStored(outside))
+	}
+}
+
+// A film found by exactly a name that it has elsewhere counts as named so. The names
+// come from the file, and from the database only those of a film that is new.
+func TestPageKnowsTheOtherNamesOfItsTitles(t *testing.T) {
+	s := startSearchServer(t, t.TempDir())
+	defer s.stop()
+	add := func(n int) {
+		s.add(movie(n), fmt.Sprintf("Pine %d", n))
+		s.exec(`INSERT INTO catalog_alt_titles(key,title) VALUES(?,?)`, movie(n), "Quiet Harbour")
+	}
+	add(1)
+	s.follow()
+	add(2) // the file has not heard of it
+	for _, tc := range []struct {
+		film int
+		asks bool
+	}{{1, false}, {2, true}} {
+		ctx, stats := store.WithQueryStats(core.WithSearchLocalOnly(core.WithCatalogViewer(t.Context(), &core.User{ID: 7})))
+		stats.TrackAllStatements()
+		m, err := s.matchTitles(ctx, parseSearchQuery("quiet harbour"), []core.MediaType{core.TypeMovie}, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := s.hydrateSearchRanks(context.WithValue(ctx, titleMatchesKey{}, m), "quiet harbour", core.CanonicalSearchPage{}, []rootSearchRank{{key: movie(tc.film)}})
+		if err != nil || len(page.Items) != 1 || page.Items[0].SearchExactName != "quiet harbour" {
+			t.Fatalf("%d: %+v, %v", tc.film, page.Items, err)
+		}
+		asked := slices.ContainsFunc(stats.Statements(), func(q store.StatementStat) bool { return strings.Contains(q.SQL, "SELECT key,title FROM catalog_alt_titles") })
+		if asked != tc.asks {
+			t.Errorf("%d: the names were read from the database: %v", tc.film, asked)
+		}
 	}
 }

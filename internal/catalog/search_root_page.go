@@ -974,7 +974,7 @@ func (c *Catalog) hydrateSearchRanks(ctx context.Context, query string, page cor
 	}
 	var exact map[core.RatingKey]core.TitleNameRank
 	if matches := titleMatchesFrom(ctx); matches != nil && len(matches.arms) > 0 {
-		exact, err = c.pageNameRanks(ctx, query, selected)
+		exact, err = c.pageNameRanks(ctx, matches, query, byKey)
 		if err != nil {
 			return page, err
 		}

@@ -132,6 +132,41 @@ func (ix *Index) Match(ctx context.Context, s *Snapshot, expression string, own 
 	return set, nil
 }
 
+// OtherNames returns the names of titles that are not their own (Title.Other), of those
+// that the file has.
+func (ix *Index) OtherNames(ctx context.Context, keys []int64) (map[int64][]string, error) {
+	out := make(map[int64][]string, len(keys))
+	for chunk := range slices.Chunk(keys, 500) {
+		args := make([]any, len(chunk))
+		for i, key := range chunk {
+			args[i] = key
+		}
+		rows, err := ix.db.QueryContext(ctx, `SELECT key,own,names FROM titles WHERE key IN (?`+strings.Repeat(",?", len(chunk)-1)+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var key int64
+			var own int
+			var names string
+			if err := rows.Scan(&key, &own, &names); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if all := strings.Split(names, "\n"); own <= len(all) {
+				out[key] = all[own:]
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return nil, err
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // MatchSeries returns the ordinals of the films whose collection's name matches.
 func (ix *Index) MatchSeries(ctx context.Context, s *Snapshot, expression string) ([]uint32, error) {
 	ids, err := ix.matchKeys(ctx, expression, "")

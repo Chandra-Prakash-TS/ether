@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -1050,50 +1051,14 @@ func (c *Catalog) nameMatches(ctx context.Context, m *titleMatches, minimum core
 }
 
 // pageNameRanks gives the rendered page how well each title's name answers the
-// query. It reads the names of the page's own titles.
-func (c *Catalog) pageNameRanks(ctx context.Context, query string, keys []core.RatingKey) (map[core.RatingKey]core.TitleNameRank, error) {
+// query. titles are the page's own; the names they have elsewhere are in the file.
+func (c *Catalog) pageNameRanks(ctx context.Context, m *titleMatches, query string, titles map[core.RatingKey]core.Title) (map[core.RatingKey]core.TitleNameRank, error) {
 	q := parseSearchQuery(query)
-	if len(keys) == 0 || q.join == "" {
+	if len(titles) == 0 || q.join == "" {
 		return nil, nil
 	}
-	in, args := c.keyMembership("t.key", false, keys)
-	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT t.key,t.type,t.year,t.title,t.original_title,t.english_title FROM catalog_titles t WHERE `+in, args...)
+	others, err := c.otherNames(ctx, m, slices.Collect(maps.Keys(titles)))
 	if err != nil {
-		return nil, err
-	}
-	titles := make(map[core.RatingKey]*core.Title, len(keys))
-	for rows.Next() {
-		var t core.Title
-		if err := rows.Scan(&t.Key, &t.Type, &t.Year, &t.Title, &t.OriginalTitle, &t.EnglishTitle); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		titles[t.Key] = &t
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return nil, err
-	}
-	order := "key,title"
-	if store.DialectOf(c.db) != store.Postgres {
-		order = "key,rowid"
-	}
-	in, args = c.keyMembership("key", false, keys)
-	alts, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT key,title FROM catalog_alt_titles WHERE `+in+` ORDER BY `+order, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer alts.Close()
-	for alts.Next() {
-		var key core.RatingKey
-		var name string
-		if err := alts.Scan(&key, &name); err != nil {
-			return nil, err
-		}
-		if t := titles[key]; t != nil {
-			t.AlternativeTitles = append(t.AlternativeTitles, name)
-		}
-	}
-	if err := alts.Err(); err != nil {
 		return nil, err
 	}
 	q.literalSequels = true
@@ -1101,18 +1066,62 @@ func (c *Catalog) pageNameRanks(ctx context.Context, query string, keys []core.R
 	out := make(map[core.RatingKey]core.TitleNameRank, len(titles))
 	var scratch []int
 	for key, t := range titles {
-		names := searchNames(t.Title, t.OriginalTitle, t.EnglishTitle, t.AlternativeTitles)
-		out[key] = match(*t)
+		t.AlternativeTitles = others[key]
+		out[key] = match(t)
 		if t.Type != core.TypeMovie && t.Type != core.TypeShow {
 			continue
 		}
-		for _, name := range names {
+		for _, name := range searchNames(t.Title, t.OriginalTitle, t.EnglishTitle, t.AlternativeTitles) {
 			if scoreName(q, searchWords(name), &scratch) == 1 {
 				out[key] = ExactTitleName
 			}
 		}
 	}
 	return out, nil
+}
+
+// otherNames returns the names that titles have elsewhere, as folded words: from the
+// file, and from the database those of a title that is not in it yet.
+func (c *Catalog) otherNames(ctx context.Context, m *titleMatches, keys []core.RatingKey) (map[core.RatingKey][]string, error) {
+	wanted := make([]int64, len(keys))
+	for i, key := range keys {
+		wanted[i] = int64(key)
+	}
+	names, err := m.ix.OtherNames(ctx, wanted)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[core.RatingKey][]string, len(keys))
+	var missing []core.RatingKey
+	for _, key := range keys {
+		if other, ok := names[int64(key)]; ok {
+			out[key] = other
+		} else if key > 0 && !key.IsPluginKey() {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) == 0 {
+		return out, nil
+	}
+	order := "key,title"
+	if store.DialectOf(c.db) != store.Postgres {
+		order = "key,rowid"
+	}
+	in, args := c.keyMembership("key", false, missing)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT key,title FROM catalog_alt_titles WHERE `+in+` ORDER BY `+order, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		var name string
+		if err := rows.Scan(&key, &name); err != nil {
+			return nil, err
+		}
+		out[key] = append(out[key], name)
+	}
+	return out, rows.Err()
 }
 
 // episodeNamesMost: of a name that more episodes have than this ("Pilot", "Episode

@@ -508,18 +508,20 @@ func dropEmpty(ctx context.Context, db *sql.DB, objects []droppedObject) (bool, 
 // gather reads the first of objects that can go, as many as fit in a turn. more says that it
 // has ended before it had looked at all.
 func (r *dropRegistry) gather(ctx context.Context, db *sql.DB, objects []droppedObject, alone, first bool) (ready []readyDrop, more bool, err error) {
+	if alone { // as many as the turn has time for: each turn changes the schema
+		for _, o := range objects {
+			ready = append(ready, readyDrop{droppedObject: o})
+		}
+		return ready, false, nil
+	}
 	began, pages, looked := time.Now(), 0, false
 	for _, o := range objects {
-		if !alone && r.rests(ctx, db, o) {
+		if r.rests(ctx, db, o) {
 			continue
 		}
 		// Not before one has been read or noted: the next turn would begin at the same.
 		if looked && time.Since(began) > schemaReadAhead || len(ready) > 0 && pages >= r.most(dropHold) {
 			return ready, true, nil
-		}
-		if alone {
-			ready = append(ready, readyDrop{droppedObject: o})
-			break
 		}
 		drop, ok, err := r.fetch(ctx, db, o, first)
 		if ctx.Err() != nil {

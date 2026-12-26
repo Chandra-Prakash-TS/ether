@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/itemtotal"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -129,7 +128,7 @@ func TestACountUpToTheCapTakesNoPage(t *testing.T) {
 		}
 	}
 	cappedCountPatience = 0
-	c.itemTotals = itemtotal.Kept{Patience: time.Hour}
+	c.itemTotals.Forget()
 	for name, read := range lists {
 		if page, err := read(ctx, core.BrowseQuery{Sort: core.SortTitle, Limit: 50}); err != nil || page.Total != want[name] || len(page.Items) != 50 {
 			t.Errorf("%s: %d titles (%d on the page), want %d, %v", name, page.Total, len(page.Items), want[name], err)
@@ -167,13 +166,24 @@ func TestUnwatchedTitlesAreCountedFromTheWatchedOnes(t *testing.T) {
 		} {
 			q := core.BrowseQuery{Sort: core.SortTitle, Limit: 50}
 			// Before anybody has counted it the page tells how many there are at most.
-			c.itemTotals = itemtotal.Kept{Patience: time.Nanosecond}
+			c.itemTotals.Patience = time.Nanosecond
+			c.itemTotals.Forget()
 			free := holdCounts(t, c, name+string(typ))
 			if page, err := read(owner, q); err != nil || page.Total < all-watched || page.Total > all {
 				t.Errorf("%s of %s: %d at first, want no more than the %d there are, %v", typ, name, page.Total, all, err)
 			}
 			free()
-			c.itemTotals = itemtotal.Kept{Patience: time.Hour}
+			c.itemTotals.Patience = time.Hour
+			if _, err := read(owner, q); err != nil { // the count behind that page ends
+				t.Fatal(err)
+			}
+			c.itemTotals.Forget()
+			c.cacheMu.Lock()
+			c.browseCache.Clear()
+			if c.titleUnionRanks != nil {
+				c.titleUnionRanks.Clear()
+			}
+			c.cacheMu.Unlock()
 			measured, stats := store.WithQueryStats(owner)
 			page, err := read(measured, q)
 			if err != nil || page.Total != all-watched {

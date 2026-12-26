@@ -71,6 +71,15 @@ func (k *Kept) get(key string) (keptTotal, bool) {
 	return k.totals.Get(key)
 }
 
+// Forget has every list be counted again, as if nobody had opened one. It is for tests.
+func (k *Kept) Forget() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.totals != nil {
+		k.totals.Clear()
+	}
+}
+
 // Exact answers a list whose capped count has reached its limit.
 //
 // A total counted before the library changed is given at once and counted again

@@ -37,9 +37,9 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 	if err != nil {
 		return nil, err
 	}
-	dir, past := "ASC", ">"
+	dir := "ASC"
 	if q.Desc {
-		dir, past = "DESC", "<"
+		dir = "DESC"
 	}
 	order := col + " " + dir + ", t.key ASC"
 	if q.Sort == core.SortTitle {
@@ -49,9 +49,11 @@ func (c *Catalog) seekPage(ctx context.Context, q core.BrowseQuery, where string
 		}
 	}
 	want := offset + limit
-	ranges := []seekRange{
-		{pred: " AND " + col + "=? AND t.key>?", args: []any{value, int64(q.AfterKey)}},
-		{pred: " AND " + col + past + "?", args: []any{value}},
+	ranges := []seekRange{{pred: " AND " + col + "=? AND t.key>?", args: []any{value, int64(q.AfterKey)}}}
+	if q.Desc {
+		ranges = append(ranges, belowValue(q, col, value)...)
+	} else {
+		ranges = append(ranges, seekRange{pred: " AND " + col + ">?", args: []any{value}})
 	}
 	if q.Sort == core.SortReleased {
 		return c.releasePage(ctx, q, "t", where, args, []any{value}, offset, limit)

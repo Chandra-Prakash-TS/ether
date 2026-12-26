@@ -1295,6 +1295,15 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 			where = "e.fetched_at>=? AND " + where
 			args = append([]any{int64(0)}, args...)
 		}
+		if q.Sort == core.SortContentRating && q.Desc && q.Filter.EpisodeShowKey == 0 && q.Filter.EpisodeSeasonKey == 0 && c.readsInOrder(ratingOrder) {
+			items, err = c.strictestFirstPage(ctx, "e", where, args, offset, limit)
+			break
+		}
+		if index := c.episodeOrderIndexName(q); manyWithout(q) && c.readsInOrder(index) {
+			items, err = c.pageOfGroups(ctx, "catalog_titles e"+c.indexedBy(index), "e.key", where, args,
+				highestFirst(browseSortColumn("e", core.TypeEpisode, q.Sort), "e.key"), offset, limit)
+			break
+		}
 		order := storedChildOrder("e", q) + browseKeyOrder("e", q)
 		items, err = c.indexedEpisodeWindow(ctx, c.episodeOrderIndexName(q), where, args, order, offset, limit)
 	default:
@@ -1485,6 +1494,22 @@ func (c *Catalog) storedSeasonParentJoin(f core.Filter) string {
 	return "catalog_titles s JOIN catalog_titles t ON t.key=s.show_key"
 }
 
+// seasonKeyRange holds the seasons that a list shows, without those of local files.
+var seasonKeyRange = fmt.Sprintf("s.key>%d AND s.key<%d", seasonKeyStart, seasonKeyEnd)
+
+// inOrderKeys is a range of keys for a read in the order of an index. The range is no way
+// into that index: SQLite would look for it once for each value there, and then sort
+// every title.
+func inOrderKeys(keys string) string { return strings.ReplaceAll(keys, ".key", ".key+0") }
+
+// inSeasonOrder is an index hint and the WHERE behind it.
+func inSeasonOrder(hint, where string) string {
+	if hint != "" {
+		where = strings.ReplaceAll(where, seasonKeyRange, inOrderKeys(seasonKeyRange))
+	}
+	return hint + " WHERE " + where
+}
+
 // storedSeasonsWhere selects stored, non-adult seasons (s) whose series (t)
 // passes the browse filter f. The public catalogue uses the shared season
 // projection for listability. Owned libraries use their source membership.
@@ -1533,7 +1558,7 @@ func (c *Catalog) storedSeasonRules(ctx context.Context, f core.Filter, probePar
 		conds = []string{"s.type='season'", "s.adult=0", listable}
 	}
 	if !f.SearchVisibility {
-		conds = append(conds, fmt.Sprintf("s.key>%d AND s.key<%d", seasonKeyStart, seasonKeyEnd))
+		conds = append(conds, seasonKeyRange)
 	} else if probeParent {
 		conds = append(conds, "s.show_key<>0")
 	}
@@ -1953,11 +1978,12 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 			index = "catalog_season_title_page_desc"
 		}
 		order := storedChildOrder("s", q) + browseKeyOrder("s", q)
-		query := "SELECT " + prefixedCols("s") + " FROM catalog_titles s" + c.indexedBy(index) + " WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
+		query := "SELECT " + prefixedCols("s") + " FROM catalog_titles s" + inSeasonOrder(c.indexedBy(index), where) + " ORDER BY " + order + " LIMIT ? OFFSET ?"
 		items, err = c.queryPagedTitles(ctx, query, append(args, limit, offset)...)
 	case len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil &&
 		(q.Sort == core.SortContentRating && !storedShowScoped(q.Filter) ||
-			q.Sort == core.SortUpdated && q.Desc && !storedShowScoped(q.Filter) && !ownedLibrarySource(q.Filter) ||
+			slices.Contains([]core.SortOrder{core.SortUpdated, core.SortYear, core.SortRating, core.SortDuration}, q.Sort) &&
+				!storedShowScoped(q.Filter) && !ownedLibrarySource(q.Filter) ||
 			core.BoundedItemTotals(ctx) && q.Sort == core.SortPopularity && !ownedLibrarySource(q.Filter) && !hasCollectionMembers(q.Filter)):
 		where, args, werr := c.storedSeasonsWhere(ctx, q.Filter, true)
 		if werr != nil {
@@ -1966,8 +1992,10 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		indexName := ratingOrderIndex("catalog_titles_rating_order", q.Desc)
 		if q.Sort == core.SortPopularity {
 			indexName = ratingOrderIndex("catalog_season_popularity", q.Desc)
+		} else if q.Sort == core.SortYear || q.Sort == core.SortRating || q.Sort == core.SortDuration {
+			indexName = plexClientCoverName(strings.TrimPrefix(browseSortColumn("s", core.TypeSeason, q.Sort), "s."), q.Desc)
 		} else if q.Sort == core.SortUpdated {
-			// Walk newest seasons first and probe only their parents. The key
+			// Walk the seasons in this order and probe only their parents. The key
 			// range index otherwise checks every season before sorting the page.
 			indexName = "catalog_titles_season_updated"
 			if q.Filter.UpdatedAfter == 0 {
@@ -1976,13 +2004,22 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 			}
 		}
 		index := c.indexedBy(indexName)
-		if q.Sort == core.SortUpdated && index != "" {
+		if q.Sort == core.SortUpdated && q.Desc && index != "" {
 			query, args := c.newestSeasonsSQL(where, args, offset, limit)
 			items, err = c.queryPagedTitles(ctx, query, args...)
 			break
 		}
+		if q.Sort == core.SortContentRating && q.Desc && c.readsInOrder(ratingOrder) {
+			items, err = c.strictestFirstPage(ctx, "s", strings.ReplaceAll(where, seasonKeyRange, inOrderKeys(seasonKeyRange)), args, offset, limit)
+			break
+		}
+		if manyWithout(q) && c.readsInOrder(indexName) {
+			items, err = c.pageOfGroups(ctx, "catalog_titles s"+c.indexedBy(indexName), "s.key", strings.ReplaceAll(where, seasonKeyRange, inOrderKeys(seasonKeyRange)), args,
+				highestFirst(browseSortColumn("s", core.TypeSeason, q.Sort), "s.key"), offset, limit)
+			break
+		}
 		order := storedChildOrder("s", q) + browseKeyOrder("s", q)
-		query := "SELECT " + prefixedCols("s") + " FROM catalog_titles s" + index + " WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
+		query := "SELECT " + prefixedCols("s") + " FROM catalog_titles s" + inSeasonOrder(c.indexedBy(indexName), where) + " ORDER BY " + order + " LIMIT ? OFFSET ?"
 		items, err = c.queryPagedTitles(ctx, query, append(args, limit, offset)...)
 	default:
 		where, args, werr := c.storedSeasonsWhere(ctx, q.Filter, false)

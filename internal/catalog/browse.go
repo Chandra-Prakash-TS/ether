@@ -515,9 +515,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		pageWhere = c.studioProbe(ctx, pageWhere, q.Filter)
 	}
 	keysetHint := c.browseIndexHint(q.Filter)
-	if keysetHint == "" && q.Filter.IncludeKeys == nil && indexedClientPage {
+	withoutLast := false
+	if keysetHint == "" && q.Filter.IncludeKeys == nil && (indexedClientPage || manyWithout(q) && walkableFilter(q.Filter)) {
 		if index := plexClientCoverIndex(q); index != "" {
 			keysetHint = c.indexedBy(index)
+			withoutLast = manyWithout(q) && c.readsInOrder(index)
 		}
 	}
 	if keysetHint == "" && q.Sort == core.SortAdded && q.Filter.KnownAddedDate &&
@@ -557,9 +559,9 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	order := browseOrder(q)
 	indexedRelease := false
 	if indexedClientPage && keysetHint == "" {
-		// The latest first, without a date last: SQLite's index has the earliest first,
-		// and read backwards those without a date come first. releasePage has another.
-		if index, releaseOrder := plexReleasePageOrder(q); index != "" && (!q.Desc || store.DialectOf(c.db) == store.Postgres) {
+		// The latest first, without a date last: the index has the earliest first, and
+		// read backwards those without a date come first. releasePage has another.
+		if index, releaseOrder := plexReleasePageOrder(q); index != "" && !q.Desc {
 			keysetHint, order = c.indexedBy(index), releaseOrder
 			indexedRelease = true
 		}
@@ -750,6 +752,15 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			return core.Page{}, err
 		}
 		if items, err = c.queryPagedTitles(ctx, query, append(args, limit, offset)...); err != nil {
+			return core.Page{}, err
+		}
+	case q.Sort == core.SortContentRating && q.Desc && len(q.SecondarySorts) == 0 && q.Filter.Type != "" && q.Filter.IncludeKeys == nil &&
+		!ownedLibrarySource(q.Filter) && c.browseIndexHint(q.Filter) == "" && slices.Contains(conditions, "t.adult=0") && c.readsInOrder(ratingOrder):
+		if items, err = c.strictestFirstPage(ctx, "t", pageWhere, pageArgs, offset, limit); err != nil {
+			return core.Page{}, err
+		}
+	case withoutLast:
+		if items, err = c.pageOfGroups(ctx, "catalog_titles t"+keysetHint, "t.key", pageWhere, pageArgs, highestFirst(seekColumn(q), "t.key"), offset, limit); err != nil {
 			return core.Page{}, err
 		}
 	default:

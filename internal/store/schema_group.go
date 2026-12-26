@@ -128,28 +128,6 @@ func keyIndexes(ctx context.Context, q queryer, table string) ([]string, error) 
 	return out, rows.Err()
 }
 
-// indexCondition is what follows the columns in a CREATE INDEX: the WHERE of a
-// partial index, or nothing.
-func indexCondition(ddl string) string {
-	depth, at := 0, 0
-	for _, part := range splitSQL(ddl) {
-		if part.code {
-			for i := range len(part.text) {
-				switch part.text[i] {
-				case '(':
-					depth++
-				case ')':
-					if depth--; depth == 0 {
-						return strings.TrimSpace(ddl[at+i+1:])
-					}
-				}
-			}
-		}
-		at += len(part.text)
-	}
-	return ""
-}
-
 // DropSQLiteTablesTurn takes a turn toward taking tables out that nobody uses any more
 // (retireBatch) and reports whether none is left.
 func DropSQLiteTablesTurn(ctx context.Context, db *sql.DB, tables ...string) (bool, error) {

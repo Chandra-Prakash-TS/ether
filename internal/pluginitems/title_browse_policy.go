@@ -344,7 +344,7 @@ func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePoli
 				// plugin's title has the label at all.
 				used, usedArgs := sharefilter.LabelUsedSQL(d, core.PluginKeyOffset, labels, collections)
 				cond = "(SELECT " + cond + " FROM (SELECT CASE WHEN " + key + "<" + strconv.FormatInt(core.PluginKeyOffset, 10) + " OR " + used +
-					" THEN " + topKey + " ELSE 0 END AS top LIMIT 1 OFFSET 0) shown)"
+					" THEN " + topKey + " ELSE " + key + " END AS top LIMIT 1 OFFSET 0) shown)"
 				bind = append(bind, usedArgs...)
 			}
 			conds, args = append(conds, cond), append(args, bind...)

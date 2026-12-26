@@ -73,6 +73,13 @@ func TestPluginPagesFollowTheSharesLabels(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// A collection can have a row that is no title. It stands for none.
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO collections_specs(id,spec_json,members_plain) VALUES(902,'{"name":"Nobody"}',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.db.ExecContext(ctx, `INSERT INTO collections_members(spec_id,pos,key,shared) VALUES(902,0,0,1)`); err != nil {
+		t.Fatal(err)
+	}
 	a.frontends.publishLibrarySections()
 	svc, view, device := a.frontends.designerExperience.Service, fmt.Sprint(library), core.Device{ID: "tv"}
 	plexID := int64(810)
@@ -83,7 +90,7 @@ func TestPluginPagesFollowTheSharesLabels(t *testing.T) {
 		{"label=Family", []string{"A"}, []string{"A-season"}, []string{"A-one", "A-two"}},
 		{"label!=Family", []string{"B", "C"}, []string{"B-season", "C-season"}, []string{"B-one", "B-two", "C-one", "C-two"}},
 		{"label!=Hidden", []string{"A", "B"}, []string{"A-season", "B-season"}, []string{"A-one", "B-one", "B-two"}},
-		// Nothing has this label.
+		// No title has this label.
 		{"label=Nobody", nil, nil, nil},
 		{"label!=Nobody", []string{"A", "B", "C"}, []string{"A-season", "B-season", "C-season"}, []string{"A-one", "A-two", "B-one", "B-two", "C-one", "C-two"}},
 	} {

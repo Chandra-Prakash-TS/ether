@@ -3,13 +3,15 @@ package availability
 import (
 	"context"
 	"database/sql"
+	"strconv"
 
+	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
 const moviePublicationBackfill = "availability_movie_publication_backfill"
 
-// moviePublicationTitles is the most catalogue titles one chunk covers.
+// moviePublicationTitles is the most films one chunk covers.
 const moviePublicationTitles = 2000
 
 func init() {
@@ -19,15 +21,22 @@ func init() {
 	// chunks of movie keys. Until a chunk reaches a movie, the movie keeps
 	// the admission v0.4.1 gave it.
 	store.Register(component, 1, store.BackfillPending(moviePublicationBackfill))
+	store.RegisterOnlinePlace(moviePublicationBackfill, store.OnlineSoon)
 	store.RegisterBackfill(moviePublicationBackfill, component, 1, moviePublicationChunk(store.SQLite), moviePublicationChunk(store.Postgres))
+}
+
+func movieKeys(key string) string {
+	return key + "<" + strconv.FormatInt(int64(core.ShowKey(0)), 10)
 }
 
 func moviePublicationChunk(d store.Dialect) store.BackfillChunk {
 	return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
-		r, err := store.NextKeyRange(ctx, tx, "catalog_titles", "t", "key", cursor, moviePublicationTitles)
+		// The films' keys lie together, before those of everything else.
+		r, err := store.NextKeyRange(ctx, tx, "(SELECT key FROM catalog_titles WHERE "+movieKeys("key")+") AS films", "t", "key", cursor, moviePublicationTitles)
 		if err != nil {
 			return "", false, err
 		}
+		r.Where += " AND " + movieKeys("t.key")
 		for _, statement := range recheckMoviePublication(d, r.Where) {
 			if _, err := tx.ExecContext(ctx, statement, r.Args...); err != nil {
 				return "", false, err

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -216,7 +217,7 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 		if c.started != 0 {
 			from = time.Unix(c.started, 0)
 		}
-		s.log.Info("gap in a release feed given up", "source", f.Name, "open", c.open(s.now()).Round(time.Minute))
+		s.log.Info("gap in a release feed given up", "source", logredact.Fingerprint(f.Name), "open", c.open(s.now()).Round(time.Minute))
 		if err := s.noteSkipped(parent, f, from); err != nil {
 			return err
 		}

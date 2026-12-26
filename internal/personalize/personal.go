@@ -33,6 +33,34 @@ func (e *Engine) Picks(ctx context.Context, u *core.User, kinds map[string]float
 	if u == nil {
 		return nil, core.ErrUnauthorized
 	}
+	held := e.holdsModel(u.ID)
+	if !held {
+		// Who only watches this channel doesn't keep a model in memory.
+		defer e.dropModel(u.ID)
+	}
+	if first := core.FirstPicks(ctx); first != nil && !e.hasModel(u.ID) {
+		// The viewer's own recommendations take seconds. What they are in the middle of and
+		// the rows for everybody are there now.
+		if picks, err := e.pick(ctx, u, kinds, min(n, firstPicks), false); err != nil {
+			e.log.Debug("personalize: no first picks for a personal channel", "viewer", u.ID, "err", err)
+		} else if len(picks) > 0 {
+			first(picks)
+		}
+	}
+	return e.pick(ctx, u, kinds, n, true)
+}
+
+// firstPicks is enough for the first hours of a personal channel.
+const firstPicks = 24
+
+func (e *Engine) hasModel(id int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.models[id] != nil
+}
+
+// pick chooses for Picks. Without wait it takes the recommendations that are there.
+func (e *Engine) pick(ctx context.Context, u *core.User, kinds map[string]float64, n int, wait bool) ([]core.PersonalPick, error) {
 	excluded, _, err := e.exclusions(ctx, u)
 	if err != nil {
 		return nil, err
@@ -44,12 +72,7 @@ func (e *Engine) Picks(ctx context.Context, u *core.User, kinds map[string]float
 	}
 	var rows []core.HomeRow
 	if wanted(KindTop10) || wanted(KindContinue) || wanted(KindComfort) || wanted(KindNewReleases) || wanted(KindUpNext) || wanted(KindTraktWatch) {
-		viewer, held := u.ID, e.holdsModel(u.ID)
-		preview, err := e.PreviewHome(context.WithValue(ctx, picksOnlyKey{}, wanted), u, hc, "home", picksPerRow)
-		if !held {
-			// Who only watches this channel doesn't keep a model in memory.
-			e.dropModel(viewer)
-		}
+		preview, err := e.previewHome(context.WithValue(ctx, picksOnlyKey{}, wanted), u, hc, "home", picksPerRow, wait)
 		if err != nil {
 			return nil, err
 		}

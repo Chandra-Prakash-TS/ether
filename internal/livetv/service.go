@@ -1772,6 +1772,9 @@ func (s *Service) AllowedChannelCached(ctx context.Context, u *core.User, id str
 	if !allowed {
 		return core.ErrNotFound
 	}
+	// Every app asks this before it opens the channel. Whoever opens their personal channel
+	// for the first time has no plan yet: it is begun here.
+	s.awaitPersonal(ctx, u, []Channel{c}, personalTuneWait)
 	now := s.o.Now()
 	programmes, err := s.programmes(ctx, s.personalChannel(ctx, c, u), now, now.Add(time.Second))
 	if err != nil {
@@ -2578,6 +2581,9 @@ func (s *Service) ExportGuide(ctx context.Context, u *core.User, from, until tim
 }
 
 func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until time.Time, cs []Channel, export bool) ([]Programme, error) {
+	if until.Sub(from) > time.Second && !export {
+		s.wantPersonal(ctx, u, cs)
+	}
 	ctx, err := s.withVirtualGuide(ctx, cs)
 	if err != nil {
 		return nil, err
@@ -2588,7 +2594,8 @@ func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until
 			return nil, err
 		}
 		cs = slices.DeleteFunc(slices.Clone(cs), func(c Channel) bool {
-			return c.Kind == "virtual" && (!ready[c.ID] || s.checkVirtualWindow(c, from, until) != nil)
+			// A personal channel has each viewer's plan, and needs no guide for all.
+			return c.Kind == "virtual" && c.Personal == nil && (!ready[c.ID] || s.checkVirtualWindow(c, from, until) != nil)
 		})
 	}
 	for _, c := range cs {
@@ -2599,9 +2606,6 @@ func (s *Service) guideProgrammes(ctx context.Context, u *core.User, from, until
 	orderIndex := make(map[string]int, len(cs))
 	byKey := make(map[guideKey][]Channel)
 	out := []Programme{}
-	if until.Sub(from) > time.Second && !export {
-		s.wantPersonal(ctx, u, cs)
-	}
 	if until.Sub(from) <= time.Second {
 		// What is airing now (Home's On Now row): one batched read.
 		guided := make([]Channel, 0, len(cs))

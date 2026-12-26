@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -238,7 +239,9 @@ const (
 )
 
 // personalPlan is one viewer's plan of one personal channel being made.
-type personalPlan struct{ done chan struct{} }
+// personalPlan is a plan being made. first closes when there is something to air, while the
+// rest is still being chosen, and at the latest with done.
+type personalPlan struct{ first, done chan struct{} }
 
 var closedChan = func() chan struct{} { c := make(chan struct{}); close(c); return c }()
 
@@ -262,9 +265,10 @@ func (s *Service) planPersonal(c Channel, u *core.User, look bool) *personalPlan
 		return p
 	}
 	if at, ok := s.personalChecked[k]; ok && now.Sub(at) < personalCheck || lifetime == nil || lifetime.Err() != nil {
-		return &personalPlan{done: closedChan}
+		return &personalPlan{first: closedChan, done: closedChan}
 	}
-	p := &personalPlan{done: make(chan struct{})}
+	p := &personalPlan{first: make(chan struct{}), done: make(chan struct{})}
+	airs := sync.OnceFunc(func() { close(p.first) })
 	s.personalPlans[k] = p
 	viewer := *u
 	enough := s.personalFailed[k] >= personalTries
@@ -278,7 +282,7 @@ func (s *Service) planPersonal(c Channel, u *core.User, look bool) *personalPlan
 		if err == nil {
 			err = s.backfillPersonalIndex(ctx)
 			if err == nil {
-				err = s.buildPersonal(ctx, s.personalChannel(ctx, c, &viewer), &viewer)
+				err = s.buildPersonal(ctx, s.personalChannel(ctx, c, &viewer), &viewer, airs)
 			}
 			release()
 		}
@@ -300,6 +304,7 @@ func (s *Service) planPersonal(c Channel, u *core.User, look bool) *personalPlan
 		delete(s.personalPlans, k)
 		s.personalChecked[k] = s.o.Now()
 		s.personalMu.Unlock()
+		airs()
 		close(p.done)
 	}()
 	return p
@@ -341,12 +346,32 @@ func (s *Service) awaitPersonal(ctx context.Context, u *core.User, cs []Channel,
 	finish := perftrace.StartIntentionalWait(ctx)
 	for _, p := range plans {
 		select {
-		case <-p.done:
+		case <-p.first:
 		case <-wait.Done():
 		}
 	}
 	finish()
 	return s.personalMissing(ctx, u, cs)
+}
+
+// OpenPersonalGuide has the plans made of the personal channels in a guide that a viewer
+// opens, and waits a moment for the first ones. A guide that is scanned (ScanGuide) shows
+// what is still being made.
+func (s *Service) OpenPersonalGuide(ctx context.Context, u *core.User, cs []Channel, from, until time.Time) {
+	if now := s.o.Now(); until.After(now) && until.Sub(from) > time.Second {
+		s.awaitPersonal(ctx, u, cs, personalGuideWait)
+	}
+}
+
+// personalBeingPlanned reports a plan that is being made for a viewer who has none for now.
+func (s *Service) personalBeingPlanned(ctx context.Context, c Channel, u *core.User) bool {
+	if u == nil {
+		return false
+	}
+	s.personalMu.Lock()
+	making := s.personalPlans[personalKey{u.ID, c.ID}] != nil
+	s.personalMu.Unlock()
+	return making && s.personalMissing(ctx, u, []Channel{c})[c.ID]
 }
 
 // personalMissing are the channels whose plan for the viewer has nothing left to air:
@@ -410,7 +435,9 @@ func (s *Service) personalWanted(now time.Time) map[personalKey]bool {
 	return out
 }
 
-func (s *Service) buildPersonal(ctx context.Context, c Channel, u *core.User) error {
+// buildPersonal makes a viewer's plan. Who has nothing to air gets a first one from what can
+// be chosen at once, and airs is called; the whole one then keeps its first half hour.
+func (s *Service) buildPersonal(ctx context.Context, c Channel, u *core.User, airs func()) error {
 	k := personalKey{u.ID, c.ID}
 	old, err := s.readPersonal(ctx, k)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -439,10 +466,6 @@ func (s *Service) buildPersonal(ctx context.Context, c Channel, u *core.User) er
 	if prior == string(fingerprint) && now.Sub(old.built) < time.Hour {
 		return nil
 	}
-	cursor := old.cursor
-	if cursor == 0 || !c.Personal.PauseWhenAway {
-		cursor = now.UnixMilli()
-	}
 	weights := map[string]float64{}
 	for _, i := range c.Personal.Ingredients {
 		if i.Enabled && i.Share > 0 {
@@ -455,11 +478,38 @@ func (s *Service) buildPersonal(ctx context.Context, c Channel, u *core.User) er
 			}
 		}
 	}
-	picks, err := s.o.Picker.Picks(ctx, u, weights, personalPicks)
+	pickCtx := ctx
+	if s.personalMissing(ctx, u, []Channel{c})[c.ID] {
+		pickCtx = core.WithFirstPicks(ctx, func(picks []core.PersonalPick) {
+			if stored, err := s.storePersonal(ctx, c, u, old, picks, false, now); err != nil {
+				s.o.Logger.Debug("first plan of a personal channel not stored", "viewer", u.ID, "channel", c.ID, "error", err)
+			} else if stored {
+				airs()
+			}
+		})
+	}
+	picks, err := s.o.Picker.Picks(pickCtx, u, weights, personalPicks)
 	if err != nil {
 		return err
 	}
+	if old, err = s.readPersonal(ctx, k); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if stored, err := s.storePersonal(ctx, c, u, old, picks, true, now); err != nil || !stored {
+		return err
+	}
+	s.personalMu.Lock()
+	if s.personalRecipes == nil {
+		s.personalRecipes = map[personalKey]string{}
+	}
+	s.personalRecipes[k] = string(fingerprint)
+	s.personalMu.Unlock()
+	return nil
+}
 
+// storePersonal composes a plan from picks and stores it in the place of old. It reports
+// false when there is another one by now, or nothing to air.
+func (s *Service) storePersonal(ctx context.Context, c Channel, u *core.User, old personalRow, picks []core.PersonalPick, whole bool, now time.Time) (bool, error) {
 	lengths := s.pickLengths(ctx, picks)
 	safe := picks[:0]
 	for _, p := range picks {
@@ -472,59 +522,55 @@ func (s *Service) buildPersonal(ctx context.Context, c Channel, u *core.User) er
 			safe = append(safe, p)
 		}
 	}
+	if len(safe) == 0 && !whole {
+		return false, nil
+	}
 	// Picking may wait for the home model. Freeze against the clock after
 	// that wait, so the next thirty minutes cannot move during a slow build.
+	cursor := s.o.Now().UnixMilli()
 	if c.Personal.PauseWhenAway {
-		cursor = s.personalCursor(k, cursor, s.o.Now())
-	} else {
-		cursor = s.o.Now().UnixMilli()
+		from := old.cursor
+		if from == 0 {
+			from = now.UnixMilli()
+		}
+		cursor = s.personalCursor(personalKey{u.ID, c.ID}, from, s.o.Now())
 	}
 	ps := composePersonal(c, old.programmes, safe, time.UnixMilli(cursor))
 	b, err := json.Marshal(ps)
 	if err != nil {
-		return err
+		return false, err
 	}
 	records := s.personalIndexRecords(ctx, personalIndexed(ps, time.UnixMilli(cursor)))
 	tx, err := s.o.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	day := time.UnixMilli(cursor).In(zoneOf(c.Timezone)).Format("2006-01-02")
 	result, err := tx.ExecContext(ctx, `INSERT INTO livetv_personal(viewer_id,channel_id,day,rundown,cursor_ms,built_at) VALUES(?,?,?,?,?,?) ON CONFLICT(viewer_id,channel_id,day) DO UPDATE SET rundown=excluded.rundown,built_at=excluded.built_at WHERE livetv_personal.built_at=?`, u.ID, c.ID, time.UnixMilli(cursor).In(zoneOf(c.Timezone)).Format("2006-01-02"), b, cursor, now.UnixMilli(), old.built.UnixMilli())
 	if err == nil {
 		if n, _ := result.RowsAffected(); n == 0 {
-			return nil
+			return false, nil
 		}
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err = s.indexPersonal(ctx, tx, u.ID, c.ID, day, records); err != nil {
-		return err
+		return false, err
 	}
 	// Readers take the newest day; earlier days' rundowns are dead copies.
 	if _, err = tx.ExecContext(ctx, `DELETE FROM livetv_personal WHERE viewer_id=? AND channel_id=? AND day<>?`, u.ID, c.ID, day); err != nil {
-		return err
+		return false, err
 	}
 	if err = tx.Commit(); err != nil {
-		return err
+		return false, err
 	}
-	if err = s.prunePersonalIndex(ctx, u.ID, c.ID, day); err != nil {
+	if err := s.prunePersonalIndex(ctx, u.ID, c.ID, day); err != nil {
 		s.o.Logger.Debug("personal index prune failed", "viewer", u.ID, "channel", c.ID, "error", err)
-		err = nil
 	}
-
-	if err == nil {
-		s.personalMu.Lock()
-		if s.personalRecipes == nil {
-			s.personalRecipes = map[personalKey]string{}
-		}
-		s.personalRecipes[k] = string(fingerprint)
-		s.personalMu.Unlock()
-		s.personalPlanned(u.ID, now)
-	}
-	return err
+	s.personalPlanned(u.ID, now)
+	return true, nil
 }
 
 // pickLengths are the real lengths of what a personal channel can air, as far as

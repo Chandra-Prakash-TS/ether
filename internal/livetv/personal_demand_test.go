@@ -3,18 +3,22 @@ package livetv
 import (
 	"context"
 	"fmt"
+	"io"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // heldPicker counts who had a personal channel planned, and can hold a plan up.
 type heldPicker struct {
-	mu    sync.Mutex
-	picks map[int64]int
-	hold  chan struct{}
+	mu     sync.Mutex
+	picks  map[int64]int
+	hold   chan struct{}
+	rating string
 }
 
 func (p *heldPicker) Picks(ctx context.Context, u *core.User, w map[string]float64, n int) ([]core.PersonalPick, error) {
@@ -29,7 +33,11 @@ func (p *heldPicker) Picks(ctx context.Context, u *core.User, w map[string]float
 			return nil, ctx.Err()
 		}
 	}
-	return personalTestPicker{}.Picks(ctx, u, w, n)
+	picks, err := personalTestPicker{}.Picks(ctx, u, w, n)
+	for _, pick := range picks {
+		pick.Title.ContentRating = p.rating
+	}
+	return picks, err
 }
 
 func (p *heldPicker) counts() map[int64]int {
@@ -151,6 +159,149 @@ func TestAPersonalChannelIsPlannedOnlyForWhoLooks(t *testing.T) {
 	ps, err = s.Guide(ctx, u, now, now.Add(time.Hour))
 	if err != nil || len(ps) == 0 || ps[len(ps)-1].Item.Title != "Viewer 9 pick" {
 		t.Fatalf("guide days later with the plan: %+v, %v", ps, err)
+	}
+}
+
+// After a start the server has no guide of its own channels yet. Whoever opens a guide
+// or their personal channel then has a plan begun all the same, whichever way the app asks.
+func TestAPersonalPlanBeginsWithEveryWayIn(t *testing.T) {
+	now := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
+	for name, open := range map[string]func(*Service, *core.User, Channel) ([]Programme, error){
+		"a guide in time": func(s *Service, u *core.User, c Channel) ([]Programme, error) {
+			return s.Guide(core.WithGuideInTime(t.Context()), u, now, now.Add(2*time.Hour))
+		},
+		"a guide by the page": func(s *Service, u *core.User, c Channel) (ps []Programme, err error) {
+			permitted, err := s.AllowedChannels(t.Context(), u)
+			if err != nil {
+				return nil, err
+			}
+			s.OpenPersonalGuide(t.Context(), u, permitted, now, now.Add(2*time.Hour))
+			return ps, s.ScanGuide(t.Context(), u, permitted, now, now.Add(2*time.Hour), time.Time{}, false, func(p Programme) error {
+				ps = append(ps, p)
+				return nil
+			})
+		},
+		"a window": func(s *Service, u *core.User, c Channel) ([]Programme, error) {
+			_, err := s.GuideWindowForChannels(t.Context(), u, now, now.Add(2*time.Hour), []string{c.ID})
+			return nil, err
+		},
+		"the channel": func(s *Service, u *core.User, c Channel) ([]Programme, error) {
+			return nil, s.AllowedChannelCached(t.Context(), u, c.ID, anyFilm)
+		},
+	} {
+		for _, limit := range []string{"", "PG"} {
+			t.Run(name+" "+limit, func(t *testing.T) {
+				u := core.User{ID: 7, Title: "Viewer 7", MaxContentRating: limit}
+				db := store.OpenTest(t)
+				c := testChannel()
+				c.Items, c.Personal = nil, &PersonalRecipe{NameFormat: "{viewer} TV", Ingredients: []PersonalIngredient{{Kind: "picked", Share: 100, Enabled: true}}}
+				if _, err := testService(t, Options{DB: db}).SaveChannel(t.Context(), c); err != nil {
+					t.Fatal(err)
+				}
+				picker := &heldPicker{picks: map[int64]int{}, hold: make(chan struct{}), rating: limit}
+				s, err := New(Options{DB: db, Picker: picker, Users: consoleUsers{u}, Now: func() time.Time { return now }, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = s.Close() })
+				if name == "the channel" {
+					time.AfterFunc(50*time.Millisecond, func() { close(picker.hold) })
+					if _, err := open(s, &u, c); err != nil {
+						t.Fatalf("the channel can't be opened: %v", err)
+					}
+					return
+				}
+				ps, err := open(s, &u, c)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if name != "a window" && (len(ps) != 1 || ps[0].Item.Title != "Viewer 7 TV") {
+					t.Errorf("while the plan is made: %+v", ps)
+				}
+				close(picker.hold)
+				if missing := s.awaitPersonal(t.Context(), &u, []Channel{c}, 0); len(missing) > 0 {
+					t.Fatal("no plan was made")
+				}
+				if ps, err = open(s, &u, c); err != nil || name != "a window" && (len(ps) == 0 || ps[0].Item.Title != "Viewer 7 pick") {
+					t.Errorf("with the plan: %+v, %v", ps, err)
+				}
+				if n := picker.counts()[7]; n != 1 {
+					t.Errorf("%d plans were made", n)
+				}
+			})
+		}
+	}
+}
+
+// anyFilm is a catalogue that has every film.
+func anyFilm(_ context.Context, key core.RatingKey) (*core.Title, error) {
+	return &core.Title{Key: key, Type: core.TypeMovie, Title: "Film", ContentRating: "PG"}, nil
+}
+
+// slowPicker has two titles at once, and the viewer's recommendations only once it is let.
+type slowPicker struct{ hold chan struct{} }
+
+func (p slowPicker) Picks(ctx context.Context, u *core.User, _ map[string]float64, _ int) ([]core.PersonalPick, error) {
+	films := func(from, n int) (out []core.PersonalPick) {
+		for i := range n {
+			out = append(out, core.PersonalPick{Title: &core.Title{Key: core.MovieKey(int64(from + i)), Type: core.TypeMovie, Title: fmt.Sprint("Film ", from+i), Runtime: 20 * time.Minute}, Kind: "picked", Score: 1})
+		}
+		return out
+	}
+	if first := core.FirstPicks(ctx); first != nil {
+		first(films(1, 2))
+	}
+	select {
+	case <-p.hold:
+		return films(100, 50), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// Whoever opens their personal channel for the first time doesn't wait for their
+// recommendations. It plays what can be chosen at once, and when the whole plan is there
+// it goes on after the first half hour.
+func TestAPersonalChannelPlaysBeforeItsWholePlan(t *testing.T) {
+	for _, pause := range []bool{false, true} {
+		clock := &testClock{now: time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)}
+		picker, u := slowPicker{make(chan struct{})}, &core.User{ID: 7, Title: "Viewer 7"}
+		s := testService(t, Options{Picker: picker, Now: clock.Now})
+		c := testChannel()
+		c.Items, c.Personal = nil, &PersonalRecipe{PauseWhenAway: pause, Ingredients: []PersonalIngredient{{Kind: "picked", Share: 100, Enabled: true}}}
+		if _, err := s.SaveChannel(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AllowedChannelCached(t.Context(), u, c.ID, anyFilm); err != nil {
+			t.Fatalf("opened before the recommendations are there: %v", err)
+		}
+		mine := s.personalChannel(t.Context(), c, u)
+		plan := func() []Programme {
+			t.Helper()
+			ps, err := s.programmes(t.Context(), mine, clock.Now(), clock.Now().Add(6*time.Hour))
+			if err != nil || len(ps) < 10 {
+				t.Fatalf("%d programmes, %v", len(ps), err)
+			}
+			return ps
+		}
+		before := plan()
+		clock.Set(clock.Now().Add(3 * time.Second))
+		close(picker.hold)
+		s.personalMu.Lock()
+		making := s.personalPlans[personalKey{u.ID, c.ID}]
+		s.personalMu.Unlock()
+		if making != nil {
+			<-making.done
+		}
+		after := plan()
+		for i, p := range before[:2] {
+			if q := after[i]; q.Item.Key != p.Item.Key || q.ID != p.ID && !pause {
+				t.Errorf("paused %t: number %d was %s at %v and is %s at %v", pause, i, p.Item.Title, p.Start, q.Item.Title, q.Start)
+			}
+		}
+		if last := after[len(after)-1]; last.Item.Key.TMDB() < 100 {
+			t.Errorf("paused %t: the whole plan is not there: %s", pause, last.Item.Title)
+		}
 	}
 }
 

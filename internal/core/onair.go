@@ -56,6 +56,21 @@ type PersonalPicker interface {
 	Picks(context.Context, *User, map[string]float64, int) ([]PersonalPick, error)
 }
 
+type firstPicksKey struct{}
+
+// WithFirstPicks asks a PersonalPicker for what it can choose at once, for a viewer whose
+// recommendations are still being worked out. It gives them to first, and goes on to all
+// of them.
+func WithFirstPicks(ctx context.Context, first func([]PersonalPick)) context.Context {
+	return context.WithValue(ctx, firstPicksKey{}, first)
+}
+
+// FirstPicks is what WithFirstPicks set on ctx, or nil.
+func FirstPicks(ctx context.Context) func([]PersonalPick) {
+	first, _ := ctx.Value(firstPicksKey{}).(func([]PersonalPick))
+	return first
+}
+
 type partialPicksKey struct{}
 
 // WithPartialPicks asks a PersonalPicker for what there is, however many series it can't

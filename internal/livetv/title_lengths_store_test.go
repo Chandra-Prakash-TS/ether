@@ -184,7 +184,7 @@ func TestPersonalChannelHasRealLengths(t *testing.T) {
 		t.Fatal(err)
 	}
 	alice := &core.User{ID: 1, Title: "Alice"}
-	if err := s.buildPersonal(t.Context(), c, alice); err != nil {
+	if err := s.buildPersonal(t.Context(), c, alice, func() {}); err != nil {
 		t.Fatal(err)
 	}
 	c = s.personalChannel(t.Context(), c, alice)

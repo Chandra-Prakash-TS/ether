@@ -5,6 +5,7 @@ import (
 	"errors"
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
+	"slices"
 	"testing"
 )
 
@@ -136,4 +137,26 @@ func (c silentSeries) Children(_ context.Context, key core.RatingKey) ([]core.Ti
 		return nil, core.ErrNotAvailable
 	}
 	return []core.Title{{Key: core.EpisodeKey(key.TMDB(), 1, 1), Type: core.TypeEpisode, ShowKey: key, Season: 1, Episode: 1, Released: testNow.AddDate(-1, 0, 0)}}, nil
+}
+
+// Somebody whose recommendations were never worked out gets what is there at once, and
+// then all of it. Nothing of that stays in memory.
+func TestPersonalPicksBeginWithoutTheModel(t *testing.T) {
+	film := core.Title{Key: core.MovieKey(990301), Type: core.TypeMovie, Title: "Film"}
+	h := newHarness(t, func(o *Options) {
+		o.PersonalWatchlist = func(context.Context, *core.User) ([]core.Title, error) { return []core.Title{film}, nil }
+	})
+	var first []core.PersonalPick
+	calls, had := 0, false
+	ctx := core.WithFirstPicks(context.Background(), func(picks []core.PersonalPick) {
+		first, had = picks, h.e.hasModel(42)
+		calls++
+	})
+	picks, err := h.e.Picks(ctx, &core.User{ID: 42}, map[string]float64{"picked": 50, "watchlist": 50}, 60)
+	if err != nil || calls != 1 || had || !slices.ContainsFunc(first, func(p core.PersonalPick) bool { return p.Title.Key == film.Key }) {
+		t.Fatalf("%d first picks in %d calls, with the model %t, %v", len(first), calls, had, err)
+	}
+	if len(first) > firstPicks || len(picks) < len(first) {
+		t.Errorf("%d first picks, %d in all", len(first), len(picks))
+	}
 }

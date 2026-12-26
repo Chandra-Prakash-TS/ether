@@ -34,6 +34,11 @@ const previewWait = 45 * time.Second
 // The daypart and weekend flag are derived from hc.Now in server local
 // time (hc.Device is kept as given).
 func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubContext, sectionArg string, limit int) (*core.HomePreview, error) {
+	_, pagePreview := previewKey(ctx)
+	return e.previewHome(ctx, user, hc, sectionArg, limit, !pagePreview)
+}
+
+func (e *Engine) previewHome(ctx context.Context, user *core.User, hc core.HubContext, sectionArg string, limit int, wait bool) (*core.HomePreview, error) {
 	ctx = core.WithCatalogViewer(ctx, user)
 	if user == nil {
 		return nil, fmt.Errorf("personalize: no user")
@@ -53,8 +58,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 	inLibrary := section != "" || hc.SectionID > 0
 	wctx, cancel := context.WithTimeout(ctx, previewWait)
 	defer cancel()
-	_, pagePreview := previewKey(ctx)
-	p := e.home(wctx, user, hc, section, limit, !pagePreview)
+	p := e.home(wctx, user, hc, section, limit, wait)
 	if limit <= 0 {
 		limit = 12
 	}

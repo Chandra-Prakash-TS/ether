@@ -226,8 +226,15 @@ func decodeCached(raw, guid string, at int64) (Cached, bool) {
 
 // CachedMany batch-loads overlays by rating key only.
 func (s *Service) CachedMany(ctx context.Context, keys []core.RatingKey) map[core.RatingKey]Cached {
+	out, _ := s.ReadMany(ctx, keys)
+	return out
+}
+
+// ReadMany is CachedMany for who has to tell a title without an overlay from one that
+// couldn't be read.
+func (s *Service) ReadMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]Cached, error) {
 	if s == nil || s.db == nil || len(keys) == 0 {
-		return nil
+		return nil, nil
 	}
 	uniq := make([]core.RatingKey, 0, len(keys))
 	seen := make(map[core.RatingKey]struct{}, len(keys))
@@ -242,7 +249,7 @@ func (s *Service) CachedMany(ctx context.Context, keys []core.RatingKey) map[cor
 		uniq = append(uniq, k)
 	}
 	if len(uniq) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make(map[core.RatingKey]Cached, len(uniq))
 	dialect := store.DialectOf(s.db)
@@ -256,21 +263,24 @@ func (s *Service) CachedMany(ctx context.Context, keys []core.RatingKey) map[cor
 	}
 	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db), query, arg)
 	if err != nil {
-		return out
+		return out, err
 	}
+	var unread error
 	for rows.Next() {
 		var rk int64
 		var guid, raw string
 		var at int64
 		if err := rows.Scan(&rk, &guid, &raw, &at); err != nil {
+			unread = err
 			continue
 		}
 		if cached, ok := decodeCached(raw, guid, at); ok {
 			out[core.RatingKey(rk)] = cached
 		}
 	}
+	err = errors.Join(unread, rows.Err())
 	_ = rows.Close()
-	return out
+	return out, err
 }
 
 func (s *Service) store(ctx context.Context, k core.RatingKey, guid string, o Overlay, now time.Time) error {

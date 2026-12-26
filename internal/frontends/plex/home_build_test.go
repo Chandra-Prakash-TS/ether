@@ -60,7 +60,7 @@ type homeBuildFixture struct {
 	during   func() // runs in the middle of the first build
 }
 
-func newHomeBuildFixture(t *testing.T) *homeBuildFixture {
+func newHomeBuildFixture(t *testing.T, more ...func(*testServerDeps)) *homeBuildFixture {
 	h := &homeBuildFixture{user: &ownerUser, rev: experience.HomeRevision{ScopedSectionHubs: true, Viewer: "1.1.1.1.1.1.1.0", Ranking: "a"}}
 	f := newFixture(func(d *testServerDeps) {
 		h.catalog = batchCatalog{d.Catalog.(*fakeCatalog), nil, new(atomic.Int64), new(atomic.Int64)}
@@ -71,6 +71,9 @@ func newHomeBuildFixture(t *testing.T) *homeBuildFixture {
 			defer h.mu.Unlock()
 			return h.rev, nil
 		}}
+		for _, more := range more {
+			more(d)
+		}
 	})
 	h.srv = f.srv
 	h.srv.mutateHost(func(host *frontend.Host) {

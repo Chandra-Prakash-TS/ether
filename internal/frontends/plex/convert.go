@@ -2555,6 +2555,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 	lookup := renderTitleKeys(ts)
 	guidSrc := s.libraryGUIDs()
 	var guids map[frontend.RatingKey]string
+	var guidsUnread error
 	var credits plexCreditsBatch
 	var meta plexMetaBatch
 	var reads sync.WaitGroup
@@ -2566,7 +2567,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 			if batched && (!o.searchIdentity || batch.searchShared) {
 				guids = batch.guids
 			} else {
-				guids = guidSrc.CachedMany(readCtx, lookup)
+				guids, guidsUnread = readManyGUIDs(readCtx, guidSrc, lookup)
 			}
 		}
 		credits = s.readPlexCredits(readCtx, lookup, guids, o.detail && !o.storedOnly)
@@ -2619,6 +2620,7 @@ func (s *Server) renderTitles(ctx context.Context, pr *Request, ts []frontend.Ti
 		readIdentity()
 		readMeta(provenKeys(lookup, guids))
 	}
+	meta.guidsUnread = meta.guidsUnread || guidsUnread != nil
 	ctx = s.attachPlexMeta(ctx, lookup, guids, !o.storedOnly, meta)
 	ctx = context.WithValue(ctx, plexCreditsCtxKey{}, credits)
 	var missingGUIDs []frontend.RatingKey

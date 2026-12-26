@@ -348,7 +348,7 @@ func NewServer(d Deps) *Server {
 	s.usePlaybackBroker(host.Sessions)
 	initHost := host
 	s.hostPtr.Store(&initHost)
-	s.restartHLS.started = s.now()
+	s.openRestartHLS()
 	initSvc := s.svc()
 	s.svcPtr.Store(&initSvc)
 	s.shelfWriter = &shelfPersistence{pending: map[string]shelfWrite{}, active: map[string]bool{}, wake: make(chan struct{}, 1)}
@@ -991,7 +991,9 @@ func (s *Server) Close() error {
 		s.liveGuideDay.close()
 
 		s.notifier.close()
-		s.restartHLS.close()
+		if err := s.restartHLS.close(); err != nil {
+			s.log.Warn("Plex HLS restart bindings still pending at shutdown", "err", err)
+		}
 		s.wg.Wait()
 		s.saveLastHomes()
 		s.drainShelves()

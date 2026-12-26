@@ -301,8 +301,11 @@ func TestKeptAnswerNeverShowsATitle(t *testing.T) {
 		enforcement_rating=(SELECT enforcement_rating FROM catalog_titles WHERE key=?) WHERE key IN (?,?)`, core.MovieKey(2), core.MovieKey(2), core.MovieKey(1), core.MovieKey(13)); err != nil {
 		t.Fatal(err)
 	}
-	// As if nothing had told of it.
+	// As if nothing had told of it, the journal neither.
 	if _, err := c.db.ExecContext(ctx, `UPDATE viewer_policy_epoch SET generation=? WHERE id=1`, generation); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.ExecContext(ctx, `DELETE FROM catalog_title_changes WHERE key IN (?,?)`, core.MovieKey(1), core.MovieKey(13)); err != nil {
 		t.Fatal(err)
 	}
 	for _, noTotal := range []bool{true, false} {

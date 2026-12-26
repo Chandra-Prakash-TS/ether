@@ -454,7 +454,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 			return nil, true, err
 		}
 		window := start + min(count, math.MaxInt-start)
-		found, _, err := c.firstMatches(ctx, matches, hits, known, viewer, window)
+		found, asked, err := c.firstMatches(ctx, matches, hits, known, viewer, window)
 		if err != nil {
 			return nil, true, err
 		}
@@ -464,7 +464,12 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		}
 		ranks := matches.joinCredits(found, people)
 		slices.SortFunc(ranks, compareRootSearchRank)
-		return ranks[min(start, len(ranks)):min(window, len(ranks))], true, nil
+		ranks = ranks[min(start, len(ranks)):min(window, len(ranks))]
+		if !asked {
+			// They come from an answer about all titles: ask about these now.
+			ranks, err = c.stillSeen(ctx, viewer, ranks)
+		}
+		return ranks, true, err
 	}
 	match := " FROM eligible r"
 	db := c.metadataReader(ctx)
@@ -795,12 +800,6 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	if stored, ok, err := fromMemory(sqlOffset, sqlLimit); ok {
 		if err != nil {
 			return page, err
-		}
-		if known != nil {
-			// They come from an answer about all titles: ask about these now.
-			if stored, err = c.stillSeen(viewer, stored, admit); err != nil {
-				return page, err
-			}
 		}
 		return c.hydrateSearchRanks(ctx, query, page, mergeSearchRanks(stored, liveRanks, outside, order, offset, limit))
 	}

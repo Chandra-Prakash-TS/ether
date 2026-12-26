@@ -328,7 +328,7 @@ func (m *titleMatches) joinCredits(found []core.TitleSearchKey, people []creditM
 }
 
 // stillSeen leaves out what the viewer may no longer see.
-func (c *Catalog) stillSeen(viewer *admission, ranks []rootSearchRank, admit func([]uint32, func(uint32)) error) ([]rootSearchRank, error) {
+func (c *Catalog) stillSeen(ctx context.Context, viewer *admission, ranks []rootSearchRank) ([]rootSearchRank, error) {
 	s := viewer.m.snapshot
 	ords := make([]uint32, 0, len(ranks))
 	for _, row := range ranks {
@@ -337,7 +337,7 @@ func (c *Catalog) stillSeen(viewer *admission, ranks []rootSearchRank, admit fun
 		}
 	}
 	seen := newTitleSet(s.Len())
-	if err := admit(ords, seen.add); err != nil {
+	if err := viewer.ask(ctx, ords, seen.add); err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(ranks, func(row rootSearchRank) bool {

@@ -261,13 +261,10 @@ func (n *notebookServer) written() {
 	}
 }
 
-// seen is what every page reads of the titles of notebookSaves.
-func (n *notebookServer) seen() string {
+// seen is what every page reads of titles.
+func (n *notebookServer) seen(keys ...core.RatingKey) map[core.RatingKey]string {
 	n.t.Helper()
-	ctx, keys := context.Background(), []core.RatingKey{core.EpisodeKey(9, 1, 2), core.EpisodeKey(8, 1, 1)}
-	for i := range int64(7) {
-		keys = append(keys, core.MovieKey(i+1))
-	}
+	ctx := context.Background()
 	watched, err := n.s.GetMany(ctx, 1, keys)
 	if err != nil {
 		n.t.Fatal(err)
@@ -276,7 +273,7 @@ func (n *notebookServer) seen() string {
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	var out strings.Builder
+	out := make(map[core.RatingKey]string, len(keys))
 	for _, key := range keys {
 		status := watched[key]
 		_, off, err := n.s.ContinueHiddenAt(ctx, 1, key)
@@ -284,15 +281,14 @@ func (n *notebookServer) seen() string {
 			n.t.Fatal(err)
 		}
 		if off != (removed[key] || key.Kind() == core.KindEpisode && removed[core.ShowKey(key.TMDB())]) {
-			n.t.Errorf("%d is removed %t for one page and %v for another", key, off, removed)
+			n.t.Errorf("%d is removed %t for one page and %t for another", key, off, removed[key])
 		}
-		fmt.Fprintf(&out, "%d at %s seen %d rated %v removed %t", key, status.ViewOffset, status.ViewCount, status.UserRating, off)
+		out[key] = fmt.Sprintf("at %s seen %d rated %v removed %t", status.ViewOffset, status.ViewCount, status.UserRating, off)
 		if status.Reading != nil {
-			fmt.Fprintf(&out, " read %s", status.Reading.Locator)
+			out[key] += " read " + status.Reading.Locator
 		}
-		out.WriteByte('\n')
 	}
-	return out.String()
+	return out
 }
 
 // While an index holds the writer every save is answered, and every page shows it as it does
@@ -310,10 +306,10 @@ func TestWaitingSavesAreShown(t *testing.T) {
 			if n.s.PendingWatchWrites() == 0 {
 				t.Error("it doesn't wait")
 			}
-			shown := n.seen()
+			shown := n.seen(save.film)[save.film]
 			release()
 			n.idle()
-			if stored := n.seen(); shown != stored {
+			if stored := n.seen(save.film)[save.film]; shown != stored {
 				t.Errorf("shown while it waits\n%s\nand once it is stored\n%s", shown, stored)
 			}
 		})
@@ -321,46 +317,70 @@ func TestWaitingSavesAreShown(t *testing.T) {
 }
 
 // What somebody gives last counts: two saves of one title, given while an index holds the
-// writer, end as they do when each is stored at once, on the pages and in the tables.
+// writer, end as they do when each is stored at once, on the pages and in the tables. Every
+// pair has a film of its own.
 func TestOfTwoWaitingSavesTheLastCounts(t *testing.T) {
-	film := core.MovieKey(5)
-	for first, one := range notebookSaves {
-		for second, two := range notebookSaves {
-			t.Run(first+", then "+second, func(t *testing.T) {
-				t.Parallel()
-				ends := map[bool]string{}
-				for _, held := range []bool{false, true} {
-					n := startNotebookServer(t, t.TempDir())
-					n.before()
-					if err := n.s.HideContinue(t.Context(), 1, film); err != nil {
-						t.Fatal(err)
-					}
-					release := func() {}
-					if held {
-						release = n.hold()
-					}
-					for _, save := range []notebookSave{one, two} {
-						time.Sleep(time.Millisecond) // the clock has moved on
-						if err := save.do(t.Context(), n.s, film); err != nil {
-							t.Fatal(err)
-						}
-						if !held {
-							n.idle()
-						}
-					}
-					shown := n.seen()
-					release()
-					n.idle()
-					if stored := n.seen(); stored != shown {
-						t.Errorf("held %t: shown\n%s\nand once it is stored\n%s", held, shown, stored)
-					}
-					ends[held] = n.seen() + n.rows()
-					n.stop()
+	ctx := t.Context()
+	var names []string
+	for name := range notebookSaves {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var films []core.RatingKey
+	pairs := map[core.RatingKey][2]string{}
+	for _, one := range names {
+		for _, two := range names {
+			film := core.MovieKey(int64(1000 + len(films)))
+			films = append(films, film)
+			pairs[film] = [2]string{one, two}
+		}
+	}
+	ends := map[bool]map[core.RatingKey]string{}
+	for _, held := range []bool{false, true} {
+		n := startNotebookServer(t, t.TempDir())
+		// Each film is seen, rated, a favourite, and off Continue.
+		for _, film := range films {
+			if err := errors.Join(n.s.Scrobble(ctx, 1, film), n.s.RateExact(ctx, 1, film, 3), notebookSaves["a favourite"].do(ctx, n.s, film)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		n.idle()
+		for _, film := range films {
+			if err := n.s.HideContinue(ctx, 1, film); err != nil {
+				t.Fatal(err)
+			}
+		}
+		release := func() {}
+		if held {
+			release = n.hold()
+		}
+		for round := range 2 {
+			for _, film := range films {
+				if err := notebookSaves[pairs[film][round]].do(ctx, n.s, film); err != nil {
+					t.Fatalf("held %t, %q of %q: %v", held, pairs[film][round], pairs[film], err)
 				}
-				if ends[true] != ends[false] {
-					t.Errorf("both waited\n%s\neach stored at once\n%s", ends[true], ends[false])
-				}
-			})
+			}
+			if !held {
+				n.idle()
+			}
+		}
+		shown := n.seen(films...)
+		release()
+		n.idle()
+		stored := n.seen(films...)
+		rows := strings.Split(n.rows(), "\n")
+		ends[held] = map[core.RatingKey]string{}
+		for _, film := range films {
+			if stored[film] != shown[film] {
+				t.Errorf("held %t, %q: shown\n%s\nand once it is stored\n%s", held, pairs[film], shown[film], stored[film])
+			}
+			ends[held][film] = stored[film] + "\n" + strings.Join(slices.DeleteFunc(slices.Clone(rows), func(row string) bool { return !strings.Contains(row, film.String()) }), "\n")
+		}
+		n.stop()
+	}
+	for _, film := range films {
+		if ends[true][film] != ends[false][film] {
+			t.Errorf("%q: both waited\n%s\neach stored at once\n%s", pairs[film], ends[true][film], ends[false][film])
 		}
 	}
 }

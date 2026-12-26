@@ -1,188 +1,236 @@
 package catalog
 
 import (
-	"cmp"
 	"context"
-	"database/sql/driver"
-	"encoding/binary"
+	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
-
-	"modernc.org/sqlite"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/namematch"
+	"github.com/braedonsaunders/ether/internal/searchfile"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// On SQLite the index of people's names says which people have a word, and
-// nothing that ranks them: for "love" the rows of ten thousand people were
-// fetched, one by one, to keep a few. So the number of credits of each person is
-// in memory, some six bytes each, and only the rows of the first few are read.
-// The numbers only choose; what is shown and ranked is read from the rows.
+// People are found in the search file (searchfile/people.go), which has the name of
+// everybody with a credit, the most credited first. The database has the same in its
+// own index, but on a slow disk the rows it led to took seconds for a common name.
+//
+// The journal of changes notes titles. So somebody new comes into the file with the
+// title that brings them. How many credits each has, another spelling of a name,
+// somebody who is gone and the guests of an episode are not noted: for those the file
+// is compared with the database a few people at a time, as long as something is
+// written. Until a turn comes to somebody they may stand a little too far back.
 
-// personCredits is every person with a credit, by id, with their number.
-type personCredits struct {
-	ids     []uint32
-	credits []uint16
-	read    time.Time
-}
-
-type personCreditCache struct {
-	loaded  atomic.Pointer[personCredits]
-	used    atomic.Int64
-	loading sync.Mutex
-}
-
-// personCreditsEvery is how old the numbers may get. A person added since has
-// none and stands behind the others until then.
-const personCreditsEvery = 12 * time.Hour
-
-func (p *personCredits) of(id int64) uint16 {
-	if at, ok := slices.BinarySearch(p.ids, uint32(id)); ok {
-		return p.credits[at]
+// personDocument is what the file has of a name: as it is run together, and its words.
+func personDocument(name string) string {
+	terms := namematch.Parse(name)
+	if terms.Joined == "" {
+		return ""
 	}
-	return 0
-}
-
-// personCreditCounts returns the numbers, or nil while they are read for the
-// first time behind a server. In memory (tests and tools) they are read anew.
-func (c *Catalog) personCreditCounts(ctx context.Context) (*personCredits, error) {
-	cache := &c.personCounts
-	cache.used.Store(time.Now().UnixNano())
-	if !c.searchFile.onDisk {
-		return c.readPersonCredits(ctx)
-	}
-	p := cache.loaded.Load()
-	if p != nil && time.Since(p.read) < personCreditsEvery || !cache.loading.TryLock() {
-		return p, nil
-	}
-	if !c.beginBackground() {
-		cache.loading.Unlock()
-		return p, nil
-	}
-	go func() {
-		defer c.background.Done()
-		defer cache.loading.Unlock()
-		ctx, cancel := c.publicationLifecycleContext(ctx)
-		defer cancel()
-		fresh, err := c.readPersonCredits(store.WithBackgroundDB(ctx))
-		if err != nil {
-			if ctx.Err() == nil {
-				c.log.Warn("search: could not read how many credits people have", "err", err)
-			}
-			return
+	words := []string{searchfile.Whole + terms.Joined}
+	for _, word := range append(append([]string{terms.Joined}, terms.Split...), terms.Compact...) {
+		if !slices.Contains(words, word) {
+			words = append(words, word)
 		}
-		cache.loaded.Store(fresh)
-	}()
-	return p, nil
+	}
+	return strings.Join(words, " ")
 }
 
-func (c *Catalog) readPersonCredits(ctx context.Context) (*personCredits, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT person_tmdb,MIN(credits,65535) FROM catalog_person_names`+c.indexedBy("catalog_person_names_credits")+` WHERE credits>0`)
+const (
+	// peopleLapStep is how many people one turn compares, peopleLookEvery how long it
+	// is to the next: half a million take under an hour.
+	peopleLapStep   = 2000
+	peopleLookEvery = 10 * time.Second
+)
+
+// peopleLap is where the comparison is. It begins anywhere, so that a server which is
+// often started again comes to everybody, and goes round once after the last write.
+type peopleLap struct {
+	wanted bool // something was written since the lap began
+	going  bool
+	from   int64 // where it began
+	after  int64
+	round  bool // it has passed the end
+	looked time.Time
+}
+
+// lookAtPeople is one turn. The caller holds searchFile.mu.
+func (c *Catalog) lookAtPeople(ctx context.Context, ix *searchfile.Index) error {
+	lap := &c.searchFile.lap
+	if !lap.going {
+		if !lap.wanted {
+			return nil
+		}
+		*lap = peopleLap{going: true, looked: lap.looked}
+		if c.searchFile.onDisk {
+			var last int64
+			if err := c.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(person_tmdb),0) FROM catalog_person_names`).Scan(&last); err != nil {
+				return err
+			}
+			lap.from = rand.Int64N(last + 1)
+		}
+		lap.after = lap.from
+	}
+	stored, err := c.readPeople(ctx, `person_tmdb>? ORDER BY person_tmdb LIMIT ?`, lap.after, peopleLapStep)
+	if err != nil {
+		return err
+	}
+	until, end := int64(math.MaxInt64), len(stored) < peopleLapStep
+	if !end {
+		until = stored[len(stored)-1].ID
+	}
+	had, err := ix.PeopleAfter(ctx, lap.after, until)
+	if err != nil {
+		return err
+	}
+	if changed := changedPeople(had, stored); len(changed) > 0 {
+		if err := ix.Apply(ctx, searchfile.Batch{People: changed, Applied: ix.State().Applied}); err != nil {
+			return err
+		}
+	}
+	switch {
+	case lap.round && until >= lap.from, end && lap.from == 0:
+		lap.going = false
+	case end:
+		lap.after, lap.round = 0, true
+	default:
+		lap.after = until
+	}
+	return nil
+}
+
+// changedPeople compares two lists by id: who is new, different or gone.
+func changedPeople(had, stored []searchfile.Person) (changed []searchfile.Person) {
+	for len(had)+len(stored) > 0 {
+		switch {
+		case len(stored) == 0 || len(had) > 0 && had[0].ID < stored[0].ID:
+			changed, had = append(changed, searchfile.Person{ID: had[0].ID}), had[1:]
+		case len(had) == 0 || stored[0].ID < had[0].ID:
+			if stored[0].Credits > 0 {
+				changed = append(changed, stored[0])
+			}
+			stored = stored[1:]
+		default:
+			if had[0] != stored[0] {
+				changed = append(changed, stored[0])
+			}
+			had, stored = had[1:], stored[1:]
+		}
+	}
+	return changed
+}
+
+// readPeople reads people as the file keeps them.
+func (c *Catalog) readPeople(ctx context.Context, where string, args ...any) (people []searchfile.Person, err error) {
+	err = c.eachPerson(ctx, `SELECT person_tmdb,name,credits FROM catalog_person_names WHERE `+where, args, func(p searchfile.Person) error {
+		people = append(people, p)
+		return nil
+	})
+	return people, err
+}
+
+func (c *Catalog) eachPerson(ctx context.Context, query string, args []any, take func(searchfile.Person) error) error {
+	rows, err := c.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p searchfile.Person
+		if err := rows.Scan(&p.ID, &p.Name, &p.Credits); err != nil {
+			return err
+		}
+		// As many as the file counts.
+		p.Credits = min(p.Credits, math.MaxUint16)
+		if err := take(p); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// everybodyCredited gives all people in the order of the file. The table is read from
+// front to back and put in order after that: by its index each name would be a place
+// of its own on the disk.
+func (c *Catalog) everybodyCredited(ctx context.Context, take func(searchfile.Person) error) error {
+	from := `catalog_person_names NOT INDEXED`
+	if store.DialectOf(c.db) == store.Postgres {
+		from = `catalog_person_names`
+	}
+	return c.eachPerson(ctx, `SELECT person_tmdb,name,credits FROM `+from+` WHERE credits>0 ORDER BY CASE WHEN credits>65535 THEN 65535 ELSE credits END DESC, person_tmdb`, nil, take)
+}
+
+// newPeopleOf returns the people of some titles that the file has not.
+func (c *Catalog) newPeopleOf(ctx context.Context, ix *searchfile.Index, keys []core.RatingKey) ([]searchfile.Person, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	in, args := c.keyMembership("key", false, keys)
+	rows, err := c.db.QueryContext(ctx, `SELECT DISTINCT person_tmdb FROM catalog_credits WHERE person_tmdb>0 AND `+in, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	type person struct {
-		id      uint32
-		credits uint16
-	}
-	var all []person
+	var ids []int64
 	for rows.Next() {
 		var id int64
-		var credits uint16
-		if err := rows.Scan(&id, &credits); err != nil {
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		if id > 0 && id < 1<<32 {
-			all = append(all, person{uint32(id), credits})
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if ids, err = ix.Strangers(ctx, ids); err != nil {
+		return nil, err
+	}
+	var people []searchfile.Person
+	for chunk := range slices.Chunk(ids, 500) {
+		persons := make([]core.RatingKey, len(chunk))
+		for i, id := range chunk {
+			persons[i] = core.RatingKey(id)
 		}
-	}
-	slices.SortFunc(all, func(a, b person) int { return cmp.Compare(a.id, b.id) })
-	p := &personCredits{ids: make([]uint32, len(all)), credits: make([]uint16, len(all)), read: time.Now()}
-	for i, one := range all {
-		p.ids[i], p.credits[i] = one.id, one.credits
-	}
-	return p, rows.Err()
-}
-
-// rowIDs is the aggregate ether_row_ids(rowid): the ids of all rows as one blob.
-type rowIDs struct{ out []byte }
-
-func (r *rowIDs) Step(_ *sqlite.FunctionContext, args []driver.Value) error {
-	id, _ := args[0].(int64)
-	r.out = binary.LittleEndian.AppendUint64(r.out, uint64(id))
-	return nil
-}
-func (r *rowIDs) WindowInverse(*sqlite.FunctionContext, []driver.Value) error { return nil }
-func (r *rowIDs) WindowValue(*sqlite.FunctionContext) (driver.Value, error)   { return r.out, nil }
-func (r *rowIDs) Final(*sqlite.FunctionContext)                               {}
-
-func init() {
-	sqlite.MustRegisterFunction("ether_row_ids", &sqlite.FunctionImpl{NArgs: 1, Deterministic: true,
-		MakeAggregate: func(sqlite.FunctionContext) (sqlite.AggregateFunction, error) { return &rowIDs{}, nil }})
-}
-
-// personCandidates returns the ids of up to limit people that have the words of
-// terms, those with the most credits, and of as many that have words which begin with
-// them.
-func (c *Catalog) personCandidates(ctx context.Context, terms namematch.Terms, counts *personCredits, limit int) ([]core.RatingKey, error) {
-	var out []core.RatingKey
-	for _, beginning := range []string{"*", ""} {
-		var raw []byte
-		db := c.metadataReader(ctx)
-		if err := db.QueryRowContext(ctx, `SELECT ether_row_ids(rowid) FROM catalog_person_names_fts WHERE catalog_person_names_fts MATCH ?`,
-			personPrefixExpression(terms, `"`, beginning, " ", " OR ")).Scan(&raw); err != nil {
+		in, args := c.keyMembership("person_tmdb", false, persons)
+		some, err := c.readPeople(ctx, in, args...)
+		if err != nil {
 			return nil, err
 		}
-		type person struct {
-			id      int64
-			credits uint16
-		}
-		people := make([]person, 0, len(raw)/8)
-		for i := 0; i+8 <= len(raw); i += 8 {
-			id := int64(binary.LittleEndian.Uint64(raw[i:]))
-			people = append(people, person{id, counts.of(id)})
-		}
-		slices.SortFunc(people, func(a, b person) int {
-			return cmp.Or(cmp.Compare(b.credits, a.credits), cmp.Compare(a.id, b.id))
-		})
-		for _, one := range people[:min(len(people), limit)] {
-			if key := core.RatingKey(one.id); !slices.Contains(out, key) {
-				out = append(out, key)
-			}
-		}
-		if len(people) <= limit {
-			// Those with the whole words are among them.
-			break
-		}
+		people = append(people, some...)
 	}
-	return out, nil
+	return people, nil
 }
 
-// sqlitePeopleSQL reads the people of that name written together, and the
-// candidates.
-func (c *Catalog) sqlitePeopleSQL(ctx context.Context, terms namematch.Terms, limit int) (string, []any, error) {
-	exact := `SELECT person_tmdb,name,credits FROM catalog_person_names WHERE ` + sqlitePersonJoined + `=? AND credits>0
-		ORDER BY credits DESC, person_tmdb LIMIT ?`
-	counts, err := c.personCreditCounts(ctx)
-	if err != nil {
-		return "", nil, err
+// peopleInFile returns those of the name run together, those with words that begin
+// with terms, and where these are more than limit, those with the whole words: the
+// most credited of each. ok is false where there is no file yet.
+func (c *Catalog) peopleInFile(ctx context.Context, terms namematch.Terms, limit int) (people []PersonMatch, ok bool, _ error) {
+	ix, err := c.namesIndex(ctx)
+	if err != nil || ix == nil {
+		return nil, false, err
 	}
-	if counts == nil {
-		// Just after the start: any people with the words, which costs no more.
-		prefix, args := c.personPrefixSQL(terms, limit)
-		return `SELECT * FROM (` + exact + `) AS exact_names UNION ALL SELECT * FROM (` + prefix + `) AS prefix_names`, append([]any{terms.Joined, limit}, args...), nil
+	if err := c.catchUpSearch(ctx, ix); err != nil {
+		return nil, true, err
 	}
-	ids, err := c.personCandidates(ctx, terms, counts, limit)
-	if err != nil {
-		return "", nil, err
+	for i, expression := range []string{
+		searchfile.Token(searchfile.Whole+terms.Joined, false),
+		personPrefixExpression(terms, `"`, "*", " AND ", " OR "),
+		personPrefixExpression(terms, `"`, "", " AND ", " OR "),
+	} {
+		some, err := ix.MatchPeople(ctx, expression, limit)
+		if err != nil {
+			return nil, true, err
+		}
+		for _, p := range some {
+			people = append(people, PersonMatch{TMDB: p.ID, Name: p.Name, Credits: p.Credits})
+		}
+		if i == 1 && len(some) < limit {
+			break // those with the whole words are among them
+		}
 	}
-	in, args := c.keyMembership("person_tmdb", false, ids)
-	return strings.Join([]string{`SELECT * FROM (`, exact, `) AS exact_names UNION ALL SELECT person_tmdb,name,credits FROM catalog_person_names WHERE credits>0 AND `, in}, ""),
-		append([]any{terms.Joined, limit}, args...), nil
+	return people, true, nil
 }

@@ -196,6 +196,8 @@ type Batch struct {
 	Titles []Title
 	// Series are the collections whose name changed, "" for one that is gone.
 	Series map[int64]string
+	// People are those to look at: written is what the file does not have so.
+	People []Person
 	// Applied says how far the file has come with this batch.
 	Applied int64
 }
@@ -227,6 +229,9 @@ func (ix *Index) Apply(ctx context.Context, b Batch) error {
 		if err := w.putSeries(ctx, id, name); err != nil {
 			return err
 		}
+	}
+	if err := ix.putPeople(ctx, w.tx, b.People); err != nil {
+		return err
 	}
 	// The words in memory are saved once in a while; until then this is what
 	// has changed since.
@@ -335,8 +340,10 @@ func (ix *Index) SeriesNames(ctx context.Context) (map[int64]string, error) {
 
 // Fill fills an empty file from a database that has the word state.Word and
 // whose journal stands at state.Applied. next returns the titles after a key, in key order,
-// and none at the end; a file that is not Ready afterwards is no use.
-func (ix *Index) Fill(ctx context.Context, state State, series map[int64]string, next func(ctx context.Context, after int64) ([]Title, error)) error {
+// and none at the end; people gives everybody, the most credited first and equal ones
+// by id. A file that is not Ready afterwards is no use.
+func (ix *Index) Fill(ctx context.Context, state State, series map[int64]string, next func(ctx context.Context, after int64) ([]Title, error),
+	people func(ctx context.Context, take func(Person) error) error) error {
 	ix.write.Lock()
 	defer ix.write.Unlock()
 	if ix.state.Ready {
@@ -404,6 +411,11 @@ func (ix *Index) Fill(ctx context.Context, state State, series map[int64]string,
 	}
 	for _, q := range []string{`INSERT INTO names(names) VALUES('optimize')`, `INSERT INTO names(names,rank) VALUES('hashsize',1048576)`} {
 		if _, err := ix.db.ExecContext(ctx, q); err != nil {
+			return err
+		}
+	}
+	if people != nil {
+		if err := ix.fillPeople(ctx, people); err != nil {
 			return err
 		}
 	}

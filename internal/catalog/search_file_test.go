@@ -83,6 +83,10 @@ func (s *searchServer) add(key core.RatingKey, name string) {
 	if err := s.upsertMany(s.t.Context(), []core.Title{{Key: key, Type: typ, Title: name, Released: time.Unix(1_000_000_000, 0), Popularity: float64(key % 90)}}, upsertOpts{browsable: true}); err != nil {
 		s.t.Fatal(err)
 	}
+	// Somebody with many titles and somebody with this one, whose name is of the title.
+	n := int64(key) % 1_000_000
+	s.exec(`DELETE FROM catalog_credits WHERE key=?`, key)
+	s.exec(`INSERT INTO catalog_credits(key,person_tmdb,name) VALUES(?,?,?),(?,?,?)`, key, 1+n%5, "Ann Many", key, 100+n, name+" Junior")
 }
 
 func (s *searchServer) exec(q string, args ...any) {
@@ -144,11 +148,33 @@ func (s *searchServer) want(why string) {
 			return nil, nil
 		}
 		return titles, nil
-	}); err != nil {
+	}, nil); err != nil {
 		s.t.Fatal(err)
 	}
 	if got, want := snapshot.Words(), fresh.Snapshot().Words(); !maps.Equal(got, want) {
 		s.t.Fatalf("%s: the words are %v, want %v", why, got, want)
+	}
+	// Nobody new is missing at once, and after a lap everybody is as in the database.
+	people, err := s.readPeople(ctx, "credits>0 ORDER BY person_tmdb")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	var ids []int64
+	for _, p := range people {
+		ids = append(ids, p.ID)
+	}
+	if strangers, err := ix.Strangers(ctx, ids); err != nil || len(strangers) > 0 {
+		s.t.Fatalf("%s: the file does not have the people %v, %v", why, strangers, err)
+	}
+	s.searchFile.mu.Lock()
+	defer s.searchFile.mu.Unlock()
+	for s.searchFile.lap.wanted = true; s.searchFile.lap.wanted || s.searchFile.lap.going; {
+		if err := s.lookAtPeople(ctx, ix); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+	if had, err := ix.PeopleAfter(ctx, 0, 1<<39); err != nil || !slices.Equal(had, people) {
+		s.t.Fatalf("%s: the people are %v, %v, want %v", why, had, err, people)
 	}
 }
 
@@ -497,5 +523,65 @@ func TestSearchDoesNotWaitForANewFile(t *testing.T) {
 	defer (&searchServer{Catalog: c, dir: dir, t: t}).stop()
 	if _, err := c.StoredSearchReady(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Somebody new is found at once with their title. That another has fewer credits, or
+// another name, the file learns in the lap that goes on while the server runs.
+func TestPeopleComeIntoTheFileWithTheirTitles(t *testing.T) {
+	s := startSearchServer(t, t.TempDir())
+	defer s.stop()
+	s.add(movie(1), "Pine")
+	s.add(movie(2), "Pine")
+	find := func(name string) (ids []int64) {
+		t.Helper()
+		people, err := s.MatchPeople(t.Context(), strings.Fields(name), 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range people {
+			ids = append(ids, p.TMDB)
+		}
+		return ids
+	}
+	turn := func(after time.Duration) {
+		t.Helper()
+		s.writeGen.Add(1)
+		s.keepSearchFile(t.Context(), time.Now().Add(after))
+	}
+	turn(0)
+	if ids := find("pine junior"); !slices.Equal(ids, []int64{101, 102}) {
+		t.Fatalf("found are %v", ids)
+	}
+	// Guests of an episode are in no title that the journal notes.
+	s.exec(`INSERT INTO catalog_credits(key,person_tmdb,name) VALUES(?,900,'Guest Pine'),(?,102,'Pine Junior')`, core.EpisodeKey(5, 1, 1), core.EpisodeKey(5, 1, 1))
+	s.exec(`DELETE FROM catalog_credits WHERE key=? AND person_tmdb=101`, movie(1))
+	turn(time.Minute)
+	for i := range 6 { // nothing is written any more: the lap goes round and rests
+		s.keepSearchFile(t.Context(), time.Now().Add(time.Duration(i+2)*time.Minute))
+	}
+	if ids := find("pine"); !slices.Equal(ids, []int64{102, 900}) {
+		t.Errorf("after a lap %v", ids)
+	}
+	if s.searchFile.lap.going {
+		t.Error("the lap does not end")
+	}
+}
+
+// A save clears the journal behind the file. A search that is still running must not
+// take what was in it for certain.
+func TestSaveInTheMiddleOfASearch(t *testing.T) {
+	s := startSearchServer(t, t.TempDir())
+	defer s.stop()
+	s.add(movie(1), "Pine")
+	s.follow()
+	applied := s.searchFile.index.Load().Snapshot().Applied()
+	if _, ok := s.unfollowedTitles(t.Context(), applied); !ok {
+		t.Fatal("nothing has been saved yet")
+	}
+	s.add(movie(2), "Pine")
+	s.settle(true)
+	if changed, ok := s.unfollowedTitles(t.Context(), applied); ok {
+		t.Errorf("only %v are taken for changed", changed)
 	}
 }

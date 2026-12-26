@@ -90,7 +90,8 @@ type titleMatches struct {
 	cost     searchCost
 
 	unfollowedOnce sync.Once
-	unfollowed     map[core.RatingKey]bool // titles that have changed since
+	stored         *searchfile.Snapshot    // what is stored, for notStored
+	unfollowed     map[core.RatingKey]bool // titles that have changed since that
 	followed       bool                    // that could be told
 }
 

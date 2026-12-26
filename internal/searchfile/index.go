@@ -85,8 +85,9 @@ type Language struct {
 	// A name can only be taken out of the full-text table by exactly the words
 	// that were put in.
 	Form     string
-	Article  func(word string) bool // "the": a name is also found without it
-	Unspaced func(r rune) bool      // a letter of a script without spaces
+	Article  func(word string) bool   // "the": a name is also found without it
+	Unspaced func(r rune) bool        // a letter of a script without spaces
+	Person   func(name string) string // the words of a person's name, and the whole behind the mark Whole
 }
 
 // Index is an open search file.
@@ -128,7 +129,7 @@ CREATE TABLE written(key INTEGER PRIMARY KEY);
 CREATE TABLE counts(word TEXT PRIMARY KEY, names INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE memory(part TEXT NOT NULL, block INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(part,block)) WITHOUT ROWID;
 CREATE VIRTUAL TABLE names USING fts5(words, content='', detail=none, columnsize=0, prefix='1 2 3 4', tokenize="ascii tokenchars '=~#^'");
-CREATE VIRTUAL TABLE vocabulary USING fts5vocab(names, row);`
+CREATE VIRTUAL TABLE vocabulary USING fts5vocab(names, row);` + peopleSchema
 
 // ErrUseless is a file that has to be made new: it is damaged, of another form,
 // or was not filled to its end.

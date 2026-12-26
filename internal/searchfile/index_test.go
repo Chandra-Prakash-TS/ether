@@ -14,6 +14,8 @@ import (
 )
 
 var testLanguage = Language{
+	Person: func(name string) string { return Whole + strings.ReplaceAll(name, " ", "") + " " + name },
+
 	Form:     "test",
 	Article:  func(w string) bool { return w == "the" || w == "a" },
 	Unspaced: func(r rune) bool { return unicode.Is(unicode.Han, r) },
@@ -156,7 +158,7 @@ func (l library) fill(t *testing.T, ix *Index) {
 			}
 		}
 		return out, nil
-	}); err != nil {
+	}, nil); err != nil {
 		t.Fatal(err)
 	}
 }

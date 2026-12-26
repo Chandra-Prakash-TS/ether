@@ -65,7 +65,7 @@ const (
 const searchNamesForm = "1"
 
 // searchLanguage is what the file has to know of the folding of names.
-var searchLanguage = searchfile.Language{Form: searchNamesForm, Article: isSearchArticle, Unspaced: isUnspacedSearchRune}
+var searchLanguage = searchfile.Language{Form: searchNamesForm, Article: isSearchArticle, Unspaced: isUnspacedSearchRune, Person: personDocument}
 
 var searchKinds = map[string]searchfile.Kind{
 	string(core.TypeMovie): searchfile.Movie, string(core.TypeShow): searchfile.Show,
@@ -87,9 +87,11 @@ type searchFile struct {
 	opening    chan struct{}
 	openedOnce sync.Once
 
-	doubtful  atomic.Bool // the file may be ahead of the database (readDoubtfulTitles)
-	closed    bool        // mu
-	held      atomic.Bool // HoldSearchFile
+	doubtful  atomic.Bool  // the file may be ahead of the database (readDoubtfulTitles)
+	released  atomic.Int64 // the journal before this position is not needed any more
+	lap       peopleLap    // mu
+	closed    bool         // mu
+	held      atomic.Bool  // HoldSearchFile
 	starting  atomic.Bool
 	restUntil atomic.Int64
 	round     searchRound
@@ -263,14 +265,16 @@ func (c *Catalog) openSearchFile(ctx context.Context) error {
 		return err
 	}
 	if ix.State().Ready {
-		// Before its parts are read one by one.
-		if err := ix.ReadThrough(ctx); err != nil && ctx.Err() == nil {
-			c.log.Info("search: could not read the file of names ahead", "err", err)
-		}
 		if err = c.resumeSearchFile(ctx, ix); err == nil {
 			f.index.Store(ix)
 			f.saved = time.Now()
+			f.lap.wanted = true // what was written while nobody looked
+			f.opened()
 			c.log.Info("search: the file of names is open", "titles", ix.Snapshot().Len(), "took", time.Since(began).Round(time.Millisecond))
+			// So that the first searches do not wait for a slow disk at each of its pages.
+			if err := ix.ReadThrough(ctx); err != nil && ctx.Err() == nil {
+				c.log.Info("search: could not read the file of names ahead", "err", err)
+			}
 			return nil
 		}
 		if ctx.Err() != nil {
@@ -368,7 +372,7 @@ func (c *Catalog) fillSearchFile(ctx context.Context, ix *searchfile.Index) erro
 			}
 			after = last // nothing of these kinds
 		}
-	})
+	}, c.everybodyCredited)
 }
 
 // resumeSearchFile takes up a file from an earlier start, or says why it
@@ -569,6 +573,10 @@ func (c *Catalog) applySearchChanges(ctx context.Context, ix *searchfile.Index, 
 			return err
 		}
 	}
+	var err error
+	if batch.People, err = c.newPeopleOf(ctx, ix, titleKeys); err != nil {
+		return err
+	}
 	// Before a search can see them. Once too often costs nothing.
 	c.searchFile.changed.add(keys)
 	return ix.Apply(ctx, batch)
@@ -699,6 +707,11 @@ func (c *Catalog) catchUpSearch(ctx context.Context, ix *searchfile.Index) error
 			return err
 		}
 		if done {
+			for f.lap.wanted = true; f.lap.wanted || f.lap.going; {
+				if err := c.lookAtPeople(ctx, ix); err != nil {
+					return err
+				}
+			}
 			return c.compareSearchSeries(ctx, ix)
 		}
 	}
@@ -738,15 +751,10 @@ func (c *Catalog) RunSearchFile(ctx context.Context) {
 		return
 	}
 	ctx = store.WithBackgroundDB(ctx)
-	var read *searchfile.Index // whose people were read ahead
 	tick := time.NewTicker(searchLookEvery)
 	defer tick.Stop()
 	for {
 		c.keepSearchFile(ctx, time.Now())
-		if ix := c.searchFile.index.Load(); ix != nil && ix != read {
-			read = ix
-			c.readPeopleAhead(ctx)
-		}
 		select {
 		case <-ctx.Done():
 			// What is in memory is kept for the next start.
@@ -757,22 +765,6 @@ func (c *Catalog) RunSearchFile(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
-}
-
-// readPeopleAhead brings the index of people's names, and how many credits each
-// has, into memory, so that the first search after a start does not wait for a
-// slow disk. The file of names was read when it was opened.
-func (c *Catalog) readPeopleAhead(ctx context.Context) {
-	if store.DialectOf(c.db) == store.Postgres {
-		return
-	}
-	began := time.Now()
-	var bytes sql.NullInt64
-	if err := c.db.QueryRowContext(ctx, `SELECT SUM(length(block)) FROM catalog_person_names_fts_data`).Scan(&bytes); err != nil && ctx.Err() == nil {
-		c.log.Info("search: could not read the names of people ahead", "err", err)
-	}
-	_, _ = c.personCreditCounts(ctx)
-	c.log.Info("search: the names of people are read", "took", time.Since(began).Round(time.Millisecond))
 }
 
 func (c *Catalog) saveSearchFile(ctx context.Context) {
@@ -814,6 +806,7 @@ func (c *Catalog) lookAtSearchChanges(ctx context.Context, ix *searchfile.Index,
 	f := &c.searchFile
 	gen := c.writeGen.Load()
 	if (gen != f.gen || now.Sub(f.looked) >= time.Minute) && now.Sub(f.ranked) >= searchRanksEvery {
+		f.lap.wanted = f.lap.wanted || gen != f.gen
 		f.gen, f.looked = gen, now
 		names, applied := ix.Snapshot().Names(), ix.State().Applied
 		done, err := c.followSearchChanges(ctx, ix, 10*searchFollowBatch)
@@ -826,6 +819,13 @@ func (c *Catalog) lookAtSearchChanges(ctx context.Context, ix *searchfile.Index,
 			f.looked = time.Time{}
 		case ix.Snapshot().Names() == names && ix.State().Applied != applied:
 			f.ranked = now
+		}
+		f.lap.wanted = f.lap.wanted || ix.State().Applied != applied
+	}
+	if now.Sub(f.lap.looked) >= peopleLookEvery {
+		f.lap.looked = now
+		if err := c.lookAtPeople(ctx, ix); err != nil {
+			return err
 		}
 	}
 	state := ix.State()
@@ -868,6 +868,7 @@ func (c *Catalog) settleSearchFile(ctx context.Context, ix *searchfile.Index, sa
 	}
 	state := ix.State()
 	name := c.searchReaderPrefix() + strconv.FormatInt(day, 10)
+	f.released.Store(state.Saved)
 	var taken int64
 	if err := store.RunBackgroundTx(ctx, c.db, func(tx *sql.Tx) error {
 		result, err := tx.ExecContext(ctx, `UPDATE `+titleChangeConsumers+` SET name=?,epoch=?,pos=? WHERE name=? AND epoch IN (?,?)`,

@@ -188,12 +188,15 @@ func (c *Catalog) notStored(ctx context.Context) func(core.RatingKey) bool {
 	if m == nil {
 		return func(core.RatingKey) bool { return false }
 	}
-	m.unfollowedOnce.Do(func() { m.unfollowed, m.followed = c.unfollowedTitles(ctx, m.snapshot.Applied()) })
+	m.unfollowedOnce.Do(func() {
+		m.stored = m.ix.Snapshot()
+		m.unfollowed, m.followed = c.unfollowedTitles(ctx, m.stored.Applied())
+	})
 	return func(key core.RatingKey) bool {
 		if !m.followed || key <= 0 || int64(key) >= titleKeyEnd || m.unfollowed[key] {
 			return false
 		}
-		_, known := m.snapshot.Find(int64(key))
+		_, known := m.stored.Find(int64(key))
 		return !known
 	}
 }
@@ -212,7 +215,8 @@ func (c *Catalog) unfollowedTitles(ctx context.Context, applied int64) (map[core
 		return nil, false
 	}
 	changes, err := scanSearchChanges(rows)
-	if err != nil || len(changes) == unfollowedMost {
+	if err != nil || len(changes) == unfollowedMost || c.searchFile.released.Load() > applied {
+		// Or the file has gone on meanwhile, and the journal behind it is cleared.
 		return nil, false
 	}
 	keys := make(map[core.RatingKey]bool, len(changes))

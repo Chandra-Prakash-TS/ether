@@ -29,6 +29,10 @@ import (
 // the others: one that hangs must not stop them all.
 const schemaLineLimit = 5 * time.Second
 
+// schemaLineLimitLast is the same for one that nobody waits for: a dozen of those left the
+// line at once, read all together, and held up whoever stood first.
+const schemaLineLimitLast = time.Minute
+
 // schemaFreshIdle is how many idle connections are kept up to date. A page asks a few
 // questions at once.
 const schemaFreshIdle = 4
@@ -57,14 +61,20 @@ func (l *schemaLine) enter(ctx context.Context, first func() bool) (leave func()
 	turn := make(chan struct{})
 	l.waiting = append(l.waiting, inLine{turn, first})
 	l.mu.Unlock()
+	began := time.Now()
 	limit := time.NewTimer(schemaLineLimit)
 	defer limit.Stop()
-	select {
-	case <-turn:
-		return l.leave, nil
-	case <-limit.C:
-	case <-ctx.Done():
-		err = ctx.Err()
+	for waits := true; waits; {
+		select {
+		case <-turn:
+			return l.leave, nil
+		case <-limit.C:
+			if waits = !first() && time.Since(began) < schemaLineLimitLast; waits {
+				limit.Reset(schemaLineLimit)
+			}
+		case <-ctx.Done():
+			waits, err = false, ctx.Err()
+		}
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()

@@ -72,6 +72,10 @@ func TestSchemaLine(t *testing.T) {
 		if <-came; time.Since(began) != schemaLineLimit {
 			t.Fatalf("waited %s for one that hangs, want %s", time.Since(began), schemaLineLimit)
 		}
+		stand(loop, "nobody's, after its limit")
+		if <-came; time.Since(began) != schemaLineLimit+schemaLineLimitLast {
+			t.Fatalf("one that nobody waits for left the line after %s, want %s", time.Since(began)-schemaLineLimit, schemaLineLimitLast)
+		}
 	})
 }
 

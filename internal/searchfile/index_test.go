@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -166,7 +167,11 @@ func (l library) fill(t *testing.T, ix *Index) {
 // Whatever happens to the titles, the file and the memory hold what a new file
 // would, also after it was closed and opened again.
 func TestIndexHoldsWhatTheLibraryHolds(t *testing.T) {
-	for _, path := range []string{"", filepath.Join(t.TempDir(), "with space?#%", "search.db")} {
+	folder := "with space?#%"
+	if runtime.GOOS == "windows" {
+		folder = "with space#%" // no name there may hold a question mark
+	}
+	for _, path := range []string{"", filepath.Join(t.TempDir(), folder, "search.db")} {
 		rng := rand.New(rand.NewPCG(3, 11))
 		l := library{titles: map[int64]Title{}, series: map[int64]string{1: "the pine", 2: "pine river", 3: "house"}}
 		for range 100 {

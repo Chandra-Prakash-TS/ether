@@ -443,7 +443,9 @@ func TestHomeIsKeptOnABusyServer(t *testing.T) {
 				h.takes = 10 * time.Millisecond
 				h.slowHome(t, 15*time.Second, note)
 				time.Sleep(time.Second)
+				h.mu.Lock() // one may be built behind it
 				h.takes = 10 * time.Second
+				h.mu.Unlock()
 				if rows, _, took := h.slowHome(t, 15*time.Second, note); rows != 10 || took > homeBriefPatience {
 					t.Errorf("%d rows after %s", rows, took)
 				}

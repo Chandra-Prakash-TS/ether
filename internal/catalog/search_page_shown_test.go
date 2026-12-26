@@ -138,3 +138,72 @@ func TestSearchThatJoinsAReadingGivenUpStillAnswers(t *testing.T) {
 		t.Fatalf("%d of %d titles, %v", len(page.Items), page.Total, err)
 	}
 }
+
+// Where a few of the first titles are not for the viewer, a page asks about some
+// more to fill their places, not about four times as many again.
+func TestPageAsksOnlyForTheMissingTitles(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	var titles []core.Title
+	for i := range 400 {
+		title := core.Title{Key: core.MovieKey(int64(i + 1)), Type: core.TypeMovie, Title: fmt.Sprintf("The Pine %d", i), Released: time.Unix(1_000_000_000, 0),
+			Popularity: float64(900 - i), VoteCount: 1000, ContentRating: "PG"}
+		if i%10 == 3 {
+			title.Released = c.now().AddDate(1, 0, 0)
+		}
+		titles = append(titles, title)
+	}
+	if err := c.upsertMany(ctx, titles, upsertOpts{detail: true, browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	child := core.WithSearchLocalOnly(core.WithCatalogViewer(ctx, &core.User{ID: 7, MaxContentRating: "PG"}))
+	m, err := c.matchTitles(child, parseSearchQuery("the pine"), []core.MediaType{core.TypeMovie}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	viewer, err := c.admissionOf(child, m, []core.Filter{{Type: core.TypeMovie, MaxContentRating: "PG"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits, err := m.all(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, _, err := c.firstMatches(child, m, hits, nil, viewer, 55)
+	if err != nil || len(found) != 55 {
+		t.Fatalf("%d titles, %v", len(found), err)
+	}
+	if m.cost.asked > 75 {
+		t.Errorf("it was asked about %d titles to show 55", m.cost.asked)
+	}
+}
+
+// A title from outside the library that the library has under another number is
+// shown once, as the library's, and one that is not on the page is not looked up.
+func TestTitleFromOutsideIsLookedUpOnlyWhenItIsShown(t *testing.T) {
+	s := startSearchServer(t, t.TempDir())
+	ctx := core.WithSearchLocalOnly(core.WithCatalogViewer(t.Context(), &core.User{ID: 7}))
+	released := time.Unix(1_000_000_000, 0)
+	own := core.MovieKey(core.AllocatedTitleBase + 5)
+	if err := s.upsertMany(ctx, []core.Title{{Key: own, Type: core.TypeMovie, IDs: core.IDs{TMDB: 77}, Title: "Quiet Harbour", Released: released}}, upsertOpts{detail: true, browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.follow()
+	outside := core.Title{Key: core.MovieKey(77), Type: core.TypeMovie, IDs: core.IDs{TMDB: 77}, Title: "Quiet Harbour", Released: released, SearchOutside: true, SearchScore: 0.9}
+	if s.notStored(own) || !s.notStored(outside.Key) {
+		t.Fatal("the memory does not say what is stored")
+	}
+	unchecked := map[core.RatingKey]bool{}
+	if keys, err := s.liveSearchKeys(ctx, []core.Title{outside}, unchecked); err != nil || keys[0] != outside.Key || !unchecked[outside.Key] {
+		t.Fatalf("%v %v %v", keys, unchecked, err)
+	}
+	filters := []core.Filter{{Type: core.TypeMovie}}
+	m, err := s.matchTitles(ctx, parseSearchQuery("quiet"), []core.MediaType{core.TypeMovie}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.readSearchRootPage(context.WithValue(ctx, titleMatchesKey{}, m), "quiet", nil, []core.Title{outside}, filters, nil, core.SearchPageOrder{NoTotal: true}, 0, 10, nil)
+	if err != nil || len(page.Items) != 1 {
+		t.Fatalf("shown are %d titles, %v", len(page.Items), err)
+	}
+}

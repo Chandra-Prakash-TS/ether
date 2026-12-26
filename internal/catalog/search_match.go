@@ -96,6 +96,10 @@ type searchCost struct {
 	people time.Duration // finding people and their titles
 	judge  time.Duration // asking which titles the viewer may see
 	asked  int           // titles asked about one by one
+
+	exceptions time.Duration // reading what is not simply in scope
+	outside    time.Duration // looking up titles from outside the library
+	rows       time.Duration // reading what is shown
 }
 
 // slowSearch is from when on a search is worth a line in the log.
@@ -108,7 +112,8 @@ func (c *Catalog) noteSlowSearch(m *titleMatches, began time.Time, total int) {
 	}
 	ms := func(d time.Duration) int64 { return d.Milliseconds() }
 	c.log.Info("search: slow", "took_ms", ms(took), "names_file_ms", ms(m.cost.file), "names_file_pages", m.cost.pages,
-		"people_ms", ms(m.cost.people), "may_see_ms", ms(m.cost.judge), "titles_asked", m.cost.asked, "found", len(m.hits), "total", total)
+		"people_ms", ms(m.cost.people), "may_see_ms", ms(m.cost.judge), "titles_asked", m.cost.asked, "exceptions_ms", ms(m.cost.exceptions),
+		"outside_ms", ms(m.cost.outside), "rows_ms", ms(m.cost.rows), "found", len(m.hits), "total", total)
 }
 
 type titleMatchesKey struct{}
@@ -815,12 +820,15 @@ func (m *titleMatches) searchKeys(hits []titleHit) []core.TitleSearchKey {
 	return out
 }
 
-// A page asks the database about this many titles at a time: what it needs, and
-// some for those that the viewer may not see.
-const (
-	matchWindowSlack = 2
-	matchWindowGrow  = 4
-)
+// matchWindowSlack is how many titles more than it needs a page asks about, for
+// those that the viewer may not see.
+const matchWindowSlack = 2
+
+// nextWindow is how many titles to ask about next, where need are missing and
+// passed of asked were the viewer's: about as many as that takes.
+func nextWindow(need, passed, asked int) int {
+	return min(need*(asked+1)/(passed+1), 4*asked) + matchWindowSlack
+}
 
 // compareMatches is the order of a page: the titles whose name answers the
 // query, then the others, each by score and equal ones in key order.
@@ -849,8 +857,9 @@ func (c *Catalog) firstMatches(ctx context.Context, m *titleMatches, hits []titl
 	}
 	taken := make([]titleHit, 0, min(prefix, len(hits)))
 	var last *titleHit
-	for width := prefix + matchWindowSlack; len(taken) < prefix; width *= matchWindowGrow {
-		if most := c.searchJudge.keyed(); width > most && len(hits) > most {
+	total := 0
+	for width := prefix + matchWindowSlack; len(taken) < prefix; width = nextWindow(prefix-len(taken), len(taken), total) {
+		if most := c.searchJudge.keyed(); total+width > most && len(hits) > most {
 			// A viewer who may see almost none of them.
 			known, err := viewer.seen(ctx, hits, 0)
 			if err != nil {
@@ -875,7 +884,7 @@ func (c *Catalog) firstMatches(ctx context.Context, m *titleMatches, hits []titl
 		if len(next) < width {
 			break
 		}
-		last = &next[len(next)-1]
+		last, total = &next[len(next)-1], total+len(next)
 	}
 	return m.searchKeys(taken), true, nil
 }

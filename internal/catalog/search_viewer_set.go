@@ -90,14 +90,20 @@ type searchJudgeLimits struct {
 
 func (l searchJudgeLimits) keyed() int { return cmp.Or(l.oneByOne, 4000) }
 
+// askedWithoutExceptions is how many titles are cheaper to ask about than the
+// exceptions are to read.
+const askedWithoutExceptions = 50
+
 // errTotalLater: the total is still being counted.
 var errTotalLater = errors.New("the total of this search is still being counted")
 
 // seen returns which of hits the viewer may see. wait bounds how long the caller
 // waits for a reading of all titles (0: as long as it can).
 func (a *admission) seen(ctx context.Context, hits []titleHit, wait time.Duration) (titleSet, error) {
-	if err := a.tell(ctx); err != nil {
-		return nil, err
+	if len(hits) > askedWithoutExceptions {
+		if err := a.tell(ctx); err != nil {
+			return nil, err
+		}
 	}
 	seen := newTitleSet(a.m.snapshot.Len())
 	for _, kinds := range []searchfile.Kind{rootKinds, childKinds} {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -18,6 +19,10 @@ func (c *Catalog) liveSearchRoots(ctx context.Context, query string, types []cor
 		return nil, nil
 	}
 	sq := parseSearchQuery(query)
+	if m := titleMatchesFrom(ctx); m != nil {
+		began := time.Now()
+		defer func() { m.cost.outside += time.Since(began) }()
+	}
 	tail, tailScores := c.searchTail(sq, movie, show, limit)
 	out := make([]core.Title, 0, len(tail))
 	for _, entry := range tail {
@@ -140,6 +145,7 @@ func (c *Catalog) hasExactStoredRoot(ctx context.Context, query searchQuery, typ
 // It does when it is browsable, kept, or a member of a library of own files or
 // one that somebody put it into by hand.
 func (c *Catalog) storedSearchLibraryKeys(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
+	keys = slices.DeleteFunc(slices.Clone(keys), c.notStored)
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -170,6 +176,19 @@ func (c *Catalog) storedSearchKeys(ctx context.Context, keys []core.RatingKey, h
 		local[key] = true
 	}
 	return local, rows.Err()
+}
+
+// notStored reports a film or show that the database certainly has no row of: the
+// search file, seconds behind at most, does not know it. To find that out there costs a
+// read from the disk for each, and the titles from outside the library that a common
+// word brings are nearly all of that kind.
+func (c *Catalog) notStored(key core.RatingKey) bool {
+	ix := c.searchFile.index.Load()
+	if ix == nil || !c.searchFile.onDisk || key <= 0 || int64(key) >= titleKeyEnd {
+		return false
+	}
+	_, known := ix.Snapshot().Find(int64(key))
+	return !known
 }
 
 // Local typeahead advertises providers without starting their lookups.

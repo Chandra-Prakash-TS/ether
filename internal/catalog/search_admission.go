@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/contentrating"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -14,9 +15,10 @@ import (
 // may they see. The database answers, by the rules of the page, each time.
 //
 // With nothing in memory every title it is asked about is two or three reads
-// from the disk. A viewer without limits sees every dated film and show but the
-// exceptions, which one short reading of an index names: then only a title that
-// is an exception is asked about by itself.
+// from the disk. A page asks about the titles it shows, whose rows it reads
+// anyway. To count many, a viewer without limits sees every dated film and show
+// but the exceptions, which one reading of some indexes names: then only a title
+// that is an exception is asked about by itself.
 type admission struct {
 	c          *Catalog
 	m          *titleMatches
@@ -87,6 +89,8 @@ func (a *admission) tell(ctx context.Context) error {
 		return nil
 	}
 	a.told = true
+	began := time.Now()
+	defer func() { a.m.cost.exceptions += time.Since(began) }()
 	roots := filtersOf(a.filters, rootKinds)
 	if len(roots) == 0 || a.c.searchJudge.noExceptions {
 		return nil
@@ -111,9 +115,6 @@ func (a *admission) tell(ctx context.Context) error {
 func (a *admission) ask(ctx context.Context, ords []uint32, take func(uint32)) error {
 	if len(ords) == 0 {
 		return nil
-	}
-	if err := a.tell(ctx); err != nil {
-		return err
 	}
 	s := a.m.snapshot
 	rest := make([]uint32, 0, len(ords))

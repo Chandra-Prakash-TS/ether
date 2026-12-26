@@ -486,7 +486,13 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		identity := fmt.Sprintf("%d:%q:%q:%q", core.CatalogViewerID(ctx), core.SearchClientFrom(ctx), core.BrowseScope(ctx), strings.ToLower(query))
 		pivot, order.Desc = searchShuffleOrder(order, identity)
 	}
-	liveRanks, err := c.rankLiveSearchRoots(ctx, query, live, order, now, pivot, 0, mixed)
+	// Where nobody counts, a title from outside the library is looked up in the
+	// database only once it is on the page.
+	var unchecked map[core.RatingKey]bool
+	if order.NoTotal && anchor == 0 && order.Sort == "" {
+		unchecked = map[core.RatingKey]bool{}
+	}
+	liveRanks, err := c.rankLiveSearchRoots(ctx, query, live, order, now, pivot, 0, mixed, unchecked)
 	if err != nil {
 		return page, err
 	}
@@ -506,23 +512,25 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	if order.NoTotal && anchor == 0 && order.Sort == "" && limit > 0 && (matches != nil || pluginsOnly) && len(keys) == 0 {
 		perftrace.CatalogueBranchPhase(ctx, "page_rank")
 		page.NoTotal = true
-		for _, row := range liveRanks {
-			page.Named = page.Named || row.named || row.score >= 0.83
-		}
-		// The stored index also ranks titles that are stored but not in the
-		// library, as if they were. Their live rank places them.
-		outside := make(map[core.RatingKey]bool)
-		for _, row := range liveRanks {
-			if row.outside {
-				outside[row.key] = true
-			}
-		}
 		start := max(0, offset)
 		more := min(limit, math.MaxInt-1) + 1
 		sqlOffset, sqlLimit := start, more
-		if len(liveRanks) > 0 {
-			sqlOffset, sqlLimit = 0, more+min(start+len(outside), math.MaxInt-more)
+		// The stored index also ranks titles that are stored but not in the
+		// library, as if they were. Their live rank places them.
+		var outside map[core.RatingKey]bool
+		joinLive := func() {
+			outside = make(map[core.RatingKey]bool)
+			for _, row := range liveRanks {
+				page.Named = page.Named || row.named || row.score >= 0.83
+				if row.outside {
+					outside[row.key] = true
+				}
+			}
+			if len(liveRanks) > 0 {
+				sqlOffset, sqlLimit = 0, more+min(start+len(outside), math.MaxInt-more)
+			}
 		}
+		joinLive()
 		ranks := false
 		readPage := func() ([]rootSearchRank, error) {
 			if stored, ok, err := fromMemory(sqlOffset, sqlLimit); ok {
@@ -559,6 +567,15 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 			full = len(ranked) == more && (sameNameGroup(ranked[more-1].nameRank) || ranked[more-1].score > core.PluginSearchDiscount)
 		}
 		if !full {
+			if ranked, err = readPage(); err != nil {
+				return page, err
+			}
+		}
+		if slices.ContainsFunc(ranked, func(row rootSearchRank) bool { return unchecked[row.key] }) {
+			if liveRanks, err = c.rankLiveSearchRoots(ctx, query, live, order, now, pivot, 0, mixed, nil); err != nil {
+				return page, err
+			}
+			joinLive()
 			if ranked, err = readPage(); err != nil {
 				return page, err
 			}
@@ -769,7 +786,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		}
 		if len(items) > 0 {
 			perftrace.CatalogueBranchPhase(ctx, "page_rank")
-			liveRanks, err := c.rankLiveSearchRoots(ctx, query, append(slices.Clone(items), live...), order, now, pivot, len(items), mixed)
+			liveRanks, err := c.rankLiveSearchRoots(ctx, query, append(slices.Clone(items), live...), order, now, pivot, len(items), mixed, nil)
 			if err != nil {
 				return page, err
 			}
@@ -940,6 +957,10 @@ func (c *Catalog) hydrateSearchRanks(ctx context.Context, query string, page cor
 			selected = append(selected, row.key)
 		}
 	}
+	if m := titleMatchesFrom(ctx); m != nil {
+		began := time.Now()
+		defer func() { m.cost.rows += time.Since(began) }()
+	}
 	byKey, err := c.readAdmittedSearchTitles(ctx, selected)
 	if err != nil {
 		return page, err
@@ -1049,8 +1070,8 @@ func compareRootSearchRank(a, b rootSearchRank) int {
 	return cmp.Compare(a.key, b.key)
 }
 
-func (c *Catalog) rankLiveSearchRoots(ctx context.Context, query string, live []core.Title, order core.SearchPageOrder, now time.Time, pivot int64, leadingCount int, mixed bool) ([]rootSearchRank, error) {
-	keys, err := c.searchCanonicalKeys(ctx, live)
+func (c *Catalog) rankLiveSearchRoots(ctx context.Context, query string, live []core.Title, order core.SearchPageOrder, now time.Time, pivot int64, leadingCount int, mixed bool, unchecked map[core.RatingKey]bool) ([]rootSearchRank, error) {
+	keys, err := c.liveSearchKeys(ctx, live, unchecked)
 	if err != nil {
 		return nil, err
 	}

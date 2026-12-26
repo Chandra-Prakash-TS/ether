@@ -68,7 +68,10 @@ var titleChangeFacts = []string{
 
 // titleKeyBound is the first key past the show range: fact rows of seasons,
 // episodes and other kinds are not noted.
-const titleKeyBound = "3000000000000000"
+const (
+	titleKeyBound = "3000000000000000"
+	titleKeyEnd   = 3000000000000000
+)
 
 // childChangeColumns are the columns of a season or episode that search reads.
 var childChangeColumns = []string{"key", "type", "adult", "title", "original_title", "english_title", "year"}

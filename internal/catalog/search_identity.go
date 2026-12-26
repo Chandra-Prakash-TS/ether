@@ -75,6 +75,33 @@ func (c *Catalog) searchCanonicalKeys(ctx context.Context, titles []core.Title) 
 	return keys, rows.Err()
 }
 
+// liveSearchKeys is searchCanonicalKeys, but for titles that have a TMDB id alone and
+// are not stored under it. With unchecked they keep the key of that id and are noted
+// there: only a title stored under another number can be the same one, and whoever
+// shows such a title asks then.
+func (c *Catalog) liveSearchKeys(ctx context.Context, titles []core.Title, unchecked map[core.RatingKey]bool) ([]core.RatingKey, error) {
+	if unchecked == nil {
+		return c.searchCanonicalKeys(ctx, titles)
+	}
+	keys := make([]core.RatingKey, len(titles))
+	var ask []core.Title
+	var at []int
+	for i, title := range titles {
+		if title.IDs.TMDB > 0 && title.IDs.IMDB == "" && title.IDs.TVDB == 0 && sourceTitleKind(title.Type) != 0 {
+			if keys[i] = packedTitleKey(title.Type, title.IDs.TMDB); c.notStored(keys[i]) {
+				unchecked[keys[i]] = true
+				continue
+			}
+		}
+		ask, at = append(ask, title), append(at, i)
+	}
+	asked, err := c.searchCanonicalKeys(ctx, ask)
+	for i, key := range asked {
+		keys[at[i]] = key
+	}
+	return keys, err
+}
+
 // canonicalSearchMatchesSQL resolves external identities from current catalogue
 // rows. A registry entry can point to an earlier choice after another title
 // appears with the same external ID, so it cannot prove uniqueness.

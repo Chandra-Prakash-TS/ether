@@ -132,7 +132,7 @@ func (c *Catalog) loadStoredRatings(ctx context.Context, out []core.Title, idx m
 	defer facts.mu.Unlock()
 	var missing []core.RatingKey
 	for key := range idx {
-		if _, ok := facts.byKey[key]; !ok {
+		if _, ok := facts.byKey[key]; !ok && !c.notStored(key) {
 			missing = append(missing, key)
 		}
 	}
@@ -257,7 +257,9 @@ func (c *Catalog) FilterVisibility(ctx context.Context, ts []core.Title) []core.
 	}
 	keys := make([]core.RatingKey, 0, len(ts))
 	for _, title := range ts {
-		keys = append(keys, title.Key)
+		if !c.notStored(title.Key) {
+			keys = append(keys, title.Key)
+		}
 	}
 	source, arg := store.IntegerKeyRows(store.DialectOf(c.db), keys)
 	rows, err := store.QueryRead(ctx, c.sqliteCatalogueReader(ctx), "WITH wanted(key) AS ("+source+") SELECT t.key,"+strings.Join(columns, ",")+

@@ -154,7 +154,8 @@ func (c *Catalog) reloadSummariesIndividually(ctx context.Context, titles []core
 func (c *Catalog) reloadSearchRows(ctx context.Context, titles []core.Title) []core.Title {
 	byKey := make(map[core.RatingKey]core.Title, len(titles))
 	const batch = 200
-	for chunk := range store.Chunks(titles, batch) {
+	stored := slices.DeleteFunc(slices.Clone(titles), func(t core.Title) bool { return c.notStored(t.Key) })
+	for chunk := range store.Chunks(stored, batch) {
 		part := chunk
 		args := make([]any, len(part))
 		for i := range part {

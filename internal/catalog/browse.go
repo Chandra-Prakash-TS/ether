@@ -321,6 +321,10 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		}
 	case boundedTotal && !sqliteLabelledMoviePage:
 		total, totalExact, err = c.tallyTotal(ctx, q.Filter, where, args)
+		if err == nil && !totalExact && q.AfterKey != 0 {
+			// A page further on tells the number the first one told.
+			total, totalExact, err = c.fewLabelledTotal(ctx, q)
+		}
 		if err == nil && !totalExact {
 			if store.DialectOf(c.db) == store.Postgres && conditionFilter.Type == core.TypeMovie && len(conditionFilter.Genres) == 1 && studioSource == "" {
 				// A genre's keys are unique and ordered by the (genre, key)
@@ -395,7 +399,10 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			if outErr == nil {
 				pageTotal := total
 				if q.AfterKey != 0 {
-					pageTotal = 0 // The experience layer adds the cursor's ordinal.
+					// The experience layer adds the cursor's ordinal, except to the list's own number.
+					if out.TotalCounted = totalKnown && len(out.Items) > pageLimit; !out.TotalCounted {
+						pageTotal = 0
+					}
 				}
 				out.Total = c.itemPageTotal(ctx, q.Filter.Type, pageTotal, totalKnown, offset, pageLimit, len(out.Items))
 				out.TotalExact = q.AfterKey == 0 && len(out.Items) > 0 && len(out.Items) <= pageLimit

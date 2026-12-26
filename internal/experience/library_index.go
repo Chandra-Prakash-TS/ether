@@ -93,9 +93,7 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 	} else if q.After != 0 && core.BrowseSeekable(bq) {
 		bq.AfterKey, bq.Offset = q.After, 0
 		page, err = s.d.Browse(ctx, bq)
-		if !page.TotalExact {
-			page.Total += q.Offset
-		}
+		addPageOffset(&page, q.Offset)
 	} else {
 		checkpoint = s.libraryPageCheckpoint(v, bq)
 		page, err = s.browsePageEnd(ctx, bq, checkpoint, q.SeekOnly)
@@ -160,6 +158,17 @@ func (s *Service) indexedLibraryPage(ctx context.Context, v *core.User, library 
 	return page, true, nil
 }
 
+// addPageOffset adds the titles before a page that was read from its first title on.
+func addPageOffset(page *core.Page, offset int) {
+	switch {
+	case page.TotalExact:
+	case page.TotalCounted:
+		page.Total = max(page.Total, offset+len(page.Items)+1) // more titles follow the page
+	default:
+		page.Total += offset
+	}
+}
+
 // libraryPageCheckpoint scopes an ordinal boundary to the same viewer,
 // filter, order and catalogue generation.
 func (s *Service) libraryPageCheckpoint(v *core.User, q core.BrowseQuery) string {
@@ -194,8 +203,8 @@ func (s *Service) browsePageEnd(ctx context.Context, q core.BrowseQuery, key str
 				if seekOnly && !q.NoTotal && !page.TotalExact && !core.BoundedItemTotals(ctx) {
 					return core.Page{}, core.ErrLibraryPageUnavailable
 				}
-				if (q.NoTotal || core.BoundedItemTotals(ctx)) && !page.TotalExact {
-					page.Total += q.Offset
+				if q.NoTotal || core.BoundedItemTotals(ctx) {
+					addPageOffset(&page, q.Offset)
 				}
 				return page, nil
 			}

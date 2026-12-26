@@ -121,6 +121,25 @@ func (c *Catalog) labelledFacetScope(ctx context.Context, f core.Filter) (scope 
 	return c.sqliteMovieLabelScope(f, strings.Join(conds, " AND "), args, now), true, nil
 }
 
+// fewLabelledTotal counts the films of a share limited to labels for a page that
+// continues after a title, as sqliteLabelledMoviePage does for the pages before it. ok
+// is false for any other list.
+func (c *Catalog) fewLabelledTotal(ctx context.Context, q core.BrowseQuery) (total int, ok bool, err error) {
+	q.AfterKey = 0
+	if !c.useSQLiteLabelledMoviePage(ctx, q) {
+		return 0, false, nil
+	}
+	if few, err := c.hasFewLabelledMovies(ctx, q.Filter); err != nil || !few {
+		return 0, false, err
+	}
+	scope, ok, err := c.labelledFacetScope(ctx, q.Filter)
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	total, err = scope.count(ctx, c.sqliteCatalogueReader(ctx))
+	return total, err == nil, err
+}
+
 type labelledMovies struct {
 	with, from, where string
 	args              []any

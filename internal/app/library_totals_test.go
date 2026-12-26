@@ -127,6 +127,18 @@ func TestLibraryTotalOfAShareIsWhatItsPagesHold(t *testing.T) {
 						t.Fatal("the counts behind the pages never ended")
 					}
 					first := read(app, viewer, query+"&Limit=100").TotalRecordCount
+					// Just after a change it can be the number from before, until the
+					// count behind that page is done.
+					held := 0
+					for {
+						page := read(app, viewer, fmt.Sprintf("%s&Limit=400&StartIndex=%d&EnableTotalRecordCount=false", query, held))
+						if held += len(page.Items); len(page.Items) == 0 {
+							break
+						}
+					}
+					for begun := time.Now(); first != held && time.Since(begun) < 5*time.Minute; time.Sleep(100 * time.Millisecond) {
+						first = read(app, viewer, query+"&Limit=100").TotalRecordCount
+					}
 					found := map[string]bool{}
 					for {
 						next := read(app, viewer, fmt.Sprintf("%s&Limit=400&StartIndex=%d", query, len(found)))

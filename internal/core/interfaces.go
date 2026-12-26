@@ -426,6 +426,9 @@ type Page struct {
 	// TotalExact reports whether Total is an exact count of all items matching
 	// the query (never a page-window estimate).
 	TotalExact bool
+	// TotalCounted reports that an inexact Total is the list's own number from
+	// before its last change, so a page after AfterKey adds no offset to it.
+	TotalCounted bool
 	// ScanTruncated reports that a bounded plugin candidate scan stopped
 	// before it could fill the requested page or exhaust the candidates.
 	ScanTruncated bool

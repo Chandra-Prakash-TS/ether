@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -55,5 +56,50 @@ func TestASubtitleChoiceDoesNotWaitForTheWriter(t *testing.T) {
 	after, err := intents.Snapshot(ctx, 1, film)
 	if err != nil || !after.Manual || after.Revision <= before.Revision {
 		t.Errorf("stored %+v after %+v, %v", after, before, err)
+	}
+}
+
+// With the writer free, whoever changes the subtitles is told that the database refuses the
+// choice. The film keeps the ones it had, and the next report tries again.
+func TestARefusedSubtitleChoiceIsTold(t *testing.T) {
+	ctx := t.Context()
+	b, fp, access, id := subtitleObservationBroker(t, nil)
+	db, err := store.Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	b.deps.DB = db // only the choice is written: nothing else takes the writer
+	b.deliveryWrites = store.NewOutbox(store.OutboxOptions[string, func(context.Context) error]{
+		Apply: func(ctx context.Context, _ string, write func(context.Context) error) error { return write(ctx) },
+	})
+	session := func() *brokerSession {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		s := *b.sessions[id]
+		return &s
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TRIGGER refuse BEFORE INSERT ON sessions_subtitle_intent BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	chosen, before := 2, session().opts.SubtitleStream
+	report := func() error {
+		return b.observeSubtitleSelection(ctx, session(), frontend.Timeline{State: "playing", SubtitleStreamIndex: &chosen})
+	}
+	if err := report(); err == nil {
+		t.Error("nobody is told that the choice was refused")
+	}
+	if s := session(); s.opts.SubtitleStream != before || s.manualSubtitle {
+		t.Errorf("the refused choice counts: %d, %t", s.opts.SubtitleStream, s.manualSubtitle)
+	}
+	if _, err := db.ExecContext(ctx, `DROP TRIGGER refuse`); err != nil {
+		t.Fatal(err)
+	}
+	if err := report(); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := NewSubtitleIntents(db).Snapshot(ctx, access.Viewer.ID, core.MovieKey(42))
+	if s := session(); err != nil || !stored.Manual || s.opts.SubtitleStream != chosen || fp.fenceCalls != 2 {
+		t.Errorf("stored %+v, %v; the film has %d after %d reports", stored, err, s.opts.SubtitleStream, fp.fenceCalls)
 	}
 }

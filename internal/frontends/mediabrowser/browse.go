@@ -452,6 +452,7 @@ func (i *instance) queryResult(items []any, total, offset int) map[string]any {
 func (i *instance) browseRoutes() error {
 	add := func(method, path string, h http.HandlerFunc) error { return i.router.Handle(method, path, h) }
 	views := func(w http.ResponseWriter, r *http.Request) {
+		began := time.Now()
 		r = withBrowseMemo(r)
 		v, _, err := i.viewer(r)
 		if err != nil || v == nil {
@@ -468,6 +469,15 @@ func (i *instance) browseRoutes() error {
 			return
 		}
 		progressive := frontend.FullHomeBuild(r.Context())
+		var shelves []any
+		whole := true
+		listFirst := !progressive && !frontend.SmallHostHomeRead(r.Context())
+		if listFirst {
+			// The numbers of the libraries read a lot from a slow disk, and the list can go out
+			// without them. They have the time that the rest of it leaves.
+			shelves, whole = i.prependPersonalViews(r, v, nil)
+			r = r.WithContext(withCountsSince(r.Context(), began))
+		}
 		folders := make([]map[string]any, len(vs))
 		if frontend.SmallHostHomeRead(r.Context()) || progressive {
 			// Publish navigation before artwork, counts and synthetic views.
@@ -524,7 +534,11 @@ func (i *instance) browseRoutes() error {
 		}
 		publishMediaHomeRow(r, i.queryResult(items, len(items), 0))
 		frontend.SetHomeBuildStage(r.Context(), "personal views")
-		items, whole := i.prependPersonalViews(r, v, items)
+		if listFirst {
+			items = append(shelves, items...)
+		} else {
+			items, whole = i.prependPersonalViews(r, v, items)
+		}
 		if !whole {
 			tellPartialHome(w)
 		}

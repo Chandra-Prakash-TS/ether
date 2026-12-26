@@ -89,6 +89,8 @@ const (
 	// viewCountPatience is how long a list of libraries waits for all its numbers.
 	// On a large library nobody has opened yet one count can take many seconds.
 	viewCountPatience = 500 * time.Millisecond
+	// viewCountPatienceLeast is what they have of it when the rest of the list took long.
+	viewCountPatienceLeast = 100 * time.Millisecond
 	// listTotalPatience is how long the first page of a list waits for its exact total
 	// when there is none from before. An app that trusts the first total and is told too
 	// few loses titles for good; a slow first page loses nothing.
@@ -140,7 +142,7 @@ func (i *instance) libraryCountWithin(ctx context.Context, viewer *frontend.View
 		wait = viewCountPatience
 	}
 	until, _ := reqmemo.Do(ctx, "mediabrowser:library-counts-until:"+wait.String(), func() (time.Time, error) {
-		return time.Now().Add(wait), nil
+		return countsUntil(ctx, time.Now(), wait), nil
 	})
 	patience, stop := context.WithDeadline(ctx, until)
 	defer stop()
@@ -170,6 +172,20 @@ func (i *instance) libraryCountWithin(ctx context.Context, viewer *frontend.View
 		return last.count, true
 	}
 	return 0, false
+}
+
+type countsSinceKey struct{}
+
+// withCountsSince lets the patience for the numbers of the libraries begin at since.
+func withCountsSince(ctx context.Context, since time.Time) context.Context {
+	return context.WithValue(ctx, countsSinceKey{}, since)
+}
+
+func countsUntil(ctx context.Context, now time.Time, wait time.Duration) time.Time {
+	if since, ok := ctx.Value(countsSinceKey{}).(time.Time); ok {
+		wait = max(wait-now.Sub(since), viewCountPatienceLeast)
+	}
+	return now.Add(wait)
 }
 
 // libraryTotal is the total of a page of a whole library. Where no total of the

@@ -286,3 +286,56 @@ func TestLibraryTotalIsTheNumberOfAWholeLibrary(t *testing.T) {
 	}
 	s.finish()
 }
+
+// The numbers read a lot from a slow disk, and the rows of Home are what the list can't go
+// out without. So the rows are read first, and the numbers have the time that is left.
+func TestTheRowsOfTheListAreReadBeforeTheNumbers(t *testing.T) {
+	var mu sync.Mutex
+	var read []string
+	note := func(what string) { mu.Lock(); read = append(read, what); mu.Unlock() }
+	film := frontend.Title{Key: 1, Type: "movie", Title: "Film"}
+	inst, err := (Jellyfin{MachineID: "test"}).Mount(t.Context(), frontend.Host{Experience: frontendtest.Experience{
+		ViewsFunc: func(context.Context, *frontend.Viewer) ([]frontend.View, error) {
+			return []frontend.View{{ID: "1", LibraryID: 1, Name: "Movies", Type: "movie"}}, nil
+		},
+		LibraryCountFunc: func(context.Context, *frontend.Viewer, string) (int, error) {
+			note("numbers")
+			return 10, nil
+		},
+		RowsFunc: func(context.Context, frontend.RowRequest) ([]frontend.Row, error) {
+			note("rows")
+			return []frontend.Row{{ID: "home.trending", Title: "Trending Now", Kind: "trending", Purpose: frontend.RowRecommendation, Entries: []frontend.RowEntry{{Kind: frontend.RowEntryTitle, Title: &film}}}}, nil
+		},
+	}, Sessions: frontendtest.Sessions{}, Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) {
+		return &frontend.Viewer{ID: 1}, nil
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inst.Close(context.Background())
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/UserViews", nil)
+	r.Header.Set("X-Emby-Token", "grant")
+	r.Header.Set("X-Emby-Device-Id", "living-room")
+	inst.Handler().ServeHTTP(w, r)
+	inst.(*instance).flushBackground()
+	var body struct{ Items []struct{ Name string } }
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) != 2 || body.Items[0].Name != "Trending Now" || body.Items[1].Name != "Movies" {
+		t.Errorf("the list: %+v", body.Items)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(read, []string{"rows", "numbers"}) {
+		t.Errorf("read %q", read)
+	}
+
+	now := time.Now()
+	for spent, left := range map[time.Duration]time.Duration{0: viewCountPatience, 300 * time.Millisecond: 200 * time.Millisecond, time.Minute: viewCountPatienceLeast} {
+		if got := countsUntil(withCountsSince(t.Context(), now.Add(-spent)), now, viewCountPatience).Sub(now); got != left {
+			t.Errorf("after %s the numbers have %s, want %s", spent, got, left)
+		}
+	}
+}

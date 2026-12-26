@@ -30,14 +30,6 @@ func listedKeys(t *testing.T, c *Catalog, query string, args []any) (keys []core
 	return keys
 }
 
-func titleKeys(titles []core.Title) []core.RatingKey {
-	keys := make([]core.RatingKey, len(titles))
-	for i, title := range titles {
-		keys[i] = title.Key
-	}
-	return keys
-}
-
 // Page by page, the seasons of a library are the list that asks each season and its
 // series, in every order and for every viewer. For a viewer who may see few of many, no
 // page asks season by season.

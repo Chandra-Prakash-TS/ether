@@ -802,23 +802,34 @@ func (c *Catalog) readTitleFactRowsAt(ctx context.Context, now time.Time, items 
 			creditColumns += ", RANK() OVER (PARTITION BY key, kind ORDER BY ord) AS rk"
 			creditFilter = `c.kind='director' OR (c.kind='writer' AND c.rk<=` + strconv.Itoa(core.RankWriters) + `) OR (c.kind='crew' AND c.rk<=` + strconv.Itoa(core.RankCrew) + `) OR (c.kind NOT IN ('director','writer','crew') AND c.rk<=` + strconv.Itoa(core.RankCast) + `)`
 		}
-		fields := tuple + "(c.kind,c.name,c.role,c.thumb,CAST(c.person_tmdb AS TEXT),COALESCE(p.imdb,''),CAST(c.ord AS TEXT),c.provider_id)"
+		// A list item names nobody's IMDb number. Each would be a page of another table.
+		numbers := rank || set&factCredits != 0
+		imdb := "''"
+		if numbers {
+			imdb = "COALESCE(p.imdb,'')"
+		}
+		fields := tuple + "(c.kind,c.name,c.role,c.thumb,CAST(c.person_tmdb AS TEXT)," + imdb + ",CAST(c.ord AS TEXT),c.provider_id)"
 		if pg {
 			// Probe credits by title and people by ID, keeping both lookups
 			// correlated so planning stays bounded by the requested keys.
 			keyedParts[len(parts)] = []any{batchJSON}
 			creditFrom := pgKeySource + " CROSS JOIN LATERAL (SELECT " + creditColumns + `
-				FROM catalog_credits WHERE key=keys.key OFFSET 0) c
-				LEFT JOIN LATERAL (
-					SELECT imdb FROM catalog_people WHERE person_tmdb=c.person_tmdb OFFSET 0
-				) p ON TRUE`
+				FROM catalog_credits WHERE key=keys.key OFFSET 0) c`
+			if numbers {
+				creditFrom += ` LEFT JOIN LATERAL (
+						SELECT imdb FROM catalog_people WHERE person_tmdb=c.person_tmdb OFFSET 0
+					) p ON TRUE`
+			}
 			if creditFilter != "" {
 				creditFrom += " WHERE " + creditFilter
 			}
 			packed := "CAST(" + array + "(" + fields + " ORDER BY c.kind,c.ord,c.person_tmdb,c.role,c.name,c.thumb,c.provider_id) AS TEXT)"
 			part("c.key", "'credits'", packed, "''", "''", "''", "''", "''", "''", "''", creditFrom+" GROUP BY c.key")
 		} else {
-			creditFrom := `catalog_credits c LEFT JOIN catalog_people p ON p.person_tmdb=c.person_tmdb WHERE c.key=r.key`
+			creditFrom := `catalog_credits c WHERE c.key=r.key`
+			if numbers {
+				creditFrom = `catalog_credits c LEFT JOIN catalog_people p ON p.person_tmdb=c.person_tmdb WHERE c.key=r.key`
+			}
 			exists := `catalog_credits c WHERE c.key=r.key`
 			if rank {
 				// Rank only this title's credits and keep all ties at the cut.

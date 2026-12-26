@@ -52,20 +52,79 @@ func (s *State) HideContinueAccount(ctx context.Context, uid int64, key core.Rat
 	return err
 }
 
-func (s *State) hideContinue(ctx context.Context, uid int64, key core.RatingKey, account bool, card *core.ContinueCard) (bool, error) {
+func (s *State) hideContinue(ctx context.Context, uid int64, key core.RatingKey, account bool, card *core.ContinueCard) (removed bool, err error) {
 	asked := s.now().UTC()
 	identity, err := continueIdentity(ctx, s.db, key)
 	if err != nil {
 		return false, err
 	}
-	if s.pending != nil {
-		// A return that is given at the same time comes before it or after it.
-		done, err := s.pending.takeTurn(ctx, progressKey{uid, identity, watchRestore})
-		if err != nil {
-			return false, err
-		}
-		defer done()
+	if s.pending == nil {
+		return s.hideContinueNow(ctx, uid, key, identity, asked, account, card)
 	}
+	// A return that is given at the same time comes before it or after it.
+	k := progressKey{uid, identity, watchRestore}
+	done, err := s.pending.takeTurn(ctx, k)
+	if err != nil {
+		return false, err
+	}
+	defer done()
+	write := func(ctx context.Context) (err error) {
+		removed, err = s.hideContinueNow(ctx, uid, key, identity, asked, account, card)
+		return err
+	}
+	if account {
+		err := write(ctx) // nobody waits for it, and it isn't sent back
+		return removed, err
+	}
+	err = s.writeOrQueue(ctx, 1, write, func() error {
+		if stale, err := s.waitingCardStale(ctx, uid, key, identity, card); err != nil || stale {
+			return err
+		}
+		_, err := s.pending.put(k, pendingWrite{kind: watchRestore, hide: true, item: key,
+			progress: progressWrite{at: asked, origin: originFrom(ctx), attribution: store.CaptureQueryAttribution(ctx)}})
+		if errors.Is(err, core.ErrNotAvailable) || errors.Is(err, errPendingFull) {
+			return write(ctx) // the queue is closed for this viewer, or full
+		}
+		removed = err == nil
+		return err
+	})
+	return removed, err
+}
+
+// waitingCardStale is continueCardStale while the writer is held: what the viewer has watched
+// since can wait in the queue as well.
+func (s *State) waitingCardStale(ctx context.Context, uid int64, key, identity core.RatingKey, card *core.ContinueCard) (bool, error) {
+	if card == nil {
+		return false, nil
+	}
+	if stale, err := continueCardStale(ctx, s.db, uid, key, identity, *card); err != nil || stale {
+		return stale, err
+	}
+	keys, err := s.waitingOf(ctx, uid, identity)
+	if err != nil || len(keys) == 0 {
+		return false, err
+	}
+	watched, err := s.GetMany(ctx, uid, keys)
+	if err != nil {
+		return false, err
+	}
+	for _, other := range keys {
+		status := watched[other]
+		if status.LastViewedAt.IsZero() {
+			continue
+		}
+		if !card.ProgressAt.IsZero() {
+			if status.LastViewedAt.Truncate(time.Millisecond).After(card.ProgressAt) {
+				return true, nil
+			}
+		} else if status.ViewOffset > 0 || other == key {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *State) hideContinueNow(ctx context.Context, uid int64, key, identity core.RatingKey, asked time.Time, account bool, card *core.ContinueCard) (bool, error) {
 	// While this waits for the writer the viewer's other saves go on into the queue.
 	// Those of the title that came before it are written first.
 	var preceding []Event
@@ -75,6 +134,7 @@ func (s *State) hideContinue(ctx context.Context, uid int64, key core.RatingKey,
 	}
 	defer s.unlockWrites()
 	var returned *pendingWrite
+	var err error
 	if preceding, returned, err = s.foldContinueLocked(ctx, uid, identity); err != nil {
 		return false, err
 	}
@@ -83,37 +143,15 @@ func (s *State) hideContinue(ctx context.Context, uid int64, key core.RatingKey,
 		return false, err
 	}
 	defer tx.Rollback()
+	watchWriteBegan(ctx)
 	if card != nil {
 		stale, err := continueCardStale(ctx, tx, uid, key, identity, *card)
 		if err != nil || stale {
 			return false, err
 		}
 	}
-	// Watched again while this waited: then it is not the one that was removed.
-	if again, err := continueCardStale(ctx, tx, uid, key, identity, core.ContinueCard{ProgressAt: asked}); err != nil || again {
+	if hidden, err := s.hideTx(ctx, tx, uid, key, identity, asked, s.now().UTC(), account); err != nil || !hidden {
 		return false, err
-	}
-	cur, err := loadTx(ctx, tx, uid, key)
-	if err != nil {
-		return false, err
-	}
-	now := s.now().UTC()
-	cur.ws.UpdatedAt = now
-	if err := saveTx(ctx, tx, uid, cur); err != nil {
-		return false, err
-	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO state_continue_hidden(user_id,item_key,hidden_at) VALUES(?,?,?)
-		ON CONFLICT(user_id,item_key) DO UPDATE SET hidden_at=excluded.hidden_at`, uid, identity, now.UnixNano()); err != nil {
-		return false, err
-	}
-	if !account {
-		evs, err := continueRemovals(ctx, tx, uid, identity, now)
-		if err != nil {
-			return false, err
-		}
-		if err := s.journalEvents(ctx, tx, evs, false); err != nil {
-			return false, err
-		}
 	}
 	if returned != nil {
 		k := progressKey{uid, identity, watchRestore}
@@ -134,6 +172,52 @@ func (s *State) hideContinue(ctx context.Context, uid int64, key core.RatingKey,
 	return true, nil
 }
 
+// hideTx takes a title off, asked at one time and written at another. It takes off nothing
+// when the title has been watched again in between: then it is not the one that was removed.
+func (s *State) hideTx(ctx context.Context, tx *sql.Tx, uid int64, key, identity core.RatingKey, asked, now time.Time, account bool) (bool, error) {
+	if again, err := continueCardStale(ctx, tx, uid, key, identity, core.ContinueCard{ProgressAt: asked}); err != nil || again {
+		return false, err
+	}
+	cur, err := loadTx(ctx, tx, uid, key)
+	if err != nil {
+		return false, err
+	}
+	if now.After(cur.ws.UpdatedAt) {
+		cur.ws.UpdatedAt = now
+	}
+	if err := saveTx(ctx, tx, uid, cur); err != nil {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO state_continue_hidden(user_id,item_key,hidden_at) VALUES(?,?,?)
+		ON CONFLICT(user_id,item_key) DO UPDATE SET hidden_at=excluded.hidden_at`, uid, identity, now.UnixNano()); err != nil {
+		return false, err
+	}
+	if !account {
+		evs, err := continueRemovals(ctx, tx, uid, identity, now)
+		if err != nil {
+			return false, err
+		}
+		if err := s.journalEvents(ctx, tx, evs, false); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// waitingOf returns what waits of a title, an episode's under its show.
+func (s *State) waitingOf(ctx context.Context, uid int64, identity core.RatingKey) (keys []core.RatingKey, err error) {
+	for _, key := range s.pending.userKeys(uid) {
+		of, err := continueIdentity(ctx, s.db, key)
+		if err != nil {
+			return nil, err
+		}
+		if of == identity {
+			keys = append(keys, key)
+		}
+	}
+	return keys, nil
+}
+
 // foldContinueLocked writes what waits of the title that a removal is about, an
 // episode's under its show. A return into Continue Watching that waits is not written:
 // the removal comes after it and takes its place.
@@ -141,15 +225,9 @@ func (s *State) foldContinueLocked(ctx context.Context, uid int64, identity core
 	if s.pending == nil {
 		return nil, nil, nil
 	}
-	var keys []core.RatingKey
-	for _, key := range s.pending.userKeys(uid) {
-		of, err := continueIdentity(ctx, s.db, key)
-		if err != nil {
-			return nil, nil, err
-		}
-		if of == identity {
-			keys = append(keys, key)
-		}
+	keys, err := s.waitingOf(ctx, uid, identity)
+	if err != nil {
+		return nil, nil, err
 	}
 	if events, _, err = s.foldPendingWatchLocked(ctx, uid, keys); err != nil {
 		return events, nil, err
@@ -167,7 +245,9 @@ func (s *State) foldContinueLocked(ctx context.Context, uid int64, identity core
 // carries the time of its resume point. A Next Up card has no time, but it
 // always follows the show's latest viewing: it is stale once that viewing is
 // unfinished or has reached the card's episode.
-func continueCardStale(ctx context.Context, tx *sql.Tx, uid int64, key, identity core.RatingKey, card core.ContinueCard) (bool, error) {
+func continueCardStale(ctx context.Context, tx interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, uid int64, key, identity core.RatingKey, card core.ContinueCard) (bool, error) {
 	lo, hi := identity, identity+1
 	if identity.Kind() == core.KindShow {
 		lo, hi = 0, 0
@@ -275,8 +355,11 @@ func restoreContinue(ctx context.Context, db interface {
 // Continue Watching and when (zero when that was not recorded).
 func (s *State) ContinueHiddenAt(ctx context.Context, uid int64, key core.RatingKey) (time.Time, bool, error) {
 	identity, err := continueIdentity(ctx, s.db, key)
-	if err != nil || s.restores(uid, identity, watchRestore) {
+	if err != nil {
 		return time.Time{}, false, err
+	}
+	if off, waits := s.waitingRemoval(uid, identity, watchRestore); waits {
+		return off, !off.IsZero(), nil
 	}
 	var at int64
 	err = s.db.QueryRowContext(ctx, `SELECT hidden_at FROM state_continue_hidden WHERE user_id=? AND item_key=?`, uid, identity).Scan(&at)
@@ -326,7 +409,9 @@ func (s *State) ContinueHidden(ctx context.Context, uid int64, keys []core.Ratin
 	// Asked before the rows are read: one that is written in between is in neither.
 	restored := make(map[core.RatingKey]bool)
 	for _, key := range ids {
-		if s.restores(uid, key, watchRestore) {
+		if off, waits := s.waitingRemoval(uid, key, watchRestore); !off.IsZero() {
+			out[key] = true
+		} else if waits {
 			restored[key] = true
 		}
 	}

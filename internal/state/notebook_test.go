@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -50,13 +51,29 @@ func openNotebookServer(t *testing.T, dir string) *notebookServer {
 	if _, err := n.db.Exec(`CREATE TABLE IF NOT EXISTS catalog_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL DEFAULT '')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := n.db.Exec(`CREATE TABLE IF NOT EXISTS dismissed (user_id INTEGER, item_key INTEGER)`); err != nil {
+	if _, err := n.db.Exec(`CREATE TABLE IF NOT EXISTS dismissed (user_id INTEGER, item_key INTEGER, PRIMARY KEY(user_id,item_key))`); err != nil {
 		t.Fatal(err)
 	}
 	n.s = New(n.db, Options{})
 	n.s.pending = idlePendingWrites(n.s)
-	n.s.SetDismissedRestorer(func(ctx context.Context, tx *sql.Tx, user int64, key core.RatingKey) error {
+	n.s.patience = 10 * time.Millisecond // the writer is free or held for good
+	n.s.SetDismissedChange(func(ctx context.Context, tx *sql.Tx, user int64, key core.RatingKey, dismissed time.Time) error {
+		if !dismissed.IsZero() {
+			_, err := tx.ExecContext(ctx, `INSERT INTO dismissed(user_id,item_key) VALUES(?,?) ON CONFLICT DO NOTHING`, user, key)
+			return err
+		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM dismissed WHERE user_id=? AND item_key=?`, user, key)
+		return err
+	})
+	if _, err := n.db.Exec(`CREATE TABLE IF NOT EXISTS favorite (user_id INTEGER, subject TEXT, PRIMARY KEY(user_id,subject))`); err != nil {
+		t.Fatal(err)
+	}
+	n.s.KeepList(core.FavoritesList, func(ctx context.Context, tx *sql.Tx, user int64, change core.ListChange) error {
+		query := `DELETE FROM favorite WHERE user_id=? AND subject=?`
+		if change.On {
+			query = `INSERT INTO favorite(user_id,subject) VALUES(?,?) ON CONFLICT DO NOTHING`
+		}
+		_, err := tx.ExecContext(ctx, query, user, change.Subject)
 		return err
 	})
 	if n.report, err = n.s.ReplayNotebook(context.Background(), dir, func(err error) { n.trouble.Store(&err) }); err != nil {
@@ -111,11 +128,13 @@ func (n *notebookServer) rows() string {
 	n.t.Helper()
 	var out []string
 	for _, query := range []string{
-		`SELECT 'watch '||user_id||' '||rating_key||' seen '||view_count||' at '||view_offset_ns||' rated '||user_rating||' '||(rating_at<>0) FROM state_watch ORDER BY user_id,rating_key`,
+		`SELECT 'watch '||user_id||' '||rating_key||' seen '||view_count||' at '||view_offset_ns||' rated '||user_rating||' '||(rating_at<>0)||' read '||reading_label FROM state_watch ORDER BY user_id,rating_key`,
 		`SELECT 'history '||user_id||' '||rating_key||' '||completed||' '||view_type FROM state_history ORDER BY user_id,rating_key,viewed_at`,
 		`SELECT 'removed '||item_key FROM state_continue_hidden ORDER BY item_key`,
 		`SELECT 'dismissed '||item_key FROM dismissed ORDER BY item_key`,
-		`SELECT 'journal '||rating_key||' '||aspect||' '||kind FROM state_sync_journal ORDER BY rating_key,aspect,kind`,
+		`SELECT 'favourite '||subject FROM favorite ORDER BY subject`,
+		// Of two ratings that wait only the last is stored, and sent on.
+		`SELECT DISTINCT 'journal '||rating_key||' '||aspect||' '||kind FROM state_sync_journal ORDER BY rating_key,aspect,kind`,
 	} {
 		rows, err := n.db.Query(query)
 		if err != nil {
@@ -133,37 +152,97 @@ func (n *notebookServer) rows() string {
 	return strings.Join(out, "\n")
 }
 
+// notebookSave is a save of a title, that number in the tests of single saves.
+type notebookSave struct {
+	film core.RatingKey
+	do   func(context.Context, *State, core.RatingKey) error
+}
+
+// player is what an app's report of a playback comes with.
+func player(ctx context.Context, session string) context.Context {
+	return WithOrigin(ctx, Origin{Surface: "vela", ClientID: "tv", SessionID: session, HistoryTitle: &core.Title{Title: "Ein schöner Film"}})
+}
+
 // notebookSaves is a save of every kind. Those that give a position return before it
 // is written down for as long as nothing stands (notebookAfter).
-var notebookSaves = map[string]func(context.Context, *State) error{
-	"position": func(ctx context.Context, s *State) error {
-		return s.Progress(ctx, 1, core.MovieKey(1), 20*time.Minute, time.Hour, "stopped")
-	},
-	"seen to the end": func(ctx context.Context, s *State) error {
-		return s.Progress(WithOrigin(ctx, Origin{Surface: "vela", ClientID: "tv", HistoryTitle: &core.Title{Title: "Ein schöner Film"}}), 1, core.MovieKey(2), 59*time.Minute, time.Hour, "stopped")
-	},
-	"watched in Plex": func(ctx context.Context, s *State) error {
-		return s.ScrobbleTree(ctx, 1, core.EpisodeKey(9, 1, 2), []core.RatingKey{core.EpisodeKey(9, 1, 2)}, true)
-	},
-	"watched in Jellyfin, unwatched, watched": func(ctx context.Context, s *State) error {
+var notebookSaves = map[string]notebookSave{
+	"position": {core.MovieKey(1), func(ctx context.Context, s *State, film core.RatingKey) error {
+		return s.Progress(player(ctx, "one"), 1, film, 20*time.Minute, time.Hour, "stopped")
+	}},
+	"seen to the end": {core.MovieKey(2), func(ctx context.Context, s *State, film core.RatingKey) error {
+		return s.Progress(player(ctx, "two"), 1, film, 59*time.Minute, time.Hour, "stopped")
+	}},
+	"watched in Plex": {core.EpisodeKey(9, 1, 2), func(ctx context.Context, s *State, film core.RatingKey) error {
+		return s.ScrobbleTree(ctx, 1, film, []core.RatingKey{film}, true)
+	}},
+	"watched in Jellyfin, unwatched, watched": {core.MovieKey(3), func(ctx context.Context, s *State, film core.RatingKey) error {
 		for _, mark := range []func(context.Context, int64, core.RatingKey) error{s.Scrobble, s.Unscrobble, s.Scrobble} {
-			if err := mark(ctx, 1, core.MovieKey(3)); err != nil {
+			if err := mark(ctx, 1, film); err != nil {
 				return err
 			}
 		}
 		return nil
-	},
-	"rated": func(ctx context.Context, s *State) error { return s.RateExact(ctx, 1, core.MovieKey(4), 8) },
-	"rating cleared": func(ctx context.Context, s *State) error {
-		return s.RateExact(ctx, 1, core.MovieKey(5), -1)
-	},
-	"back into Continue":  func(ctx context.Context, s *State) error { return s.RestoreContinue(ctx, 1, core.MovieKey(6)) },
-	"back into Discovery": func(ctx context.Context, s *State) error { return s.RestoreDismissed(ctx, 1, core.MovieKey(6)) },
+	}},
+	"unwatched": {core.MovieKey(5), func(ctx context.Context, s *State, film core.RatingKey) error { return s.Unscrobble(ctx, 1, film) }},
+	"rated":     {core.MovieKey(4), func(ctx context.Context, s *State, film core.RatingKey) error { return s.RateExact(ctx, 1, film, 8) }},
+	"rating cleared": {core.MovieKey(5), func(ctx context.Context, s *State, film core.RatingKey) error {
+		return s.RateExact(ctx, 1, film, -1)
+	}},
+	"liked": {core.MovieKey(4), func(ctx context.Context, s *State, film core.RatingKey) error {
+		liked := true
+		return s.SetLikes(ctx, 1, film, &liked)
+	}},
+	"back into Continue": {core.MovieKey(6), func(ctx context.Context, s *State, film core.RatingKey) error { return s.RestoreContinue(ctx, 1, film) }},
+	"back into Discovery": {core.MovieKey(6), func(ctx context.Context, s *State, film core.RatingKey) error {
+		return s.RestoreDismissed(ctx, 1, film)
+	}},
+	"off Continue": {core.EpisodeKey(8, 1, 1), func(ctx context.Context, s *State, film core.RatingKey) error {
+		removed, err := s.DismissContinue(ctx, 1, film, core.ContinueCard{ProgressAt: time.Now()})
+		if err == nil && !removed {
+			return errors.New("not removed")
+		}
+		return err
+	}},
+	"off Discovery": {core.MovieKey(7), func(ctx context.Context, s *State, film core.RatingKey) error { return s.Dismiss(ctx, 1, film) }},
+	"position of a film watched offline": {core.MovieKey(1), func(ctx context.Context, s *State, film core.RatingKey) error {
+		_, err := s.ApplyOfflineProgress(player(ctx, "plane"), 1, film, frontend.OfflineProgress{Position: 25 * time.Minute, Duration: time.Hour, ObservedAt: time.Now()})
+		return err
+	}},
+	"seen offline": {core.MovieKey(1), func(ctx context.Context, s *State, film core.RatingKey) error {
+		_, err := s.ApplyOfflineProgress(player(ctx, "plane"), 1, film, frontend.OfflineProgress{Played: true, Duration: time.Hour, ObservedAt: time.Now()})
+		return err
+	}},
+	"seen three times, as Jellyfin sets it": {core.MovieKey(1), func(ctx context.Context, s *State, film core.RatingKey) error {
+		played, count := true, 3
+		return s.PatchItemPlayback(ctx, 1, film, frontend.ItemPlaybackPatch{Played: &played, PlayCount: &count}, time.Hour)
+	}},
+	"position as Emby sets it": {core.MovieKey(1), func(ctx context.Context, s *State, film core.RatingKey) error {
+		position := 10 * time.Minute
+		return s.PatchItemPlayback(ctx, 1, film, frontend.ItemPlaybackPatch{Position: &position}, time.Hour)
+	}},
+	"place in a book": {core.MovieKey(1), func(ctx context.Context, s *State, film core.RatingKey) error {
+		return s.SetReadingProgress(ctx, 1, film, core.ReadingProgress{Locator: "page 40", Fraction: 0.4, Label: "Chapter 4"})
+	}},
+	"a book read to its end": {core.MovieKey(1), func(ctx context.Context, s *State, film core.RatingKey) error {
+		return s.SetReadingProgress(ctx, 1, film, core.ReadingProgress{Locator: "page 99", Fraction: 1, Label: "End"})
+	}},
+	"a favourite": {core.MovieKey(1), func(ctx context.Context, s *State, film core.RatingKey) error {
+		return s.ChangeList(ctx, 1, core.FavoritesList, core.ListChange{Subject: core.FavoriteTitle + film.String(), On: true, At: time.Now()})
+	}},
+	"no favourite any more": {core.MovieKey(5), func(ctx context.Context, s *State, film core.RatingKey) error {
+		return s.ChangeList(ctx, 1, core.FavoritesList, core.ListChange{Subject: core.FavoriteTitle + film.String(), At: time.Now()})
+	}},
 }
 
 func (n *notebookServer) before() {
 	n.t.Helper()
 	if err := n.s.RateExact(context.Background(), 1, core.MovieKey(5), 3); err != nil {
+		n.t.Fatal(err)
+	}
+	if _, err := n.db.Exec(`INSERT INTO favorite(user_id,subject) VALUES(1,?)`, core.FavoriteTitle+core.MovieKey(5).String()); err != nil {
+		n.t.Fatal(err)
+	}
+	if err := n.s.Scrobble(context.Background(), 1, core.MovieKey(5)); err != nil {
 		n.t.Fatal(err)
 	}
 	for _, query := range []string{`INSERT INTO state_continue_hidden(user_id,item_key) VALUES(1,?)`, `INSERT INTO dismissed(user_id,item_key) VALUES(1,?)`} {
@@ -182,6 +261,143 @@ func (n *notebookServer) written() {
 	}
 }
 
+// seen is what every page reads of the titles of notebookSaves.
+func (n *notebookServer) seen() string {
+	n.t.Helper()
+	ctx, keys := context.Background(), []core.RatingKey{core.EpisodeKey(9, 1, 2), core.EpisodeKey(8, 1, 1)}
+	for i := range int64(7) {
+		keys = append(keys, core.MovieKey(i+1))
+	}
+	watched, err := n.s.GetMany(ctx, 1, keys)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	removed, err := n.s.ContinueHidden(ctx, 1, keys)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	var out strings.Builder
+	for _, key := range keys {
+		status := watched[key]
+		_, off, err := n.s.ContinueHiddenAt(ctx, 1, key)
+		if err != nil {
+			n.t.Fatal(err)
+		}
+		if off != (removed[key] || key.Kind() == core.KindEpisode && removed[core.ShowKey(key.TMDB())]) {
+			n.t.Errorf("%d is removed %t for one page and %v for another", key, off, removed)
+		}
+		fmt.Fprintf(&out, "%d at %s seen %d rated %v removed %t", key, status.ViewOffset, status.ViewCount, status.UserRating, off)
+		if status.Reading != nil {
+			fmt.Fprintf(&out, " read %s", status.Reading.Locator)
+		}
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
+// While an index holds the writer every save is answered, and every page shows it as it does
+// once it is stored.
+func TestWaitingSavesAreShown(t *testing.T) {
+	for name, save := range notebookSaves {
+		t.Run(name, func(t *testing.T) {
+			n := startNotebookServer(t, t.TempDir())
+			defer n.stop()
+			n.before()
+			release := n.hold()
+			if err := save.do(t.Context(), n.s, save.film); err != nil {
+				t.Fatal(err)
+			}
+			if n.s.PendingWatchWrites() == 0 {
+				t.Error("it doesn't wait")
+			}
+			shown := n.seen()
+			release()
+			n.idle()
+			if stored := n.seen(); shown != stored {
+				t.Errorf("shown while it waits\n%s\nand once it is stored\n%s", shown, stored)
+			}
+		})
+	}
+}
+
+// What somebody gives last counts: two saves of one title, given while an index holds the
+// writer, end as they do when each is stored at once, on the pages and in the tables.
+func TestOfTwoWaitingSavesTheLastCounts(t *testing.T) {
+	film := core.MovieKey(5)
+	for first, one := range notebookSaves {
+		for second, two := range notebookSaves {
+			t.Run(first+", then "+second, func(t *testing.T) {
+				t.Parallel()
+				ends := map[bool]string{}
+				for _, held := range []bool{false, true} {
+					n := startNotebookServer(t, t.TempDir())
+					n.before()
+					if err := n.s.HideContinue(t.Context(), 1, film); err != nil {
+						t.Fatal(err)
+					}
+					release := func() {}
+					if held {
+						release = n.hold()
+					}
+					for _, save := range []notebookSave{one, two} {
+						time.Sleep(time.Millisecond) // the clock has moved on
+						if err := save.do(t.Context(), n.s, film); err != nil {
+							t.Fatal(err)
+						}
+						if !held {
+							n.idle()
+						}
+					}
+					shown := n.seen()
+					release()
+					n.idle()
+					if stored := n.seen(); stored != shown {
+						t.Errorf("held %t: shown\n%s\nand once it is stored\n%s", held, shown, stored)
+					}
+					ends[held] = n.seen() + n.rows()
+					n.stop()
+				}
+				if ends[true] != ends[false] {
+					t.Errorf("both waited\n%s\neach stored at once\n%s", ends[true], ends[false])
+				}
+			})
+		}
+	}
+}
+
+// A favourite is taken away while an index holds the writer, the viewer then puts their list
+// in another order, which stores it, and marks the film again. The server is killed: the film
+// is a favourite after its next start.
+func TestAStoredChangeOfAListDoesNotComeBack(t *testing.T) {
+	ctx := t.Context()
+	n := openNotebookServer(t, t.TempDir()) // the queue's worker is a moment behind
+	if _, err := n.db.Exec(`INSERT INTO favorite(user_id,subject) VALUES(1,?)`, core.FavoriteTitle+core.MovieKey(5).String()); err != nil {
+		t.Fatal(err)
+	}
+	release := n.hold()
+	if err := notebookSaves["no favourite any more"].do(ctx, n.s, core.MovieKey(5)); err != nil {
+		t.Fatal(err)
+	}
+	n.written()
+	release()
+	if err := n.s.StoreWaiting(ctx, 1, core.FavoritesList); err != nil {
+		t.Fatal(err)
+	}
+	if err := notebookSaves["a favourite"].do(ctx, n.s, core.MovieKey(5)); err != nil {
+		t.Fatal(err)
+	}
+	want := n.rows()
+	killed := n.kill()
+	go n.s.pending.run()
+	n.stop()
+	after := startNotebookServer(t, killed)
+	defer after.stop()
+	after.idle()
+	if got := after.rows(); got != want {
+		t.Errorf("after the end\n%s\nbefore\n%s", got, want)
+	}
+}
+
 // A server that ends in the middle, while an index holds the writer, has stored every
 // save after its next start, once: also when it had stored it and ended before the
 // notebook could be emptied.
@@ -193,7 +409,7 @@ func TestSavesOutliveTheEndOfTheProcess(t *testing.T) {
 			n.before()
 			none := n.rows()
 			release := n.hold()
-			if err := save(ctx, n.s); err != nil {
+			if err := save.do(ctx, n.s, save.film); err != nil {
 				t.Fatal(err)
 			}
 			n.written()

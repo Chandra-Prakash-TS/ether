@@ -177,7 +177,7 @@ func (s *State) resolveAncestry(ctx context.Context, keys []core.RatingKey) (map
 // watchWriterPatience is how long a mark waits for the database before it is
 // accepted and written later. An update of a large library builds an index that
 // holds SQLite's only writer for up to half a minute.
-const watchWriterPatience = time.Second
+const watchWriterPatience = 500 * time.Millisecond
 
 var errWatchWriterBusy = errors.New("state: the database takes no writes")
 
@@ -223,7 +223,7 @@ func (s *State) writeOrQueue(ctx context.Context, n int, write func(context.Cont
 	}
 	wait, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	timer := time.AfterFunc(watchWriterPatience, func() { cancel(errWatchWriterBusy) })
+	timer := time.AfterFunc(s.patience, func() { cancel(errWatchWriterBusy) })
 	defer timer.Stop()
 	err := write(context.WithValue(wait, watchWriteBeganKey{}, timer.Stop))
 	busy := context.Cause(wait) == errWatchWriterBusy || store.IsDatabaseWriteContention(err)

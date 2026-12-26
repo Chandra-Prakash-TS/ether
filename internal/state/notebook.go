@@ -772,23 +772,28 @@ type noteLine struct {
 	Rating  float64         `json:"rating,omitempty"`
 	Cleared bool            `json:"cleared,omitempty"`
 	Exact   bool            `json:"exact,omitempty"`
+	Hide    bool            `json:"hide,omitempty"`
+	Item    core.RatingKey  `json:"item,omitempty"`
+	About   string          `json:"about,omitempty"`
 	Actions []noteAction    `json:"do"` // oldest first
 }
 
 type noteAction struct {
-	Kind          watchActionKind           `json:"kind,omitempty"`
-	At            int64                     `json:"at"` // Unix nanoseconds
-	Offset        time.Duration             `json:"offset,omitempty"`
-	Duration      time.Duration             `json:"duration,omitempty"`
-	State         string                    `json:"state,omitempty"`
-	TimelineState string                    `json:"timeline,omitempty"`
-	Origin        *Origin                   `json:"origin,omitempty"`
-	SkipResume    bool                      `json:"skipResume,omitempty"`
-	DiscAuthored  bool                      `json:"disc,omitempty"`
-	Published     bool                      `json:"published,omitempty"`
-	PlexTree      bool                      `json:"plex,omitempty"`
-	Counts        bool                      `json:"counts,omitempty"`
-	Offline       *frontend.OfflineProgress `json:"offline,omitempty"`
+	Kind          watchActionKind             `json:"kind,omitempty"`
+	At            int64                       `json:"at"` // Unix nanoseconds
+	Offset        time.Duration               `json:"offset,omitempty"`
+	Duration      time.Duration               `json:"duration,omitempty"`
+	State         string                      `json:"state,omitempty"`
+	TimelineState string                      `json:"timeline,omitempty"`
+	Origin        *Origin                     `json:"origin,omitempty"`
+	SkipResume    bool                        `json:"skipResume,omitempty"`
+	DiscAuthored  bool                        `json:"disc,omitempty"`
+	Published     bool                        `json:"published,omitempty"`
+	PlexTree      bool                        `json:"plex,omitempty"`
+	Counts        bool                        `json:"counts,omitempty"`
+	Offline       *frontend.OfflineProgress   `json:"offline,omitempty"`
+	Patch         *frontend.ItemPlaybackPatch `json:"patch,omitempty"`
+	Reading       *core.ReadingProgress       `json:"reading,omitempty"`
 }
 
 func (l noteLine) progressKey() progressKey { return progressKey{l.User, l.Key, l.Own} }
@@ -799,10 +804,10 @@ func (l noteLine) position() bool {
 }
 
 func newNoteLine(k progressKey, w pendingWrite) noteLine {
-	l := noteLine{Number: w.seq, User: k.user, Key: k.key, Own: k.own, Kind: w.kind, Rating: w.rating, Cleared: w.cleared, Exact: w.exact}
+	l := noteLine{Number: w.seq, User: k.user, Key: k.key, Own: k.own, Kind: w.kind, Rating: w.rating, Cleared: w.cleared, Exact: w.exact, Hide: w.hide, Item: w.item, About: w.about}
 	for a := &w.progress; a != nil; a = a.before {
 		note := noteAction{Kind: a.kind, At: a.at.UnixNano(), Offset: a.offset, Duration: a.duration, State: a.state, TimelineState: a.timelineState,
-			SkipResume: a.skipResume, DiscAuthored: a.discAuthored, Published: a.publishLocalMark, PlexTree: a.plexTree, Counts: a.counts, Offline: a.offline}
+			SkipResume: a.skipResume, DiscAuthored: a.discAuthored, Published: a.publishLocalMark, PlexTree: a.plexTree, Counts: a.counts, Offline: a.offline, Patch: a.patch, Reading: a.reading}
 		if a.origin != (Origin{}) {
 			note.Origin = &a.origin
 		}
@@ -813,18 +818,15 @@ func newNoteLine(k progressKey, w pendingWrite) noteLine {
 }
 
 func (l noteLine) write() pendingWrite {
-	w := pendingWrite{kind: l.Kind, seq: l.Number, rating: l.Rating, cleared: l.Cleared, exact: l.Exact, put: time.Now()}
+	w := pendingWrite{kind: l.Kind, seq: l.Number, rating: l.Rating, cleared: l.Cleared, exact: l.Exact, hide: l.Hide, item: l.Item, about: l.About, put: time.Now()}
 	var before *progressWrite
 	for _, a := range l.Actions {
 		action := progressWrite{kind: a.Kind, at: time.Unix(0, a.At).UTC(), offset: a.Offset, duration: a.Duration, state: a.State, timelineState: a.TimelineState,
-			skipResume: a.SkipResume, discAuthored: a.DiscAuthored, publishLocalMark: a.Published, plexTree: a.PlexTree, counts: a.Counts, offline: a.Offline, before: before}
+			skipResume: a.SkipResume, discAuthored: a.DiscAuthored, publishLocalMark: a.Published, plexTree: a.PlexTree, counts: a.Counts, offline: a.Offline, patch: a.Patch, reading: a.Reading, before: before}
 		if a.Origin != nil {
 			action.origin = *a.Origin
 		}
-		if a.Offline != nil {
-			action.offlineResult = &frontend.TimelinePersistenceResult{}
-		}
-		if action.manual() {
+		if action.manual() || l.progressKey().onHome() {
 			action.membershipSeq = l.Number
 		}
 		w.progress = action

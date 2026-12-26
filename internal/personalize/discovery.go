@@ -45,8 +45,11 @@ type Discovery struct {
 func NewDiscovery(db *sql.DB, cat core.Catalog, st core.State, allowed func(context.Context, *core.User, *core.Title) bool) *Discovery {
 	d := &Discovery{db: db, catalog: cat, state: st, allowed: allowed, now: time.Now}
 	if later, ok := st.(laterRestorer); ok {
-		later.SetDismissedRestorer(func(ctx context.Context, tx *sql.Tx, uid int64, identity core.RatingKey) error {
-			return restoreDismissed(ctx, tx, uid, identity)
+		later.SetDismissedChange(func(ctx context.Context, tx *sql.Tx, uid int64, identity core.RatingKey, dismissed time.Time) error {
+			if dismissed.IsZero() {
+				return restoreDismissed(ctx, tx, uid, identity)
+			}
+			return storeDismissed(ctx, tx, uid, identity, dismissed)
 		})
 	}
 	return d
@@ -150,8 +153,17 @@ func (d *Discovery) RemoveContinue(ctx context.Context, uid int64, key core.Rati
 	if e != nil {
 		return e
 	}
-	_, e = d.db.ExecContext(ctx, `INSERT INTO personalize_discovery_hidden(user_id,item_key,hidden_at) VALUES(?,?,?) ON CONFLICT(user_id,item_key) DO UPDATE SET hidden_at=excluded.hidden_at`, uid, discoveryIdentity(t), d.now().Unix())
-	return e
+	if later, ok := d.state.(laterRestorer); ok {
+		return later.Dismiss(ctx, uid, discoveryIdentity(t))
+	}
+	return storeDismissed(ctx, d.db, uid, discoveryIdentity(t), d.now())
+}
+
+func storeDismissed(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, uid int64, identity core.RatingKey, at time.Time) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO personalize_discovery_hidden(user_id,item_key,hidden_at) VALUES(?,?,?) ON CONFLICT(user_id,item_key) DO UPDATE SET hidden_at=excluded.hidden_at`, uid, identity, at.Unix())
+	return err
 }
 func (d *Discovery) RestoreContinue(ctx context.Context, uid int64, key core.RatingKey) error {
 	t, e := d.catalog.Get(ctx, key)
@@ -161,8 +173,11 @@ func (d *Discovery) RestoreContinue(ctx context.Context, uid int64, key core.Rat
 	// Every report of a player asks for this, and nearly none has anything to
 	// restore. Only a title that is dismissed needs the writer.
 	identity := discoveryIdentity(t)
-	var dismissed bool
-	if e = d.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM personalize_discovery_hidden WHERE user_id=? AND item_key=?)`, uid, identity).Scan(&dismissed); e != nil || !dismissed {
+	dismissed, waits := d.dismissalWaiting(uid, identity)
+	if !waits {
+		e = d.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM personalize_discovery_hidden WHERE user_id=? AND item_key=?)`, uid, identity).Scan(&dismissed)
+	}
+	if e != nil || !dismissed {
 		return e
 	}
 	if later, ok := d.state.(laterRestorer); ok {
@@ -178,23 +193,27 @@ func restoreDismissed(ctx context.Context, db interface {
 	return err
 }
 
-// laterRestorer keeps a restore while something holds SQLite's only writer.
+// laterRestorer keeps a dismissal, or its end, while something holds SQLite's only writer.
 type laterRestorer interface {
-	SetDismissedRestorer(func(ctx context.Context, tx *sql.Tx, user int64, key core.RatingKey) error)
+	SetDismissedChange(func(ctx context.Context, tx *sql.Tx, user int64, key core.RatingKey, dismissed time.Time) error)
+	Dismiss(ctx context.Context, user int64, key core.RatingKey) error
 	RestoreDismissed(ctx context.Context, user int64, key core.RatingKey) error
-	DismissedRestored(user int64, key core.RatingKey) bool
+	DismissalWaiting(user int64, key core.RatingKey) (dismissed, waits bool)
 }
 
-func (d *Discovery) dismissedRestored(uid int64, key core.RatingKey) bool {
+func (d *Discovery) dismissalWaiting(uid int64, key core.RatingKey) (dismissed, waits bool) {
 	later, ok := d.state.(laterRestorer)
-	return ok && later.DismissedRestored(uid, key)
+	if !ok {
+		return false, false
+	}
+	return later.DismissalWaiting(uid, key)
 }
 func (d *Discovery) ContinueAllowed(ctx context.Context, uid int64, t *core.Title) bool {
 	if t == nil {
 		return false
 	}
-	if d.dismissedRestored(uid, discoveryIdentity(t)) {
-		return true
+	if dismissed, waits := d.dismissalWaiting(uid, discoveryIdentity(t)); waits {
+		return !dismissed
 	}
 	var n int
 	e := d.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM personalize_discovery_hidden WHERE user_id=? AND item_key=?`, uid, discoveryIdentity(t)).Scan(&n)
@@ -233,7 +252,9 @@ func (d *Discovery) filterContinue(ctx context.Context, u *core.User, titles []c
 	// Asked before the rows are read: one that is written in between is in neither.
 	restored := map[core.RatingKey]bool{}
 	for _, key := range ids {
-		if d.dismissedRestored(u.ID, key) {
+		if dismissed, waits := d.dismissalWaiting(u.ID, key); dismissed {
+			hidden[key] = true
+		} else if waits {
 			restored[key] = true
 		}
 	}

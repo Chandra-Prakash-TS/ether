@@ -13,9 +13,11 @@ import (
 
 // Own kinds of pending writes (progressKey.own).
 const (
-	watchRating           watchActionKind = "rating"
-	watchRestore          watchActionKind = "restore"           // from state_continue_hidden
-	watchRestoreDismissed watchActionKind = "restore-dismissed" // from Discovery's list
+	watchRating watchActionKind = "rating"
+	// The two lists of titles that somebody has taken off Continue Watching. An entry puts
+	// one back, or takes it off (hide): the one given last counts.
+	watchRestore          watchActionKind = "restore"           // state_continue_hidden
+	watchRestoreDismissed watchActionKind = "restore-dismissed" // Discovery's list
 )
 
 // writeOwn writes w, or keeps it for later while the writer is held. A newer one of
@@ -27,15 +29,16 @@ func (s *State) writeOwn(ctx context.Context, k progressKey, w pendingWrite) err
 	}
 	w.progress.origin, w.progress.attribution = originFrom(ctx), store.CaptureQueryAttribution(ctx)
 	direct := func(ctx context.Context) error {
+		// One that waits is older, and must not come back from the notebook.
+		if s.pending != nil && s.pending.has(k) {
+			if err := s.storeOwnNow(ctx, []progressKey{k}); err != nil {
+				return err
+			}
+		}
 		if err := s.lockWrites(ctx); err != nil {
 			return err
 		}
 		events, err := s.applyOwnLocked(ctx, k, w, false)
-		if err == nil && s.pending != nil {
-			if waits, seq, ok := s.pending.waitsSince(k); ok && !waits.After(w.progress.at) {
-				s.pending.remove(k, seq)
-			}
-		}
 		s.unlockWrites()
 		if err == nil {
 			s.publishWatchEvents(ctx, events, true)
@@ -72,6 +75,66 @@ func (s *State) writeOwn(ctx context.Context, k progressKey, w pendingWrite) err
 		return queue()
 	}
 	return s.writeOrQueue(ctx, 1, direct, queue)
+}
+
+// storeOwnNow stores entries of own kinds without waiting for their turn, and has the
+// database say so in the same transaction: their lines in the notebook count no more.
+func (s *State) storeOwnNow(ctx context.Context, keys []progressKey) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	events, err := s.storeOwn(ctx, keys)
+	s.publishWatchEvents(ctx, events, false)
+	return err
+}
+
+func (s *State) storeOwn(ctx context.Context, keys []progressKey) ([]Event, error) {
+	if err := s.lockWrites(ctx); err != nil {
+		return nil, err
+	}
+	defer s.unlockWrites()
+	// Read under the lock: the worker may have stored some meanwhile.
+	var waiting []progressKey
+	var writes []pendingWrite
+	s.pending.mu.Lock()
+	for _, k := range keys {
+		if w, ok := s.pending.entries[k]; ok {
+			waiting, writes = append(waiting, k), append(writes, w)
+		}
+	}
+	s.pending.mu.Unlock()
+	if len(waiting) == 0 {
+		return nil, nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	watchWriteBegan(ctx)
+	grouped := context.WithValue(ctx, watchGroupKey{}, &watchGroup{tx})
+	var events []Event
+	for i, k := range waiting {
+		applied, err := s.applyOwnLocked(grouped, k, writes[i], true)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, applied...)
+	}
+	settled, err := s.pending.settle(ctx, tx, waiting, writes)
+	if err != nil {
+		return nil, err
+	}
+	err = tx.Commit()
+	settled(err == nil)
+	if err != nil {
+		return nil, err
+	}
+	for i, k := range waiting {
+		s.pending.acknowledge(k, writes[i])
+	}
+	s.gen.Add(1)
+	return events, nil
 }
 
 // takeTurn waits until nobody else writes k and returns what ends the turn.
@@ -118,15 +181,27 @@ func (s *State) applyOwnLocked(ctx context.Context, k progressKey, w pendingWrit
 	defer rollback()
 	switch k.own {
 	case watchRestore:
-		err = restoreContinue(ctx, tx, k.user, k.key)
+		if w.hide {
+			_, err = s.hideTx(ctx, tx, k.user, w.item, k.key, w.progress.at, w.progress.at, false)
+		} else {
+			err = restoreContinue(ctx, tx, k.user, k.key)
+		}
 	case watchRestoreDismissed:
-		if restore := s.restoreDismissed.Load(); restore != nil {
-			err = (*restore)(ctx, tx, k.user, k.key)
+		if change := s.changeDismissed.Load(); change != nil {
+			var at time.Time
+			if w.hide {
+				at = w.progress.at
+			}
+			err = (*change)(ctx, tx, k.user, k.key, at)
 		} else {
 			err = errors.New("state: Discovery's list is not there yet")
 		}
 	default:
-		err = fmt.Errorf("state: unknown kind of a pending write %q", k.own)
+		if _, _, ok := k.list(); ok {
+			err = s.storeListChange(ctx, tx, k, w)
+		} else {
+			err = fmt.Errorf("state: unknown kind of a pending write %q", k.own)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -139,14 +214,6 @@ func (p *pendingWrites) has(k progressKey) bool {
 	defer p.mu.Unlock()
 	_, ok := p.entries[k]
 	return ok
-}
-
-// waitsSince returns when the entry of k that waits was given.
-func (p *pendingWrites) waitsSince(k progressKey) (at time.Time, seq uint64, ok bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	w, ok := p.entries[k]
-	return w.progress.at, w.seq, ok
 }
 
 // waits reports whether the entry of k with this number still waits.
@@ -216,27 +283,44 @@ func overlayRatings(out map[core.RatingKey]core.WatchStatus, rated map[core.Rati
 	}
 }
 
-// restores reports whether a title that is still stored as removed from Continue
-// Watching waits to be taken back.
-func (s *State) restores(user int64, key core.RatingKey, list watchActionKind) bool {
-	return s != nil && s.pending != nil && s.pending.has(progressKey{user, key, list})
+// waitingRemoval returns what waits for a title on one of the lists of those taken off
+// Continue Watching: since when it is off, zero if it is put back.
+func (s *State) waitingRemoval(user int64, key core.RatingKey, list watchActionKind) (off time.Time, waits bool) {
+	if s == nil || s.pending == nil {
+		return time.Time{}, false
+	}
+	s.pending.mu.Lock()
+	defer s.pending.mu.Unlock()
+	w, waits := s.pending.entries[progressKey{user, key, list}]
+	if w.hide {
+		off = w.progress.at
+	}
+	return off, waits
 }
 
-// RestoreDismissed takes a title off Discovery's list of dismissed ones
-// (SetDismissedRestorer). While the writer is held that waits here, and
-// DismissedRestored tells of it.
+// RestoreDismissed takes a title off Discovery's list of dismissed ones, and Dismiss puts it
+// there (SetDismissedChange). While the writer is held that waits here, and
+// DismissalWaiting tells of it.
 func (s *State) RestoreDismissed(ctx context.Context, user int64, key core.RatingKey) error {
 	return s.writeOwn(ctx, progressKey{user, key, watchRestoreDismissed}, pendingWrite{})
 }
 
-// SetDismissedRestorer sets what RestoreDismissed writes. Discovery owns the list.
-func (s *State) SetDismissedRestorer(restore func(ctx context.Context, tx *sql.Tx, user int64, key core.RatingKey) error) {
-	s.restoreDismissed.Store(&restore)
+func (s *State) Dismiss(ctx context.Context, user int64, key core.RatingKey) error {
+	return s.writeOwn(ctx, progressKey{user, key, watchRestoreDismissed}, pendingWrite{hide: true})
+}
+
+// SetDismissedChange sets what those two write. Discovery owns the list; a zero time takes
+// the title off it.
+func (s *State) SetDismissedChange(change func(ctx context.Context, tx *sql.Tx, user int64, key core.RatingKey, dismissed time.Time) error) {
+	s.changeDismissed.Store(&change)
 	if s.pending != nil {
 		s.pending.signal() // some may have waited for it
 	}
 }
 
-func (s *State) DismissedRestored(user int64, key core.RatingKey) bool {
-	return s.restores(user, key, watchRestoreDismissed)
+// DismissalWaiting reports whether something waits for a title on Discovery's list, and
+// whether that is a dismissal.
+func (s *State) DismissalWaiting(user int64, key core.RatingKey) (dismissed, waits bool) {
+	off, waits := s.waitingRemoval(user, key, watchRestoreDismissed)
+	return !off.IsZero(), waits
 }

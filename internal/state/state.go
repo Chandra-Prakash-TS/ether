@@ -277,7 +277,9 @@ type State struct {
 	// Options.Availability is nil).
 	progress            *store.Outbox[progressKey, progressWrite]
 	pending             *pendingWrites
-	restoreDismissed    atomic.Pointer[func(context.Context, *sql.Tx, int64, core.RatingKey) error]
+	patience            time.Duration // watchWriterPatience, shorter in tests
+	lists               sync.Map      // by name, how each is stored (KeepList)
+	changeDismissed     atomic.Pointer[func(context.Context, *sql.Tx, int64, core.RatingKey, time.Time) error]
 	requireViewer       bool
 	resolveTitleAlias   func(context.Context, *sql.Tx, core.RatingKey) (core.RatingKey, error)
 	resolveTitleAliases func(context.Context, *sql.Tx, []core.RatingKey) (map[core.RatingKey]core.RatingKey, error)
@@ -340,7 +342,7 @@ func New(db *sql.DB, opts Options) *State {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	s := &State{db: db, log: opts.Logger, now: opts.Now, subs: map[int]*subscription{}, draining: map[*subscription]struct{}{}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry, requireViewer: opts.RequireViewer, resolveTitleAlias: opts.ResolveTitleAlias, resolveTitleAliases: opts.ResolveTitleAliases}
+	s := &State{patience: watchWriterPatience, db: db, log: opts.Logger, now: opts.Now, subs: map[int]*subscription{}, draining: map[*subscription]struct{}{}, wmu: make(chan struct{}, 1), skipResume: opts.SkipResume, ancestry: opts.Ancestry, requireViewer: opts.RequireViewer, resolveTitleAlias: opts.ResolveTitleAlias, resolveTitleAliases: opts.ResolveTitleAliases}
 	s.hiddenCache = lru.New(lru.Options[int64, hiddenRecordings]{
 		MaxEntries: 256,
 		MaxCost:    262144,
@@ -1029,6 +1031,7 @@ func (s *State) PageUserData(ctx context.Context, userID int64, keys []core.Rati
 	if s != nil && s.pending != nil {
 		pending = s.pending.snapshot(userID, keys)
 	}
+	marks := s.waitingMarks(userID)
 	rated := s.pendingRatings(userID, keys)
 	out := make(map[core.RatingKey]core.WatchStatus, len(keys))
 	saved := make(map[core.RatingKey]row, len(pending))
@@ -1131,6 +1134,7 @@ func (s *State) PageUserData(ctx context.Context, userID int64, keys []core.Rati
 		out[k] = overlayWatchActions(cur, w, s.ResumeAfter())
 	}
 	overlayRatings(out, rated, s.now())
+	marks(out)
 	return out, nil
 }
 
@@ -1456,13 +1460,20 @@ func (s *State) progressAt(ctx context.Context, userID int64, key core.RatingKey
 }
 
 func (s *State) progressChange(ctx context.Context, userID int64, key core.RatingKey, w progressWrite) rowChange {
-	if w.explicit() {
+	switch {
+	case w.explicit():
 		return s.explicitProgressChange(ctx, userID, key, w)
+	case w.patch != nil:
+		return patchChange(userID, key, w)
+	case w.reading != nil:
+		return readingChange(userID, w)
 	}
 	return func(cur *row, now time.Time) (bool, bool, []Event) {
 		if w.offline != nil {
-			*w.offlineResult = frontend.TimelinePersistenceResult{
-				PlaybackState: "ignore", ViewOffset: cur.ws.ViewOffset, ViewCount: cur.ws.ViewCount,
+			if w.offlineResult != nil {
+				*w.offlineResult = frontend.TimelinePersistenceResult{
+					PlaybackState: "ignore", ViewOffset: cur.ws.ViewOffset, ViewCount: cur.ws.ViewCount,
+				}
 			}
 			if staleOfflineProgress(cur, now) {
 				cur.skipSave = true
@@ -1492,7 +1503,7 @@ func (s *State) progressChange(ctx context.Context, userID int64, key core.Ratin
 				ResumeSet: !w.skipResume && cur.ws.ViewOffset != before, Resume: cur.ws.ViewOffset}}
 		}
 
-		if w.offline != nil {
+		if w.offlineResult != nil {
 			mode := "progress"
 			if completed {
 				mode = "complete"

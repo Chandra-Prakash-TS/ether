@@ -51,9 +51,12 @@ type pendingWrite struct {
 	seq      uint64
 	rating   float64 // of watchRating
 	cleared  bool
-	exact    bool      // the same rating again changes nothing
-	put      time.Time // when it came here
-	note     noteState // in the notebook
+	exact    bool           // the same rating again changes nothing
+	hide     bool           // of watchRestore and watchRestoreDismissed: take it off instead
+	item     core.RatingKey // what was taken off, where the entry is its show's
+	about    string         // of a list (ListChange.Note)
+	put      time.Time      // when it came here
+	note     noteState      // in the notebook
 }
 type pendingFence struct {
 	done      chan struct{}
@@ -168,7 +171,7 @@ func (p *pendingWrites) putLocked(k progressKey, w pendingWrite) (bool, error) {
 	p.seq++
 	w.seq, w.put = p.seq, time.Now()
 	p.watchNotebook()
-	if w.progress.manual() {
+	if w.progress.manual() || k.onHome() {
 		w.progress.membershipSeq = p.seq
 	}
 	if !ok {
@@ -330,7 +333,10 @@ func (p *pendingWrites) oldest(n int) (keys []progressKey, writes []pendingWrite
 		if k.own == "" && slices.ContainsFunc(p.held[k.user], w.progress.at.After) {
 			continue
 		}
-		if k.own != watchRestoreDismissed || p.s.restoreDismissed.Load() != nil {
+		if list, _, ok := k.list(); ok && p.s.listStore(list) == nil {
+			continue
+		}
+		if k.own != watchRestoreDismissed || p.s.changeDismissed.Load() != nil {
 			keys = append(keys, k)
 		}
 	}

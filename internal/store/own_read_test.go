@@ -51,12 +51,15 @@ func TestWALHoldNamesEthersOwnReader(t *testing.T) {
 			defer SetWALHoldReporter(t.Context(), db, func(r WALHoldReport) { reports <- r })()
 			end := one(t, db)
 			defer end()
-			gate.conns.Range(func(c, _ any) bool {
-				if read := c.(*sqliteConn).reading.Load(); read != nil {
-					read.since = time.Now().Add(-walHoldReportAfter)
-				}
-				return true
-			})
+			since := func(at time.Time) {
+				gate.conns.Range(func(c, _ any) bool {
+					if read := c.(*sqliteConn).reading.Load(); read != nil {
+						read.since = at
+					}
+					return true
+				})
+			}
+			since(time.Now().Add(-2 * walHoldReportAfter))
 			told := func() string {
 				t.Helper()
 				gate.mu.Lock()
@@ -72,10 +75,15 @@ func TestWALHoldNamesEthersOwnReader(t *testing.T) {
 			if line := told(); !strings.Contains(line, "one of Ether's own reads") || !strings.Contains(line, "SELECT id FROM hold_rows") || len(reports) != 0 {
 				t.Errorf("%d reports, the log says: %s", len(reports), line)
 			}
+			// It began when the log was already held: somebody else holds it, too.
+			since(time.Now().Add(-walHoldReportAfter / 2))
+			if line := told(); !strings.Contains(line, "an unannounced reader") || !strings.Contains(line, "SELECT id FROM hold_rows") || len(reports) != 1 {
+				t.Errorf("begun later: %d reports, the log says: %s", len(reports), line)
+			}
 			end()
 			outside := pinOutside(t, path)
 			defer outside()
-			if line := told(); !strings.Contains(line, "an unannounced reader") || strings.Contains(line, "hold_rows") || len(reports) != 1 {
+			if line := told(); !strings.Contains(line, "an unannounced reader") || strings.Contains(line, "hold_rows") || len(reports) != 2 {
 				t.Errorf("after it: %d reports, the log says: %s", len(reports), line)
 			}
 		})

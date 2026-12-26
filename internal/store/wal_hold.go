@@ -433,9 +433,10 @@ func (g *writeGate) reportStuckHold(hold *walHold, copied int, size int64, sizeE
 	}
 	hold.reported = true
 	own := g.ownRead(time.Now())
-	if reader == "" && own != nil {
+	if reader == "" && own != nil && own.since.Before(started) {
 		reader = "one of Ether's own reads"
 	} else if reader == "" {
+		// One of Ether's that began later can be a second one, but not the first.
 		reader = "an unannounced reader"
 		hold.readerAlert = true
 		g.reportWALHold(WALHoldReport{WAL: g.walPath(), Bytes: size, Since: started})

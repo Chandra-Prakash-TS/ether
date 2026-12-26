@@ -1,0 +1,304 @@
+// Package searchfile keeps the names of the catalogue's titles in a file of
+// its own, and the few numbers that rank them in memory.
+//
+// The file is a copy that answers one question: which titles have a name with
+// these words. It never decides what a viewer may see, and it can be thrown
+// away at any time: whoever fills it (package catalog) then fills it again from
+// the database, and search answers without it until then.
+//
+// One FTS5 table holds a document for each name of a title. A document is the
+// name's words and a few tokens with a mark in front: the name run together
+// (Whole), the same without its article (Short), the name of a film's series
+// (Series) and the parts of names in scripts without spaces (Part). Nothing in
+// the file changes when a popularity does.
+package searchfile
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
+)
+
+// The marks. A word never begins with one: folded names have only letters and
+// digits.
+const (
+	Whole  = "="
+	Short  = "~"
+	Series = "#"
+	Part   = "^"
+	marks  = Whole + Short + Series + Part
+)
+
+// form is the version of everything in the file. Another one is built anew.
+const form = "1"
+
+// Kind is what a title is, as a bit.
+type Kind uint8
+
+const (
+	Movie Kind = 1 << iota
+	Show
+	Season
+	Episode
+)
+
+// A name's rowid is its title's key times slots, plus the name's place. The
+// title's own names (Title.Own) come first.
+const (
+	slots    = 32
+	ownSlots = 8
+	// MaxNames is how many names of one title are kept, its own among them.
+	MaxNames = slots - ownSlots
+)
+
+// Title is what the index knows of a title. Own are its own names and Other the
+// names it has elsewhere, as folded words with a space between them.
+type Title struct {
+	Key    int64
+	Kind   Kind
+	Year   int
+	Rank   int   // popularity, in thousandths of a score
+	Series int64 // the collection a film belongs to
+	Own    []string
+	Other  []string
+}
+
+// Language tells the index what only the catalogue's folding of names knows.
+type Language struct {
+	Article  func(word string) bool // "the": a name is also found without it
+	Unspaced func(r rune) bool      // a letter of a script without spaces
+}
+
+// Index is an open search file.
+type Index struct {
+	path  string
+	lang  Language
+	db    *sql.DB
+	write sync.Mutex
+	snap  atomic.Pointer[Snapshot]
+	state State
+	sets  sets
+}
+
+// State is what the file says of itself. Positions are those of the database's
+// journal of changed titles.
+//
+// The database and the file cannot commit together, and either can be put back
+// from an older copy by itself. So both carry the same random word, and it
+// changes as the file goes on: the database takes Next, then the file takes it
+// for Word. A database that has neither is not the one this file followed. One
+// that has Word may have been put back to any time since the file took it: the
+// changes since Since are read again, and the titles written since (Written).
+type State struct {
+	Ready   bool // filled completely
+	Word    int64
+	Next    int64
+	Since   int64 // Applied when the file took Word
+	Applied int64 // every change before this position is in the file
+	Saved   int64 // the same for the numbers saved with SaveMemory
+}
+
+const schema = `
+CREATE TABLE meta(name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE form(version TEXT NOT NULL);
+CREATE TABLE titles(key INTEGER PRIMARY KEY, own INTEGER NOT NULL, names TEXT NOT NULL);
+CREATE TABLE written(key INTEGER PRIMARY KEY);
+CREATE TABLE memory(part TEXT NOT NULL, block INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(part,block)) WITHOUT ROWID;
+CREATE VIRTUAL TABLE names USING fts5(words, content='', detail=none, columnsize=0, prefix='1 2 3 4', tokenize="ascii tokenchars '=~#^'");
+CREATE VIRTUAL TABLE vocabulary USING fts5vocab(names, row);
+INSERT INTO form(version) VALUES('` + form + `');`
+
+// Open opens the search file at path, or an empty one in memory for "". A file
+// that is missing, damaged or of another form is made new; State().Ready is
+// false until it has been filled.
+func Open(ctx context.Context, path string, lang Language) (*Index, error) {
+	ix, err := open(ctx, path, lang)
+	if err == nil || path == "" {
+		return ix, err
+	}
+	if removeErr := Remove(path); removeErr != nil {
+		return nil, errors.Join(err, removeErr)
+	}
+	return open(ctx, path, lang)
+}
+
+// Remove deletes the search file at path.
+func Remove(path string) error {
+	var errs []error
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		if err := os.Remove(path + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func open(ctx context.Context, path string, lang Language) (_ *Index, err error) {
+	dsn := ":memory:"
+	if path != "" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return nil, err
+		}
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		if err := f.Close(); err != nil {
+			return nil, err
+		}
+		dsn = fileURI(path) + "?_pragma=page_size(8192)&_pragma=busy_timeout(10000)&_pragma=journal_mode(wal)&_pragma=synchronous(full)&_pragma=cache_size(-8192)"
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = db.Close()
+		}
+	}()
+	if path == "" {
+		// The database lasts as long as its one connection.
+		db.SetMaxOpenConns(1)
+	} else {
+		db.SetMaxOpenConns(4)
+		db.SetMaxIdleConns(4)
+	}
+	ix := &Index{path: path, lang: lang, db: db}
+	var tables int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_schema`).Scan(&tables); err != nil {
+		return nil, err
+	}
+	if tables == 0 {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, schema); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+	}
+	var version string
+	if err := db.QueryRowContext(ctx, `SELECT version FROM form`).Scan(&version); err != nil {
+		return nil, err
+	}
+	if version != form {
+		return nil, fmt.Errorf("searchfile: form %q, not %q", version, form)
+	}
+	if err := ix.readState(ctx); err != nil {
+		return nil, err
+	}
+	ix.snap.Store(emptySnapshot())
+	return ix, nil
+}
+
+// fileURI is path as SQLite's URI, on Windows too.
+func fileURI(path string) string {
+	path = filepath.ToSlash(path)
+	if filepath.VolumeName(path) != "" || len(path) > 1 && path[1] == ':' {
+		path = "/" + path
+	}
+	return "file:" + strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
+}
+
+// Path is where the file is, or "".
+func (ix *Index) Path() string { return ix.path }
+
+// Close closes the file.
+func (ix *Index) Close() error {
+	if ix == nil {
+		return nil
+	}
+	return ix.db.Close()
+}
+
+// Damaged reports an error that says the file cannot be read any more.
+func Damaged(err error) bool {
+	var e *sqlite.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	switch e.Code() & 0xff {
+	case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CANTOPEN:
+		return true
+	}
+	return false
+}
+
+func (ix *Index) readState(ctx context.Context) error {
+	rows, err := ix.db.QueryContext(ctx, `SELECT name,value FROM meta`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var value int64
+		if err := rows.Scan(&name, &value); err != nil {
+			return err
+		}
+		switch name {
+		case "ready":
+			ix.state.Ready = value != 0
+		case "word":
+			ix.state.Word = value
+		case "next":
+			ix.state.Next = value
+		case "since":
+			ix.state.Since = value
+		case "applied":
+			ix.state.Applied = value
+		case "saved":
+			ix.state.Saved = value
+		}
+	}
+	return rows.Err()
+}
+
+func writeState(ctx context.Context, tx *sql.Tx, s State) error {
+	ready := int64(0)
+	if s.Ready {
+		ready = 1
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO meta(name,value) VALUES('ready',?),('word',?),('next',?),('since',?),('applied',?),('saved',?)
+		ON CONFLICT(name) DO UPDATE SET value=excluded.value`, ready, s.Word, s.Next, s.Since, s.Applied, s.Saved)
+	return err
+}
+
+// State returns what the file says of itself.
+func (ix *Index) State() State {
+	ix.write.Lock()
+	defer ix.write.Unlock()
+	return ix.state
+}
+
+// Written returns the titles that were written since the file took its word.
+func (ix *Index) Written(ctx context.Context) ([]int64, error) {
+	rows, err := ix.db.QueryContext(ctx, `SELECT key FROM written ORDER BY key`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var keys []int64
+	for rows.Next() {
+		var key int64
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
+	}
+	return keys, rows.Err()
+}

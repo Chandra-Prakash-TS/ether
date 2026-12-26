@@ -328,11 +328,11 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 	if pg {
 		bigint, float = "BIGINT", rankFloatPG
 		// One rebuild at a time across a cluster's nodes.
-		conn, err := store.LockPool(c.db).Conn(ctx)
+		conn, done, err := store.LockConn(ctx, c.db)
 		if err != nil {
 			return out, err
 		}
-		defer conn.Close()
+		defer done()
 		var got bool
 		if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtext('ether:catalog-rank-rebuild'))`).Scan(&got); err != nil {
 			return out, err

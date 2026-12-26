@@ -33,6 +33,7 @@ type postgresWorkPools struct {
 	background *sql.DB
 	locks      *sql.DB
 	workerLock *sql.DB
+	places     *lockPlaces
 }
 
 var postgresWorkers sync.Map // primary *sql.DB -> postgresWorkPools
@@ -61,9 +62,13 @@ func BackgroundDB(db *sql.DB) *sql.DB {
 
 const postgresConnMaxLifetime = 30 * time.Minute
 
-// postgresConnIdle is how long a connection that nobody uses stays open. Each is one of
-// max_connections, which other servers and programs of the owner share.
-const postgresConnIdle = time.Minute
+// How long a connection that nobody uses stays open. Each is one of max_connections, which
+// other servers and programs of the owner share. A new one costs whoever opens Home after
+// a quiet while something, and work behind the scenes nothing.
+const (
+	postgresConnIdle = 5 * time.Minute
+	postgresWorkIdle = time.Minute
+)
 
 // postgresLockPool ends the names of the pools whose connections hold a lock.
 const postgresLockPool = "-lock"
@@ -71,17 +76,17 @@ const postgresLockPool = "-lock"
 func postgresAuxPool(cfg *pgx.ConnConfig, watch *pgWatch, name string, capacity int, opts ...stdlib.OptionOpenDB) *sql.DB {
 	cfg = cfg.Copy()
 	cfg.RuntimeParams["application_name"] += "-" + name
-	connector, idle := newPGConnector(cfg, nil, opts...).limit(capacity, watch), capacity
+	connector, idle, rests := newPGConnector(cfg, nil, opts...).limit(capacity, watch), capacity, postgresConnIdle
 	switch {
 	case strings.HasSuffix(name, postgresLockPool):
-		connector.silence, idle = 0, 1 // see identify
+		connector.silence, idle, rests = 0, 1, postgresWorkIdle // see identify
 	case name == "background":
-		connector.silence, idle = postgresWorkSilence, 2
+		connector.silence, idle, rests = postgresWorkSilence, 2, postgresWorkIdle
 	}
 	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(capacity)
 	db.SetMaxIdleConns(idle)
-	db.SetConnMaxIdleTime(postgresConnIdle)
+	db.SetConnMaxIdleTime(rests)
 	db.SetConnMaxLifetime(postgresConnMaxLifetime)
 	return db
 }
@@ -288,8 +293,9 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 	}
 	reader := postgresAuxPool(people, watch, "catalogue", PostgresCatalogueCapacity, connect...)
 	workers := postgresWorkPools{
+		places:     newLockPlaces(),
 		background: postgresAuxPool(cfg, watch, "background", 4, connect...),
-		locks:      postgresAuxPool(cfg, watch, "session"+postgresLockPool, 4, connect...),
+		locks:      postgresAuxPool(cfg, watch, "session"+postgresLockPool, lockPlacesAll, connect...),
 		workerLock: postgresAuxPool(cfg, watch, "worker"+postgresLockPool, 1, connect...),
 	}
 	var db *sql.DB

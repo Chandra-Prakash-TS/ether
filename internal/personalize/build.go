@@ -386,7 +386,7 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 	start := time.Now()
 	ctx = homeBuildDB(ctx, true)
 	lockCtx, cancelLock := context.WithTimeout(ctx, e.opts.BuildTimeout)
-	unlock, err := store.SessionLock(lockCtx, e.opts.DB, "home-model:"+modelOutputScope(userID))
+	unlock, err := store.HomeSessionLock(lockCtx, e.opts.DB, "home-model:"+modelOutputScope(userID))
 	cancelLock()
 	if err != nil {
 		return nil, err

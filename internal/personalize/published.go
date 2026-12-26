@@ -529,7 +529,7 @@ func (e *Engine) refreshOwnerPublication(key, durableKey string, sources ownerSo
 	}
 	ctx, cancel := context.WithTimeout(homeBuildDB(e.ctx, first), e.opts.BuildTimeout)
 	defer cancel()
-	unlock, acquired, err := store.TrySessionLock(ctx, e.opts.DB, "home-owner:"+durableKey)
+	unlock, acquired, err := store.TryHomeSessionLock(ctx, e.opts.DB, "home-owner:"+durableKey)
 	if err != nil || !acquired {
 		return
 	}

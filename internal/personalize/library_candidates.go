@@ -263,7 +263,7 @@ func (e *Engine) finishLibraryPool(ctx context.Context, key libraryPoolKey, rev 
 	p := &e.libraryPools
 	build, cancelBuild := context.WithTimeout(ctx, e.opts.BuildTimeout)
 	defer cancelBuild()
-	unlock, acquired, err := store.TrySessionLock(build, e.opts.DB, "home-library:"+libraryPoolScope(key))
+	unlock, acquired, err := store.TryHomeSessionLock(build, e.opts.DB, "home-library:"+libraryPoolScope(key))
 	if err != nil || !acquired {
 		return false
 	}

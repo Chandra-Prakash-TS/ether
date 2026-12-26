@@ -1047,9 +1047,13 @@ func workFollowsSize(small, large store.SQLiteStatementWork) bool {
 // upgradeWorkGrowth lists the statements whose work followed the size of
 // the library, the largest growth first.
 func upgradeWorkGrowth(small, large map[string]store.SQLiteStatementWork) []string {
+	return workGrowth(small, large, workFollowsSize)
+}
+
+func workGrowth(small, large map[string]store.SQLiteStatementWork, follows func(small, large store.SQLiteStatementWork) bool) []string {
 	var grown []string
 	for shape, cost := range large {
-		if workFollowsSize(small[shape], cost) {
+		if follows(small[shape], cost) {
 			grown = append(grown, shape)
 		}
 	}

@@ -99,6 +99,7 @@ func TestPlayStartsWhileTheWriterIsHeld(t *testing.T) {
 					do(http.MethodPut, "/:/rate?key="+key+"&identifier=com.plexapp.plugins.library&rating=8", "")
 					do(http.MethodGet, "/:/unscrobble?key="+key+"&identifier=com.plexapp.plugins.library", "")
 					do(http.MethodGet, "/:/scrobble?key="+key+"&identifier=com.plexapp.plugins.library", "")
+					do(http.MethodPut, "/actions/removeFromContinueWatching?ratingKey="+key, "")
 				} else if app == "vela" {
 					var play struct {
 						SessionID, SelectedPathID        string
@@ -120,18 +121,36 @@ func TestPlayStartsWhileTheWriterIsHeld(t *testing.T) {
 					// Back, and the next one, wait for the report before them.
 					do(http.MethodPost, "/vela/v0/sessions/"+play.SessionID+"/commands", fmt.Sprintf(`{"kind":"stop","idempotencyKey":"stop","sourceGeneration":%d,"seekGeneration":%d}`, play.SourceGeneration, play.SeekGeneration))
 					start()
+					for n, set := range []string{
+						`"offline":true,"observedAt":"2001-01-01T00:00:00Z","positionSeconds":0.2`,
+						`"favorite":true`, `"thumbsUp":true`, `"continueWatching":false`,
+					} {
+						do(http.MethodPost, "/vela/v0/titles/"+ids.RatingKeyGUID(item)+"/watch", fmt.Sprintf(`{"idempotencyKey":"set%d",%s}`, n, set))
+					}
 				} else {
 					id := ids.RatingKeyGUID(item)
 					info := do(http.MethodPost, "/Items/"+id+"/PlaybackInfo", `{"IsPlayback":true,"DeviceProfile":{"DirectPlayProfiles":[{"Container":"mp4,mkv","Type":"Video"}]}}`)
 					do(http.MethodGet, "/Videos/"+id+"/stream?static=true&mediaSourceId="+match(`"Id":"([^"]+)"`, info)+"&playSessionId="+match(`"PlaySessionId":"([^"]+)"`, info), "")
 					do(http.MethodPost, "/UserPlayedItems/"+id, "")
+					do(http.MethodPost, "/UserFavoriteItems/"+id, "")
+					do(http.MethodPost, "/UserItems/"+id+"/Rating?likes=true", "")
+					if page := do(http.MethodGet, "/Items?Recursive=true&IncludeItemTypes=Movie&Filters=IsFavorite", ""); !strings.Contains(page, id) {
+						t.Errorf("the Favourites page doesn't have the film: %.300s", page)
+					}
 				}
 				watched := func() {
 					t.Helper()
 					if status, err := a.state.Get(ctx, viewer.ID, item); err != nil || status.ViewCount != 1 {
 						t.Fatalf("watched %+v, %v", status, err)
-					} else if app == "plex" && status.UserRating != 8 {
-						t.Fatalf("rated %+v", status)
+					} else if want := map[core.Protocol]float64{"plex": 8, "vela": 10, "jellyfin": 10}[app]; status.UserRating != want {
+						t.Fatalf("rated %+v, want %v", status, want)
+					}
+					marks, err := a.state.PageUserData(ctx, viewer.ID, []core.RatingKey{item})
+					if err != nil || marks[item].IsFavorite != (app != "plex") {
+						t.Fatalf("marked %+v, %v", marks[item], err)
+					}
+					if _, removed, err := a.state.ContinueHiddenAt(ctx, viewer.ID, item); err != nil || !removed {
+						t.Fatalf("removed from Continue Watching %t, %v", removed, err)
 					}
 				}
 				watched()
@@ -149,6 +168,59 @@ func TestPlayStartsWhileTheWriterIsHeld(t *testing.T) {
 			}})
 		})
 	}
+}
+
+// A film that somebody takes off Continue Watching in Plex is gone from both of its pages at
+// once, also while the writer is held.
+func TestPlexLosesARemovedFilmWhileTheWriterIsHeld(t *testing.T) {
+	automaticSubtitleBrokerFlow(t, "plex", automaticSubtitleFixture{mounted: func(ctx context.Context, a *App, viewer *core.Viewer, item core.RatingKey, _ func() (int32, int32)) {
+		c := newMountedClient(ctx, t, a, viewer, "plex", "Plex for Android (TV)")
+		do := func(method, path string) string {
+			t.Helper()
+			r := httptest.NewRequest(method, path, nil).WithContext(ctx)
+			for name, value := range c.headers {
+				r.Header.Set(name, value)
+			}
+			w := httptest.NewRecorder()
+			c.handler.ServeHTTP(w, r)
+			if w.Code >= 300 {
+				t.Fatalf("%s %s: %d %.300s", method, path, w.Code, w.Body.String())
+			}
+			return w.Body.String()
+		}
+		goesOn := func(when string, want bool) {
+			t.Helper()
+			for _, page := range []string{"/hubs/continueWatching/items", "/library/onDeck"} {
+				if on := strings.Contains(do(http.MethodGet, page), `"ratingKey":"`+item.String()+`"`); on != want {
+					t.Errorf("%s: %s has the film %t, want %t", when, page, on, want)
+				}
+			}
+		}
+		if err := a.state.Progress(ctx, viewer.ID, item, 20*time.Minute, time.Hour, "stopped"); err != nil {
+			t.Fatal(err)
+		}
+		if idle := a.state.WatchWritesIdle(); idle != nil {
+			<-idle
+		}
+		goesOn("begun", true)
+		writer, err := a.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer writer.Rollback()
+		if _, err := writer.ExecContext(ctx, `UPDATE viewer_policy_epoch SET generation=generation+1 WHERE id=1`); err != nil {
+			t.Fatal(err)
+		}
+		do(http.MethodPut, "/actions/removeFromContinueWatching?ratingKey="+item.String())
+		goesOn("removed, and it waits", false)
+		if err := writer.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if idle := a.state.WatchWritesIdle(); idle != nil {
+			<-idle
+		}
+		goesOn("stored", false)
+	}})
 }
 
 func velaToken(ctx context.Context, t *testing.T, a *App, viewer *core.Viewer) string {

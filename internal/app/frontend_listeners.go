@@ -644,7 +644,7 @@ func (m *frontendListeners) observe(id frontend.Protocol, mountPrefix string, ne
 		return nil
 	}
 	next = m.observeTraffic(id, mountPrefix, withCatalogueRevision(next, m.prepareCatalogue), tracker)
-	observed := m.perf.wrap(string(id), countAsking(string(id), m.pageBuilds, catalogueDeadline(string(id), next, m.catalogueAdmission, m.sqliteBulkAdmission, m.sqliteBulkRender, m.sqliteReadGate, m.catalogueBulkReserve)))
+	observed := m.perf.wrap(string(id), countAsking(string(id), m.pageBuilds, catalogueDeadline(string(id), appSaves(next), m.catalogueAdmission, m.sqliteBulkAdmission, m.sqliteBulkRender, m.sqliteReadGate, m.catalogueBulkReserve)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
 			ctx := context.WithValue(r.Context(), frontendQueryContextKey{}, true)

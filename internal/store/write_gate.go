@@ -274,7 +274,7 @@ const writeGateWait = 10 * time.Second
 
 // personSaveWait is how long what somebody saved waits (WithPersonSave): longer than
 // anything is known to hold the writer. They would rather wait than do it again.
-const personSaveWait = 30 * time.Second
+const personSaveWait = 45 * time.Second
 
 type personSaveKey struct{}
 
@@ -287,6 +287,12 @@ func WithPersonSave(ctx context.Context) context.Context {
 // long as is left of all.
 func WithPersonSaveWait(ctx context.Context, wait time.Duration) context.Context {
 	return context.WithValue(ctx, personSaveKey{}, wait)
+}
+
+// PersonSaves reports whether ctx is marked so.
+func PersonSaves(ctx context.Context) bool {
+	wait, _ := ctx.Value(personSaveKey{}).(time.Duration)
+	return wait > 0
 }
 
 // errWriteGateTimeout is shown to whoever saved something: many answers carry it.

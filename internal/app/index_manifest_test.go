@@ -336,7 +336,11 @@ func TestIndexDropsStayInTheirComponent(t *testing.T) {
 
 // shippedForeignIndexDrops are "component/version index" drops of an index
 // another component created, released before 0.4.2.
-var shippedForeignIndexDrops = []string{}
+var shippedForeignIndexDrops = []string{
+	// v0.4.2-beta.2. What builds it again is a step of its own since 0.4.2, and always comes
+	// after this drop (RegisterAfterVersion).
+	"arr_sync/6 arr_titles_folder",
+}
 
 // upgradedServerDatabase is a SQLite database without this release's title
 // indexes that a server opened and finished upgrading, as it does after it

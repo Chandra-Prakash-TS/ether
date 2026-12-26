@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/frontendtest"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontends/mediabrowser"
+	"github.com/braedonsaunders/ether/internal/frontends/silo"
 	"github.com/braedonsaunders/ether/internal/frontends/vela"
 	"github.com/braedonsaunders/ether/internal/identity"
 	"github.com/braedonsaunders/ether/internal/plextv"
@@ -147,13 +149,14 @@ func filmSeriesInEveryApp(t *testing.T, digital, upcoming bool, owners []string)
 		t.Cleanup(func() { _ = inst.Close(context.Background()) })
 		return inst.Handler(), exp
 	}
+	var profile string // Silo asks each request for the person's own number
 	get := func(handler http.Handler, token, path string, out any) {
 		t.Helper()
 		request, answered := context.WithCancel(ctx)
 		defer answered()
 		r := httptest.NewRequest(http.MethodGet, path, nil).WithContext(request)
 		for name, value := range map[string]string{"Accept": "application/json", "X-Plex-Token": token, "X-Plex-Client-Identifier": "series", "Authorization": "Bearer fixture", "X-Emby-Token": "fixture",
-			"X-Emby-Device-Id": "series", "X-Vela-Device-Id": "series"} {
+			"X-Emby-Device-Id": "series", "X-Vela-Device-Id": "series", "X-Profile-Id": profile} {
 			r.Header.Set(name, value)
 		}
 		w := httptest.NewRecorder()
@@ -171,6 +174,7 @@ func filmSeriesInEveryApp(t *testing.T, digital, upcoming bool, owners []string)
 		return names
 	}
 	for _, viewer := range []*core.User{owner, kid} {
+		profile = strconv.FormatInt(viewer.ID, 10)
 		want, token := owners, "test-owner"
 		if viewer == kid {
 			token = kidPlex
@@ -220,6 +224,8 @@ func filmSeriesInEveryApp(t *testing.T, digital, upcoming bool, owners []string)
 				paged = append(paged, page...)
 			}
 			same(where+", the series page by page", paged, want)
+			names, _ = list(inside + "&SortBy=DisplayOrder") // an order that Ether doesn't know
+			same(where+", the series in an unknown order", names, want)
 			names, _ = list(inside + "&SortBy=PremiereDate&SortOrder=Descending")
 			same(where+", the series newest first", names, newestFirst(want))
 			var boxes struct {
@@ -240,6 +246,18 @@ func filmSeriesInEveryApp(t *testing.T, digital, upcoming bool, owners []string)
 				}
 			}
 		}
+		siloApp, _ := mount("silo", silo.Frontend{MachineID: "series"}, viewer)
+		var page struct {
+			Total int
+			Items []struct{ Title string }
+		}
+		get(siloApp, "", "/api/v2/library/1/collections/"+ids.RatingKeyGUID(core.CollectionKey(series))+"/items", &page)
+		var shown []string
+		for _, item := range page.Items {
+			shown = append(shown, item.Title)
+		}
+		same("silo, the series", shown, want)
+
 		velaRow := func() (names []string) {
 			t.Helper()
 			velaApp, _ := mount("vela", vela.Frontend{DB: a.db, ReplayKey: make([]byte, 32)}, viewer)

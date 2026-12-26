@@ -442,7 +442,7 @@ func (c *Catalog) readDoubtfulTitles(ctx context.Context, ix *searchfile.Index) 
 // readSearchTitles reads titles as the file keeps them, and the last key read. Of an
 // adult title it keeps only that there is one.
 func (c *Catalog) readSearchTitles(ctx context.Context, where string, args ...any) ([]searchfile.Title, int64, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT t.key,t.type,t.adult,t.year,t.popularity,t.vote_count,t.collection_id,t.content_rating_rank,t.title,t.original_title,t.english_title
+	rows, err := c.db.QueryContext(ctx, `SELECT t.key,t.type,t.adult,t.browsable,t.year,t.popularity,t.vote_count,t.collection_id,t.content_rating_rank,t.title,t.original_title,t.english_title
 		FROM catalog_titles t WHERE `+where, args...)
 	if err != nil {
 		return nil, 0, err
@@ -452,8 +452,8 @@ func (c *Catalog) readSearchTitles(ctx context.Context, where string, args ...an
 	for rows.Next() {
 		var t searchfile.Title
 		var kind, title, original, english string
-		var adult, votes int
-		if err := rows.Scan(&t.Key, &kind, &adult, &t.Year, &t.Popularity, &votes, &t.Series, &t.Rating, &title, &original, &english); err != nil {
+		var adult, browsable, votes int
+		if err := rows.Scan(&t.Key, &kind, &adult, &browsable, &t.Year, &t.Popularity, &votes, &t.Series, &t.Rating, &title, &original, &english); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
@@ -465,6 +465,7 @@ func (c *Catalog) readSearchTitles(ctx context.Context, where string, args ...an
 			titles = append(titles, searchfile.Title{Key: t.Key, Kind: searchfile.Hidden})
 			continue
 		}
+		t.Library = browsable == 1
 		if t.Kind != searchfile.Movie {
 			t.Series = 0
 		}

@@ -179,7 +179,7 @@ func (ix *Index) MatchSeries(ctx context.Context, s *Snapshot, expression string
 	slices.Sort(ids)
 	var set []uint32
 	for ord, id := range s.series {
-		if id != 0 && s.kind[ord] == Movie {
+		if id != 0 && s.Kind(uint32(ord)) == Movie {
 			if _, ok := slices.BinarySearch(ids, id); ok {
 				set = append(set, uint32(ord))
 			}

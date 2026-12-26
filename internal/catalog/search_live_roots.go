@@ -147,9 +147,69 @@ func (c *Catalog) hasExactStoredRoot(ctx context.Context, query searchQuery, typ
 // one that somebody put it into by hand.
 func (c *Catalog) storedSearchLibraryKeys(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
 	keys = slices.DeleteFunc(slices.Clone(keys), c.notStored(ctx, keys))
+	held, err := c.surelyInLibrary(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	keys = slices.DeleteFunc(keys, func(key core.RatingKey) bool { return held[key] })
 	if len(keys) == 0 {
+		return held, nil
+	}
+	local, err := c.askLibraryKeys(ctx, keys)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(local, held)
+	return local, nil
+}
+
+// surelyInLibrary returns those of keys that the search file has as titles of the
+// browsable catalogue, and that the journal has not noted since: nearly every title that a
+// common word finds and the library stores. Reading each one's row was a disk access for
+// each, for up to a hundred, before the page.
+func (c *Catalog) surelyInLibrary(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
+	m := titleMatchesFrom(ctx)
+	if m == nil || c.searchFile.doubtful.Load() {
 		return nil, nil
 	}
+	s := m.ix.Snapshot()
+	if s.Part() {
+		return nil, nil
+	}
+	held := map[core.RatingKey]bool{}
+	for _, key := range keys {
+		if ord, known := s.Find(int64(key)); known && s.Library(ord) && s.Kind(ord)&rootKinds != 0 {
+			held[key] = true
+		}
+	}
+	if len(held) == 0 {
+		return nil, nil
+	}
+	ask := slices.Sorted(maps.Keys(held))
+	changed, ok := c.changedSince(ctx, s.Applied(), ask)
+	if !ok {
+		return nil, nil
+	}
+	// The journal does not note that a title has got another number.
+	in, args := c.keyMembership("old_key", false, ask)
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT old_key FROM catalog_identity_alias WHERE `+in, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			return nil, err
+		}
+		delete(held, key)
+	}
+	maps.DeleteFunc(held, func(key core.RatingKey, _ bool) bool { return changed[key] })
+	return held, rows.Err()
+}
+
+// askLibraryKeys asks the database.
+func (c *Catalog) askLibraryKeys(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
 	local, err := c.storedSearchKeys(ctx, keys, " AND ("+c.orPlaybackPin(ctx, "t", browsableTitlePredicate)+
 		" OR EXISTS (SELECT 1 FROM libraries_catalogue_members m WHERE m.key=t.key AND (m.source_id LIKE 'local:%' OR m.source_id LIKE 'manual:%')))")
 	if err != nil && ctx.Err() == nil {

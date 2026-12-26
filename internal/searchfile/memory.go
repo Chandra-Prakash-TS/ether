@@ -43,11 +43,14 @@ func emptySnapshot() *Snapshot {
 func (s *Snapshot) Len() int { return len(s.keys) }
 
 func (s *Snapshot) Key(ord uint32) int64    { return s.keys[ord] }
-func (s *Snapshot) Kind(ord uint32) Kind    { return s.kind[ord] }
+func (s *Snapshot) Kind(ord uint32) Kind    { return s.kind[ord] &^ held }
 func (s *Snapshot) Year(ord uint32) int     { return int(s.year[ord]) }
 func (s *Snapshot) Rank(ord uint32) int     { return int(s.rank[ord]) }
 func (s *Snapshot) Series(ord uint32) int64 { return s.series[ord] }
 func (s *Snapshot) Rating(ord uint32) int   { return int(s.rating[ord]) }
+
+// Library reports a title of the browsable catalogue (Title.Library).
+func (s *Snapshot) Library(ord uint32) bool { return s.kind[ord]&held != 0 }
 
 // Popularity puts titles in the order of their popularity: more for a higher one. A
 // step is a twentieth of a percent.
@@ -121,7 +124,7 @@ func (s *Snapshot) with(changes []Title, words *vocabulary, namesMoved bool) *Sn
 	if !moved {
 		// Mostly the popularities alone move: the rest is shared.
 		out.keys = s.keys
-		out.kind = changed(s, s.kind, changes, func(t Title) Kind { return t.Kind })
+		out.kind = changed(s, s.kind, changes, func(t Title) Kind { return t.kept() })
 		out.year = changed(s, s.year, changes, func(t Title) uint16 { return small(t.Year) })
 		out.rank = changed(s, s.rank, changes, func(t Title) uint16 { return small(t.Rank) })
 		out.series = changed(s, s.series, changes, func(t Title) int64 { return t.Series })
@@ -151,7 +154,7 @@ func (s *Snapshot) with(changes []Title, words *vocabulary, namesMoved bool) *Sn
 		}
 		if t.Kind != 0 {
 			out.keys = append(out.keys, t.Key)
-			out.kind = append(out.kind, t.Kind)
+			out.kind = append(out.kind, t.kept())
 			out.year = append(out.year, small(t.Year))
 			out.rank = append(out.rank, small(t.Rank))
 			out.series = append(out.series, t.Series)

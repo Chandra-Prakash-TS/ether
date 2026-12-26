@@ -42,7 +42,7 @@ const (
 
 // form is the version of the tables. A file of another form, or whose names
 // were folded by other rules (Language.Form), is built anew.
-const form = "5"
+const form = "6"
 
 // Kind is what a title is, as a bit.
 type Kind uint8
@@ -55,6 +55,9 @@ const (
 	// Hidden is a title that no search finds: it has no names here. The file only
 	// knows that there is one.
 	Hidden
+
+	// held is kept beside the kind: Title.Library.
+	held Kind = 1 << 7
 )
 
 // A name's rowid is its title's key times slots, plus the name's place. The
@@ -75,10 +78,20 @@ type Title struct {
 	Rank   int   // popularity, in thousandths of a score
 	Series int64 // the collection a film belongs to
 	Rating int   // its certificate as a number, 0 for none
+	// Library is a title of the browsable catalogue. Others are stored because a list
+	// or a search showed them once.
+	Library bool
 	// Popularity alone, as the catalogue has it.
 	Popularity float64
 	Own        []string
 	Other      []string
+}
+
+func (t *Title) kept() Kind {
+	if t.Library {
+		return t.Kind | held
+	}
+	return t.Kind
 }
 
 // Language tells the index what only the catalogue's folding of names knows.

@@ -423,7 +423,7 @@ func (ix *Index) Fill(ctx context.Context, state State, series map[int64]string,
 					return err
 				}
 				s.keys = append(s.keys, t.Key)
-				s.kind = append(s.kind, t.Kind)
+				s.kind = append(s.kind, t.kept())
 				s.year = append(s.year, small(t.Year))
 				s.rank = append(s.rank, small(t.Rank))
 				s.series = append(s.series, t.Series)

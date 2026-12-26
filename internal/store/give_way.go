@@ -161,17 +161,19 @@ func peopleWait(ctx context.Context, db *sql.DB) func() bool {
 	return nil
 }
 
-// GiveWay waits while a client waits for a page, but not longer than limit, and not once
-// somebody waits for this very work (WithClientWaiting). Background work that goes on in
-// small steps calls it before each of them, never inside a transaction.
-func GiveWay(ctx context.Context, db *sql.DB, limit time.Duration) error {
+// SomebodyWaits reports whether a client waits for a page now, and not for this very work
+// (WithClientWaiting). A short read of background work ends there and goes on later.
+func SomebodyWaits(ctx context.Context, db *sql.DB) bool {
 	waiting := peopleWait(ctx, db)
-	if waiting == nil {
-		return ctx.Err()
-	}
 	urgent, _ := ctx.Value(clientWaitsKey{}).(func() bool)
+	return waiting != nil && waiting() && (urgent == nil || !urgent())
+}
+
+// GiveWay waits while SomebodyWaits, but not longer than limit. Background work that goes on
+// in small steps calls it before each of them, never inside a transaction.
+func GiveWay(ctx context.Context, db *sql.DB, limit time.Duration) error {
 	end := time.Now().Add(limit)
-	for waiting() && (urgent == nil || !urgent()) && time.Now().Before(end) {
+	for SomebodyWaits(ctx, db) && time.Now().Before(end) {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

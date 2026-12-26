@@ -1682,6 +1682,12 @@ func (e *Engine) runGenerator(g generator, b *builder) (rows []*candRow) {
 	return rows
 }
 
+// askedFor marks reads for a page that waits for them now. They would otherwise give way to
+// whoever waits for a page, and that is this one.
+func askedFor(ctx context.Context) context.Context {
+	return store.WithClientWaiting(ctx, func() bool { return true })
+}
+
 // buildTaste builds only the taste model (owner views, PersonalScorer).
 func (e *Engine) buildTaste(ctx context.Context, user core.User) (*Taste, map[core.RatingKey]int, error) {
 	type result struct {
@@ -1691,7 +1697,7 @@ func (e *Engine) buildTaste(ctx context.Context, user core.User) (*Taste, map[co
 	// The same detail request scores several related hubs. Reuse its evidence
 	// only within that request and viewer, never across requests or engines.
 	r, err := reqmemo.Do(ctx, fmt.Sprintf("personalize:taste:%p:%#v", e, user), func() (result, error) {
-		in, _, err := e.gatherTaste(ctx, user)
+		in, _, err := e.gatherTaste(askedFor(ctx), user)
 		if err != nil {
 			return result{}, err
 		}
@@ -1909,7 +1915,7 @@ func (e *Engine) invalidateStats() {
 
 func (e *Engine) computeStats(ctx context.Context) (*statsSnapshot, error) {
 	since := e.now().Add(-statsWindow)
-	shows, err := e.store.kindShows(ctx, since)
+	shows, surf, err := e.store.shows(ctx, since)
 	if err != nil {
 		return nil, err
 	}
@@ -1938,10 +1944,6 @@ func (e *Engine) computeStats(ctx context.Context) (*statsSnapshot, error) {
 	}
 	// (surface, kind) arms (surfaces.go): the same evidence split by the
 	// screen it was served on.
-	surf, err := e.store.surfaceShows(ctx, since)
-	if err != nil {
-		return nil, err
-	}
 	for uid, keys := range surf {
 		for key, n := range keys {
 			surface, kind, _ := strings.Cut(key, "|")

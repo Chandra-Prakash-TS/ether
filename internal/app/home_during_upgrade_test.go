@@ -187,21 +187,28 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 		}
 		s, l := of(small[route]), of(large[route])
 		label := route.name + " " + route.path
+		// Where reading the first cards takes long, which is so on a busy machine as well, a page
+		// of Plex goes out with the rows that are shown and is made whole behind the answer. That
+		// is one build after the other, and at most twice what one reads.
+		builds := int64(1)
+		if l.cold.partial && !s.cold.partial && strings.HasPrefix(route.name, "plex") {
+			builds = 2
+		}
 		// A few statements move with the data (three reads of facts have one part more);
 		// work per title or per hub moves by hundreds.
-		if l.cold.stmts > s.cold.stmts+6 {
+		if l.cold.stmts > builds*s.cold.stmts+6 {
 			perfbudget.Exceeded(t, "%s: cold Home grew with the library: %d statements at 1×, %d at 10×", label, s.cold.stmts, l.cold.stmts)
 			if route.path == "/hubs" {
 				logColdPlexHubsDifference(t, s.cold, l.cold)
 			}
 		}
-		if l.cold.rows > s.cold.rows+s.cold.rows/5+50 {
+		if l.cold.rows > builds*s.cold.rows+s.cold.rows/5+50 {
 			perfbudget.Exceeded(t, "%s: cold Home rows grew with the library: %d at 1×, %d at 10×", label, s.cold.rows, l.cold.rows)
 		}
-		if s.admission > homeAdmissionReads || l.admission > homeAdmissionReads {
-			perfbudget.Exceeded(t, "%s: Local folders admission used %d statements at 1× and %d at 10×, want at most %d", label, s.admission, l.admission, homeAdmissionReads)
+		if s.admission > homeAdmissionReads || l.admission > builds*homeAdmissionReads {
+			perfbudget.Exceeded(t, "%s: Local folders admission used %d statements at 1× and %d at 10×, want at most %d", label, s.admission, l.admission, builds*homeAdmissionReads)
 		}
-		if l.admission > s.admission {
+		if l.admission > builds*s.admission {
 			perfbudget.Exceeded(t, "%s: Local folders admission grew with the library: %d statements at 1×, %d at 10×", label, s.admission, l.admission)
 		}
 	}

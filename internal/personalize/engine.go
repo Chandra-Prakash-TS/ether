@@ -305,6 +305,7 @@ type Engine struct {
 	ownRowsLine  []ownRowsWaiter    // in line for ownRowsAtOnce
 	ownRowsMade  int                // how many are being made
 	ownRowsLate  int                // how many in a row took longer than anybody waits
+	showcases    showcaseWindows
 	// firstModelBy ends the wait for a first model, zero before it begins.
 	// firstModel closes when there is one; firstRows is what a build has of it.
 	firstModelBy    time.Time

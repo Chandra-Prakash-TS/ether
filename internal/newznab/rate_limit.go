@@ -192,11 +192,22 @@ func (c *Client) recordRateLimit(ctx context.Context, retryAfter string, cause e
 	}
 	c.rate.mu.Unlock()
 	if changed && c.db != nil {
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		_, err := c.db.ExecContext(writeCtx, `INSERT INTO newznab_account_cooldowns(indexer_id, endpoint, retry_at_ns) VALUES (?,?,?)
+		// The pause holds in memory already. Nobody who waits for a copy waits until it is stored.
+		write := func(ctx context.Context, db interface {
+			ExecContext(context.Context, string, ...any) (sql.Result, error)
+		}) error {
+			_, err := db.ExecContext(ctx, `INSERT INTO newznab_account_cooldowns(indexer_id, endpoint, retry_at_ns) VALUES (?,?,?)
 ON CONFLICT(indexer_id, endpoint) DO UPDATE SET retry_at_ns=excluded.retry_at_ns
 WHERE excluded.retry_at_ns > newznab_account_cooldowns.retry_at_ns`, account.id, account.endpoint, until.UnixNano())
+			return err
+		}
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		err := write(store.WithoutSQLiteWriterWait(writeCtx), c.db)
+		if store.IsDatabaseWriteContention(err) && store.QueueBookkeeping(c.db, store.BookkeepingKey{Kind: "indexer pauses", ID: account.id + "\n" + account.endpoint},
+			store.BookkeepingWrite{ObservedAt: until.UnixNano(), Apply: func(ctx context.Context, tx *sql.Tx) error { return write(ctx, tx) }}) {
+			err = nil
+		}
 		if err != nil {
 			c.log.Warn("could not persist indexer pause", "outcome", logredact.ErrorKind(err))
 		}

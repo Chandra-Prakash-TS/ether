@@ -148,6 +148,7 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 		"catalog_short_literal/5": "replaces two functions, reads no rows: ether_literal_prefix_grams_chars is the old body renamed, and ether_literal_prefix_grams gains an ASCII path with the same lexemes, so its GIN indexes stay valid (catalog TestShortLiteralGramsMatchOldBody)",
 		"localmedia_plex_parts/2": "replaces a view",
 		"localmedia_plex_parts/3": "reads whether one trigger function exists (to_regprocedure), and replaces it",
+		"plugin_ref_collation/1":  "reads the catalogue of PostgreSQL alone (columns, triggers and their functions), and replaces the functions of the plugin tables that look an item up in another collation",
 		"pluginitems/88":          "adds a column to plugin_kinds",
 		"viewer_policy/16":        "drops triggers",
 	},

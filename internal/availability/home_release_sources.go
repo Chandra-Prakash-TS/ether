@@ -167,10 +167,10 @@ func (s *Service) judgeMarksAgain(ctx context.Context) error {
 		return s.judgeMarks(ctx, keys, now)
 	}
 	unread := s.marks.unread
-	done, err := s.stepRulePass(ctx, markRulePass, markRule, func(_ context.Context, _ *sql.Tx, rounds string) (string, bool, error) {
+	done, err := s.stepRulePass(ctx, markRulePass, markRule, func(_ context.Context, rounds string) (rulePassStep, error) {
 		round, _ := strconv.Atoi(rounds)
 		round++
-		return strconv.Itoa(round), !unread || round >= markRounds, nil
+		return rulePassStep{cursor: strconv.Itoa(round), last: !unread || round >= markRounds}, nil
 	})
 	if err != nil {
 		return err

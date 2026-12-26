@@ -3,7 +3,6 @@ package availability
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"strings"
 	"time"
 
@@ -234,30 +233,20 @@ func (s *Service) judgeOpenEpisodesAgain(ctx context.Context) error {
 	if s.episodesRejudged || !s.hasGateTable || !s.hasCatalogTitles || s.feedAgain.due.IsZero() || s.feedAgain.again {
 		return nil
 	}
-	marked := false
-	done, err := s.stepRulePass(ctx, episodeRulePass, episodeRule, func(ctx context.Context, tx *sql.Tx, _ string) (string, bool, error) {
+	done, err := s.stepRulePass(ctx, episodeRulePass, episodeRule, func(ctx context.Context, _ string) (rulePassStep, error) {
 		since := s.now().Add(-episodeCopiesDecide)
-		rows, err := tx.QueryContext(ctx, `SELECT t.key FROM catalog_titles t WHERE t.type='episode' AND t.release_known=1 AND t.released_ts>? AND t.manual_type=''
+		rows, err := s.db.QueryContext(ctx, `SELECT t.key FROM catalog_titles t WHERE t.type='episode' AND t.release_known=1 AND t.released_ts>? AND t.manual_type=''
  AND EXISTS (SELECT 1 FROM availability_gate g WHERE g.rating_key=t.key AND g.closed=0 AND g.source_id<>'`+ownFileSource+`' AND g.policy NOT LIKE '`+reviewedAgain+`%' LIMIT 1 OFFSET 0)`, since.Unix())
 		if err != nil {
-			return "", false, err
+			return rulePassStep{}, err
 		}
 		keys, err := scanKeys(rows)
-		if err != nil || len(keys) == 0 {
-			return "", err == nil, err
-		}
-		marked = true
-		source, encoded := s.discoveryKeys(keys)
-		_, err = tx.ExecContext(ctx, judgeAgainSQL+"rating_key IN ("+source+")", encoded)
-		return "", true, err
+		return rulePassStep{last: true, keys: keys}, err
 	})
 	if err != nil {
 		return err
 	}
 	s.episodesRejudged = done
-	if marked {
-		s.carryReview = gateCarryReview{} // the review begins again with them
-	}
 	return nil
 }
 

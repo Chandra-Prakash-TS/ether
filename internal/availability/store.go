@@ -590,6 +590,21 @@ func (s *Service) markPolled(ctx context.Context, f core.ReleaseFeed) error {
 	return err
 }
 
+// notePagesUsedUp says in a feed's state, and once a day in the log, why its gap waits.
+func (s *Service) notePagesUsedUp(ctx context.Context, f core.ReleaseFeed) error {
+	day := s.now().UTC().Format(time.DateOnly)
+	if s.pagesUsedUp[f.ID] != day {
+		if s.pagesUsedUp == nil {
+			s.pagesUsedUp = map[string]string{}
+		}
+		s.pagesUsedUp[f.ID] = day
+		s.log.Info("a release feed had its requests for the day; its gap waits, new releases are still read", "source", f.Name, "pages", s.used(ctx, feedPagesBucket(f.ID)))
+	}
+	reason := safeReason(core.ErrBudgetExhausted)
+	_, err := s.db.ExecContext(ctx, `UPDATE availability_feeds SET message=? WHERE source_id=? AND generation=? AND message<>?`, reason, f.ID, f.Generation, reason)
+	return err
+}
+
 func safeReason(err error) string {
 	switch {
 	case errors.Is(err, core.ErrBudgetExhausted):

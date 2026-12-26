@@ -121,6 +121,7 @@ type Service struct {
 	runMu                sync.Mutex
 	feedRests            map[string]time.Time // until when a feed's gap isn't asked for; guarded by runMu
 	feedRepeats          map[string]int       // how often in a row a feed has sent the same page for an older one; guarded by runMu
+	pagesUsedUp          map[string]string    // day on which a feed's requests were used up; guarded by runMu
 	wake                 chan struct{}
 	cacheSeeded          bool
 	discoveryDemand      atomic.Bool
@@ -752,6 +753,11 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 			if resume = resume && !s.now().Before(s.feedRests[f.ID]); resume {
 				if resume, err = s.pageRoom(ctx, f, live); err != nil {
 					return err
+				}
+				if !resume {
+					if err := s.notePagesUsedUp(ctx, f); err != nil {
+						return err
+					}
 				}
 			}
 			if scheduled || resume {

@@ -1,9 +1,12 @@
 package availability
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -176,9 +179,10 @@ func TestAGapInAFeedHasAnEnd(t *testing.T) {
 		{name: "as many as it may be asked for", perDay: 6000, days: 6, limit: 2000, asked: 100, all: true},
 		{name: "more than it may be asked for", perDay: 4000, days: 10, limit: 1000, asked: 50},
 		{name: "far more", perDay: 9000, days: 8, limit: 1000, asked: 50},
-		{name: "a day off", perDay: 6000, days: 5, away: 24 * time.Hour, asked: 150, all: true},
-		{name: "no older pages beyond an offset", perDay: 6000, days: 5, away: 24 * time.Hour, lastPage: 1000, asked: 150},
-		{name: "pages that shift", perDay: 6000, days: 5, away: 24 * time.Hour, shifts: 90, asked: 1000},
+		{name: "a day off", perDay: 6000, days: 5, away: 24 * time.Hour, asked: 500, all: true},
+		{name: "no older pages beyond an offset", perDay: 6000, days: 5, away: 24 * time.Hour, lastPage: 1000, asked: 500},
+		{name: "pages that shift", perDay: 6000, days: 5, away: 24 * time.Hour, shifts: 90, asked: 500},
+		{name: "a very large one", perDay: 40000, days: 3, asked: 500, all: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := setup(t)
@@ -189,7 +193,7 @@ func TestAGapInAFeedHasAnEnd(t *testing.T) {
 			f := newPostingFeed(start, c.days, c.perDay)
 			f.now, f.shifts, f.lastPage, f.source = func() time.Time { return x.now }, c.shifts, c.lastPage, x.f.sources[0]
 			f.source.UnlimitedDailyLimit = c.limit == 0
-			f.source.DailyLimit, f.source.DailyFeedLimit = c.limit, c.limit/20
+			f.source.DailyLimit, f.source.DailyFeedLimit = c.limit, cmp.Or(c.limit/20, 500)
 			x.s.d.Feeds = f
 			current, longest := start, time.Duration(0)
 			for ; x.now.Before(start.AddDate(0, 0, c.days)); x.now = x.now.Add(5 * time.Minute) {
@@ -225,7 +229,7 @@ func TestAGapInAFeedHasAnEnd(t *testing.T) {
 			}
 			back := start.Add(26*time.Hour + c.away).Format(time.DateOnly)
 			for day, n := range f.asked {
-				if n > c.asked && !(c.away > 0 && day == back) {
+				if n > c.asked && !(c.away > 0 && day == back && c.limit > 0) {
 					t.Errorf("%s: %d requests, want at most %d", day, n, c.asked)
 				}
 			}
@@ -360,5 +364,44 @@ func TestAGapIsFilledWithOnePageARound(t *testing.T) {
 	}
 	if skipped := readStamp(t.Context(), x.svc.db, feedSkippedKey+string(core.TypeEpisode)); !skipped.IsZero() || len(x.searches) != 0 {
 		t.Errorf("given up at %v, %d searches", skipped, len(x.searches))
+	}
+}
+
+// Where a feed had its requests for the day, its state says why its gap waits, and new
+// releases are still read.
+func TestAFeedThatHadItsRequestsForTheDaySaysSo(t *testing.T) {
+	x := setup(t)
+	x.now, x.c.Availability.CatchUp, x.c.Availability.Verify = time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC), false, false
+	x.c.Availability.Effort = "normal"
+	start := x.now
+	f := newPostingFeed(start, 3, 40000)
+	f.now, f.source = func() time.Time { return x.now }, x.f.sources[0]
+	f.source.UnlimitedDailyLimit, f.source.DailyLimit, f.source.DailyFeedLimit = true, 0, 150
+	x.s.d.Feeds = f
+	run := func(until time.Time) (message string) {
+		for ; x.now.Before(until); x.now = x.now.Add(5 * time.Minute) {
+			if err := x.s.Cycle(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := x.s.db.QueryRow(`SELECT message FROM availability_feeds`).Scan(&message); err != nil {
+			t.Fatal(err)
+		}
+		return message
+	}
+	reason := safeReason(core.ErrBudgetExhausted)
+	if got := run(start.Add(23*time.Hour + 20*time.Minute)); got != reason {
+		t.Errorf("its state says %q, want %q", got, reason)
+	}
+	late := x.now
+	run(x.now.Add(40 * time.Minute))
+	if !slices.ContainsFunc(slices.Collect(maps.Keys(f.got)), func(i int) bool { return f.posted[i].After(late) }) {
+		t.Error("new releases aren't read any more")
+	}
+	if got := f.asked["2026-10-20"]; got > 150 {
+		t.Errorf("asked %d times, want at most 150", got)
+	}
+	if got := run(start.Add(24*time.Hour + 10*time.Minute)); got == reason {
+		t.Error("its state still says so on the next day")
 	}
 }

@@ -402,8 +402,9 @@ func (g *writeGate) reportWALHold(r WALHoldReport) {
 }
 
 // reportStuckHold reports hold, once, after an attempt to truncate the WAL
-// was refused and the hold has lasted walHoldReportAfter. Announced reads
-// are named in the log. Unannounced reads also raise a database problem.
+// was refused and the hold has lasted walHoldReportAfter. Announced reads, and others of
+// this process with their statement, are named in the log. A reader from elsewhere also
+// raises a database problem.
 //
 // The copy, which came as far as frame copied, stops at a reader's snapshot, but also
 // before everything that was committed while it ran. If it comes further from one
@@ -431,14 +432,26 @@ func (g *writeGate) reportStuckHold(hold *walHold, copied int, size int64, sizeE
 		return
 	}
 	hold.reported = true
-	if reader == "" {
+	own := g.ownRead(time.Now())
+	if reader == "" && own != nil {
+		reader = "one of Ether's own reads"
+	} else if reader == "" {
 		reader = "an unannounced reader"
 		hold.readerAlert = true
 		g.reportWALHold(WALHoldReport{WAL: g.walPath(), Bytes: size, Since: started})
 	}
 	g.mu.Unlock()
-	storeLog().Warn("store: a reader has kept the write-ahead log from being truncated; background writers keep waiting for it",
-		"wal", g.walPath(), "hold", hold.seq, "wal_bytes", walLogValue(size, sizeErr), "since", started, "reader", reader)
+	line := []any{"wal", g.walPath(), "hold", hold.seq, "wal_bytes", walLogValue(size, sizeErr), "since", started, "reader", reader}
+	if own != nil {
+		line = append(line, "reading_since", own.since, "statement", readName(own.query))
+	}
+	storeLog().Warn("store: a reader has kept the write-ahead log from being truncated; background writers keep waiting for it", line...)
+}
+
+// readName is the beginning of a statement, for the log.
+func readName(query string) string {
+	name := strings.Join(strings.Fields(query), " ")
+	return name[:min(len(name), 300)]
 }
 
 // endHold ends hold outside a writer's turn: the reclaimer found the WAL

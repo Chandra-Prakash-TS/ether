@@ -148,6 +148,7 @@ type writeGate struct {
 	// saves reports what people save (SetSaves).
 	saves        atomic.Pointer[func() (last time.Time, waiting int)]
 	walLongReads map[chan struct{}]string // guarded by mu
+	conns        sync.Map                 // *sqliteConn: the open connections of this process
 	// pagePrice is what the disk takes to bring a page to its place and sync it
 	// (write_debt.go), 0 until it was measured; a test sets it for good. debtTold is
 	// when the log last told of a reader in the way, and debtInVain that a chunk has

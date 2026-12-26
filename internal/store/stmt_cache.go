@@ -80,6 +80,7 @@ func (d *stmtDriver) open(name string) (*sqliteConn, error) {
 	}
 	conn := &sqliteConn{inner: inner, free: map[string][]driver.Stmt{}, gate: gate}
 	conn.settleWork()
+	gate.connOpened(conn)
 	return conn, nil
 }
 
@@ -136,6 +137,8 @@ type sqliteConn struct {
 	// gate admits one writer at a time among this process's connections to
 	// the database.
 	gate *writeGate
+	// reading is what it reads now, for the log (ownRead).
+	reading atomic.Pointer[openRead]
 	// sessionReady records that the registered SQLite session setups
 	// have installed their connection-local state on inner.
 	sessionReady bool
@@ -653,6 +656,7 @@ func (c *stmtConn) IsValid() bool {
 	// database/sql asks as it takes the connection back, so whatever the
 	// connection read has ended. On a read-only pool of a database file
 	// that may let a held WAL be truncated (see wal_hold.go).
+	c.sqliteConn.reading.Store(nil)
 	c.sqliteConn.gate.kickReclaim()
 	return c.sqliteConn.valid()
 }
@@ -767,6 +771,7 @@ func (c *sqliteConn) closeLate() {
 }
 
 func (c *sqliteConn) closeNative() error {
+	c.gate.connClosed(c)
 	c.lateMu.Lock()
 	late := c.late
 	c.late, c.shut = nil, true
@@ -935,15 +940,19 @@ func (s stmtHold) rows(ctx context.Context, args []driver.NamedValue) (_ driver.
 			return nil, nil, s.conn.observeIO(err)
 		}
 	}
+	if s.conn.gate != nil {
+		s.conn.beginsReading(s.query)
+	}
 	rows, err := s.queryRows(ctx, args)
 	if err != nil {
+		s.owner.endsReading()
 		if finish != nil {
 			err = finish(err)
 		}
 		return nil, nil, s.conn.observeIO(err)
 	}
 	if s.conn.gate != nil {
-		rows = ioRows{rowsExtras: rowsExtras{rows}, observe: s.conn.observeIO}
+		rows = ioRows{rowsExtras: rowsExtras{rows}, observe: s.conn.observeIO, done: s.owner.endsReading}
 	}
 	return rows, finish, nil
 }

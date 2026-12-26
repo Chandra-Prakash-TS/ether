@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/searchfile"
@@ -140,7 +141,17 @@ func (c *Catalog) personCreditedKeys(ctx context.Context, persons []int64) (map[
 	return out, rows.Err()
 }
 
-// titlePopularity reads titles that the search file doesn't have.
+const (
+	// popularityPart is how many titles titlePopularity reads at once.
+	popularityPart = 64
+	// popularityWait ends it: the page of a person has 4 seconds for everything
+	// (experience.peopleReadBudget).
+	popularityWait = time.Second
+)
+
+// titlePopularity reads titles that the search file doesn't have, films and series first.
+// It stops after popularityWait: while that file is being made these are all of a person's
+// titles, and each can lie on a page of its own.
 func (c *Catalog) titlePopularity(ctx context.Context, keys map[core.RatingKey]bool, types []core.MediaType) (map[core.RatingKey]int, error) {
 	out := map[core.RatingKey]int{}
 	if len(keys) == 0 {
@@ -151,6 +162,17 @@ func (c *Catalog) titlePopularity(ctx context.Context, keys map[core.RatingKey]b
 		list = append(list, key)
 	}
 	slices.Sort(list)
+	for began := time.Now(); len(list) > 0 && (len(out) == 0 || time.Since(began) < popularityWait); {
+		part := list[:min(len(list), popularityPart)]
+		if err := c.readTitlePopularity(ctx, part, types, out); err != nil {
+			return nil, err
+		}
+		list = list[len(part):]
+	}
+	return out, nil
+}
+
+func (c *Catalog) readTitlePopularity(ctx context.Context, list []core.RatingKey, types []core.MediaType, out map[core.RatingKey]int) error {
 	wanted, arg := store.IntegerKeyRows(store.DialectOf(c.db), list)
 	query := `WITH wanted(id) AS (` + wanted + `) SELECT t.key,t.type,t.popularity FROM wanted w CROSS JOIN catalog_titles t WHERE t.key=w.id AND t.adult=0`
 	if store.DialectOf(c.db) == store.Postgres {
@@ -159,7 +181,7 @@ func (c *Catalog) titlePopularity(ctx context.Context, keys map[core.RatingKey]b
 	}
 	rows, err := store.QueryRead(ctx, c.db, query, arg)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -167,11 +189,11 @@ func (c *Catalog) titlePopularity(ctx context.Context, keys map[core.RatingKey]b
 		var typ string
 		var popularity float64
 		if err := rows.Scan(&key, &typ, &popularity); err != nil {
-			return nil, err
+			return err
 		}
 		if slices.Contains(types, core.MediaType(typ)) {
 			out[core.RatingKey(key)] = searchfile.PopularityOf(popularity)
 		}
 	}
-	return out, rows.Err()
+	return rows.Err()
 }

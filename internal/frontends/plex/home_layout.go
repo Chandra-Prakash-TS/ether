@@ -214,8 +214,11 @@ func homeContinueRequest(pr *Request, q url.Values) bool {
 	return directory == "" || q.Has("pinnedContentDirectoryID") || strings.Contains(directory, ",") || singlePinHomeClient(pr)
 }
 
+// movedHomeContinue reports whether Home shows Continue Watching as a row further down,
+// where the owner has put it. Apple TV keeps it at its own place at the top: as an ordinary
+// row it would show posters beside stills there, not the wide picture of each title.
 func (s *Server) movedHomeContinue(ctx context.Context, pr *Request) bool {
-	if plexSplitContinueTV(pr) || !designerHomeClient(pr) {
+	if plexSplitContinueTV(pr) || !designerHomeClient(pr) || rankedCoverArt(pr) {
 		return false
 	}
 	layout, ok := s.recommender().(frontend.HomeRowPositionReader)

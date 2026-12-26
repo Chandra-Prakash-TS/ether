@@ -120,6 +120,7 @@ type Service struct {
 	log                  *slog.Logger
 	runMu                sync.Mutex
 	feedRests            map[string]time.Time // until when a feed's gap isn't asked for; guarded by runMu
+	feedRepeats          map[string]int       // how often in a row a feed has sent the same page for an older one; guarded by runMu
 	wake                 chan struct{}
 	cacheSeeded          bool
 	discoveryDemand      atomic.Bool

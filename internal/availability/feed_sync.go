@@ -49,7 +49,8 @@ func (c *feedCheckpoint) cursor() *feedCursor {
 const (
 	bootstrapTarget = "__ether_recent_history__"
 	feedCatchingUp  = "Catching up on recent releases; progress is saved and fresh arrivals are polled first"
-	feedGaveUp      = "Some older releases were skipped; a search still finds them"
+	feedGaveUp      = "Some older releases were skipped"
+	feedSearched    = feedGaveUp + "; a search still finds them"
 
 	// feedGapEnd is how long a gap is being filled, and feedHistoryEnd the same for the
 	// first walk through what was posted before. An indexer that posts more than may be
@@ -218,6 +219,9 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 			return err
 		}
 		c = feedCheckpoint{head: c.head, stored: c.stored}
+		if tells(f, core.TypeEpisode) && s.canSearchForEpisodes(s.cfg().Availability) {
+			return save(feedSearched, true)
+		}
 		return save(feedGaveUp, true)
 	}
 	over := c.over(s.now())
@@ -232,7 +236,6 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 	headPollDue := scheduled || limit > 1 || c.target == "" || over
 	offset, expected := 0, ""
 	var before []core.Release
-	same := 0
 	var headPage feedCursor
 	resume := func(after int) {
 		cursor := c.cursor()
@@ -299,15 +302,10 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 			return finish()
 		}
 
-		if offset > 0 && size > 1 && samePage(before, releases) {
-			same++
-		} else {
-			same = 0
-		}
-		if offset > 0 && size > 1 && (releases[0].ID == c.head || headPage.tail != "" && feedIndex(releases, c.head) >= 0 || same >= min(2, limit-1)) {
-			// The newest release again, so many places further back, or the page before,
-			// twice so that no shift looks like it: this indexer has no older ones, and
-			// what a gap has lost it can't give any more.
+		if offset > 0 && size > 1 && s.sameAgain(f.ID, expected, before, releases) || offset > 0 && size > 1 &&
+			(releases[0].ID == c.head || headPage.tail != "" && feedIndex(releases, c.head) >= 0) {
+			// The newest release again, so many places further back, or the page before:
+			// this indexer has no older ones, and what a gap has lost it can't give any more.
 			return giveUp()
 		}
 		before = releases
@@ -409,6 +407,29 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 		offset, expected = end, ""
 	}
 	return save(feedCatchingUp, false)
+}
+
+// sameAgain reports that a feed has sent the page before for the second time in a row,
+// although it was asked for an older one. Once can be a shift. tail is the last release
+// of the page before where that one was read in an earlier round: the pages overlap by
+// half then, so it stands in the middle of an older page and at the end of the same.
+func (s *Service) sameAgain(feed, tail string, before, page []core.Release) bool {
+	same := samePage(before, page)
+	if tail != "" {
+		same = feedIndex(page, tail) >= len(page)*4/5
+	}
+	if !same {
+		delete(s.feedRepeats, feed)
+		return false
+	}
+	if s.feedRepeats == nil {
+		s.feedRepeats = map[string]int{}
+	}
+	if s.feedRepeats[feed]++; s.feedRepeats[feed] < 2 {
+		return false
+	}
+	delete(s.feedRepeats, feed)
+	return true
 }
 
 // samePage reports a page with mostly the releases of the one before it, although it

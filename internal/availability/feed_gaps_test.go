@@ -259,16 +259,19 @@ func TestAWalkThatNeverEndedEndsAtOnce(t *testing.T) {
 		size          int
 		started       time.Duration
 		history       bool
+		pages, looks  int // a round, and the rounds it may take
 	}{
-		{"for ten days, two gaps", 82_473, 158_424, 100, 10 * 24 * time.Hour, false},
-		{"for ten days, small pages", 1_997, 4_435_111, 50, 10 * 24 * time.Hour, false},
-		{"since a moment ago", 1_997, 4_435_111, 50, time.Minute, false},
-		{"through what was posted before", 82_473, 0, 100, 10 * 24 * time.Hour, true},
+		{"for ten days, two gaps", 82_473, 158_424, 100, 10 * 24 * time.Hour, false, 8, 1},
+		{"for ten days, small pages", 1_997, 4_435_111, 50, 10 * 24 * time.Hour, false, 8, 1},
+		{"since a moment ago", 1_997, 4_435_111, 50, time.Minute, false, 8, 1},
+		{"through what was posted before", 82_473, 0, 100, 10 * 24 * time.Hour, true, 8, 1},
+		{"a page a round, for ten days", 1_997, 4_435_111, 50, 10 * 24 * time.Hour, false, 1, 1},
+		{"a page a round, since a moment ago", 1_997, 4_435_111, 50, time.Minute, false, 1, 4},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			x := setup(t)
 			x.c.Availability.Verify, x.c.Availability.CatchUp = false, c.history
-			x.c.Availability.Effort, x.c.Availability.PollMinutes, x.c.Availability.MaxPages = "normal", 30, 8
+			x.c.Availability.Effort, x.c.Availability.PollMinutes, x.c.Availability.MaxPages = "normal", 30, c.pages
 			f := &wobblingFeed{movingFeed: &movingFeed{sources: x.f.sources, items: feedItems(0, 120)}}
 			f.sources[0].UnlimitedDailyLimit, f.sources[0].PageMax = true, c.size
 			x.s.d.Feeds = f
@@ -292,9 +295,11 @@ func TestAWalkThatNeverEndedEndsAtOnce(t *testing.T) {
 				return got
 			}
 			f.asked = 0
-			x.now = x.now.Add(time.Minute)
-			if err := x.s.Cycle(t.Context()); err != nil {
-				t.Fatal(err)
+			for range c.looks {
+				x.now = x.now.Add(time.Minute)
+				if err := x.s.Cycle(t.Context()); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if got := state(); got.target != "" || f.asked > 4 {
 				t.Errorf("after the first look: %d requests, %+v", f.asked, got)
@@ -324,5 +329,36 @@ func TestAWalkThatNeverEndedEndsAtOnce(t *testing.T) {
 				t.Errorf("a feed that doesn't answer is asked %d times a day", f.asked)
 			}
 		})
+	}
+}
+
+// The owner has set one page a round. A gap is filled page by page then, and nothing is
+// given up or searched for.
+func TestAGapIsFilledWithOnePageARound(t *testing.T) {
+	x := newEpisodeServer(t, time.Date(2026, 12, 11, 4, 0, 0, 0, time.UTC))
+	x.cfg.Availability.Effort, x.cfg.Availability.PollMinutes, x.cfg.Availability.MaxPages, x.cfg.Availability.FeedRequests = "custom", 30, 1, 400
+	x.searchOnly(nil)
+	x.unfed = false
+	x.series(1, "Copper Field", "2026-12-11")
+	x.post("Unheard.Quarry.S01E01.1080p.WEB.H264-QUAY")
+	x.until("2026-12-12 05:30")
+	x.post("Copper.Field.S02E01.1080p.WEB.H264-QUAY")
+	x.flood()
+	x.flood()
+	for range 45 {
+		x.now = x.now.Add(time.Minute)
+		if err := x.svc.Cycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x.want(1, 1, true, "the feed has told of its copy")
+	var gap, items int
+	var message string
+	if err := x.svc.db.QueryRowContext(t.Context(), `SELECT gap,message,(SELECT COUNT(*) FROM availability_feed_items) FROM availability_feeds`).Scan(&gap, &message, &items); err != nil ||
+		gap != 0 || message == feedGaveUp || message == feedSearched || items != len(x.posts) {
+		t.Errorf("gap %d, %q, %d of %d releases: %v", gap, message, items, len(x.posts), err)
+	}
+	if skipped := readStamp(t.Context(), x.svc.db, feedSkippedKey+string(core.TypeEpisode)); !skipped.IsZero() || len(x.searches) != 0 {
+		t.Errorf("given up at %v, %d searches", skipped, len(x.searches))
 	}
 }

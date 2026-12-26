@@ -264,8 +264,7 @@ func (c *Catalog) showSeasonsFromMirror(ctx context.Context, show *core.Title, i
 // series' key.
 func (c *Catalog) listedSeason(alias string) string {
 	ep := alias + "."
-	return `
-		AND (` + ep + `season=0 OR ` + ep + `manual_type<>'' OR ` + ep + `attached_source<>0
+	return `(` + ep + `season=0 OR ` + ep + `manual_type<>'' OR ` + ep + `attached_source<>0
 		  OR EXISTS (SELECT 1 FROM catalog_titles s WHERE s.show_key=` + ep + `show_key AND s.season=` + ep + `season AND s.type='season' LIMIT 1 OFFSET 0)
 		  OR NOT EXISTS (
 			SELECT 1 FROM catalog_titles show WHERE show.key=? AND show.type='show'
@@ -293,7 +292,7 @@ func (c *Catalog) seasonsFromStoredEpisodes(ctx context.Context, show core.Title
 		query += ` AND ep.season=?`
 		args = append(args, *season)
 	} else {
-		query += c.listedSeason("ep")
+		query += " AND " + c.listedSeason("ep")
 		args = append(args, show.Key)
 	}
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query+` GROUP BY ep.season ORDER BY ep.season`, args...)

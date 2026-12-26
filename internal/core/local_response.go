@@ -292,6 +292,20 @@ func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
 	return ok && requested == show
 }
 
+type unlistedEpisodesKey struct{}
+
+// WithUnlistedEpisodes adds the stored episodes of seasons the series no longer lists to
+// all its episodes. A mark on the whole series is for them, too: they stay in the library
+// and go on as the next one.
+func WithUnlistedEpisodes(ctx context.Context, show RatingKey) context.Context {
+	return context.WithValue(ctx, unlistedEpisodesKey{}, show)
+}
+
+func UnlistedEpisodes(ctx context.Context, show RatingKey) bool {
+	requested, ok := ctx.Value(unlistedEpisodesKey{}).(RatingKey)
+	return ok && requested == show
+}
+
 type pendingEpisodeListKey struct{}
 
 type pendingEpisodeList struct {

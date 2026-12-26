@@ -553,6 +553,10 @@ func WithCompleteEpisodeList(ctx context.Context, show RatingKey) context.Contex
 	return core.WithCompleteEpisodeList(ctx, show)
 }
 
+func WithUnlistedEpisodes(ctx context.Context, show RatingKey) context.Context {
+	return core.WithUnlistedEpisodes(ctx, show)
+}
+
 func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
 	return core.CompleteEpisodeList(ctx, show)
 }

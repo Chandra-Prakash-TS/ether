@@ -4096,7 +4096,7 @@ func (s *Service) setPlayed(ctx context.Context, v *core.Viewer, k core.RatingKe
 			}
 			// Use the same complete episode read as recursive listing and
 			// playlist expansion before applying any watch state changes.
-			expansionCtx := core.WithCompleteEpisodeList(core.WithColdDetail(ctx, k), k)
+			expansionCtx := core.WithUnlistedEpisodes(core.WithCompleteEpisodeList(core.WithColdDetail(ctx, k), k), k)
 			children, err = s.d.Grandchildren(expansionCtx, viewer, k)
 		} else {
 			children, err = s.d.Children(ctx, viewer, k)

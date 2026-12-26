@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,9 +80,9 @@ func TestFileOfNamesReadsNothingBesideASearch(t *testing.T) {
 	t.Run("somebody has just searched", func(t *testing.T) {
 		s := behind(t)
 		defer s.stop()
-		looked := 0
+		var looked atomic.Int64
 		defer store.CountPeople(s.db, func() bool {
-			looked++
+			looked.Add(1)
 			s.searchFile.asked.Store(time.Now().UnixNano()) // and again, and again
 			return false
 		})()
@@ -89,8 +90,8 @@ func TestFileOfNamesReadsNothingBesideASearch(t *testing.T) {
 		for i := 0; i < 20; i++ {
 			time.Sleep(searchBackPoll)
 		}
-		if rows := stats.Rows(); rows != 0 || looked == 0 {
-			t.Errorf("%d rows were read right behind a search, after %d looks", rows, looked)
+		if rows := stats.Rows(); rows != 0 || looked.Load() == 0 {
+			t.Errorf("%d rows were read right behind a search, after %d looks", rows, looked.Load())
 		}
 		cancel()
 		<-done

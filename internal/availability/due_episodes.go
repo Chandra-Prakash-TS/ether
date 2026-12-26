@@ -12,7 +12,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -205,18 +204,31 @@ type dueSearches struct {
 	waited      int
 	usedUpAt    time.Time
 	missingFrom time.Time // since when it is known that feeds miss copies
+	asked       int       // searches of this round
+	// films searched for on this day, and since when it is known that feeds miss theirs
+	films            int
+	filmsMissingFrom time.Time
 }
 
 // SearchDueEpisodes looks for the episodes whose day has begun and that no copy shows
 // yet, on a server without a feed. It asks for at most seasonRevealHourlyMax seasons an
 // hour, and for each again after seasonRevealCooldown. Where feeds miss copies it looks
-// for what may lie in the gap.
+// for what may lie in the gap, and for films with what the episodes leave of a round.
 func (s *Service) SearchDueEpisodes(ctx context.Context) error {
 	if !s.dueMu.TryLock() {
 		return nil
 	}
 	defer s.dueMu.Unlock()
 	input := s.discoverySnapshot()
+	s.due.asked = 0
+	if err := s.searchDueEpisodes(ctx, input); err != nil {
+		return err
+	}
+	return s.searchMissedFilms(ctx, input)
+}
+
+// searchDueEpisodes is the episodes' part of a round. s.dueMu is held.
+func (s *Service) searchDueEpisodes(ctx context.Context, input discoverySnapshot) error {
 	if !input.searchesForEpisodes {
 		if !s.canSearchForEpisodes(input.availability) {
 			return nil
@@ -275,19 +287,19 @@ func (s *Service) searchInTurn(ctx context.Context, now time.Time, titles []dueT
 	if now.Before(d.pausedUntil) {
 		return false, nil
 	}
-	deadline, asked := time.Now().Add(dueSearchesTime), 0
+	deadline := time.Now().Add(dueSearchesTime)
 	for _, title := range titles {
 		if !title.waitedFor && !others {
 			continue
 		}
-		if asked >= dueSeasonsPerRound || ctx.Err() != nil || time.Now().After(deadline) {
+		if d.asked >= dueSeasonsPerRound || ctx.Err() != nil || time.Now().After(deadline) {
 			break
 		}
 		claimed, err := s.claimDueSearch(ctx, title.key, now)
 		if err != nil || !claimed {
 			return false, err // the hour's searches are made
 		}
-		asked++
+		d.asked++
 		answer, err := title.search(ctx, deadline)
 		if err != nil {
 			return false, err
@@ -305,6 +317,10 @@ func (s *Service) searchInTurn(ctx context.Context, now time.Time, titles []dueT
 				}
 			}
 			return answer.usedUp, nil
+		}
+		if title.key.Kind() == core.KindMovie {
+			d.films++
+			continue
 		}
 		d.seasons++
 		if title.waitedFor {
@@ -706,23 +722,6 @@ func (s *Service) searchDueSeason(ctx context.Context, input discoverySnapshot, 
 	if !ok {
 		return none, nil
 	}
-	search := func(req core.SearchRequest, target core.Title) ([]core.Release, error) {
-		sctx := core.WithAdmittedBackgroundSearch(s.budgetContext(core.WithUnattendedSearch(ctx), titleSearch))
-		if skip := s.unselectedSources(input); len(skip) > 0 {
-			sctx = core.WithIndexerSkip(sctx, skip)
-		}
-		sctx, op := s.startSpending(sctx, "search", "")
-		sctx, cancel := context.WithTimeout(sctx, seasonRevealTimeout)
-		defer cancel()
-		found, err := s.d.Search(sctx, req)
-		s.finishSpending(ctx, op, []spendingAnswer{{target: spendingTarget{title: target}, result: searchSpendingResult(found, err)}})
-		for i := range found {
-			if found[i].Info.Title == "" && found[i].Name != "" {
-				found[i].Info = releaseparse.Parse(found[i].Name)
-			}
-		}
-		return found, err
-	}
 	kept := map[core.RatingKey]bool{}
 	keep := func(found []core.Release) error {
 		for _, ep := range begun {
@@ -738,7 +737,7 @@ func (s *Service) searchDueSeason(ctx context.Context, input discoverySnapshot, 
 		return nil
 	}
 	if len(due) > 1 {
-		found, err := search(req, core.Title{Key: season, ShowKey: begun[0].ShowKey, Title: req.Title})
+		found, err := s.searchDue(ctx, input, req, core.Title{Key: season, ShowKey: begun[0].ShowKey, Title: req.Title})
 		if answer := dueAnswerFor(found, err, input.now); answer.missing {
 			return answer, ctx.Err()
 		}
@@ -762,7 +761,7 @@ func (s *Service) searchDueSeason(ctx context.Context, input discoverySnapshot, 
 		if detector, ok := s.d.Validator.(interface{ EpisodeDateIdentified(*core.Title) bool }); ok {
 			ereq.Daily = detector.EpisodeDateIdentified(&ep)
 		}
-		found, err := search(ereq, ep)
+		found, err := s.searchDue(ctx, input, ereq, ep)
 		if answer := dueAnswerFor(found, err, input.now); answer.missing {
 			return answer, ctx.Err()
 		}
@@ -826,11 +825,8 @@ func (s *Service) keepRealCopies(ctx context.Context, input discoverySnapshot, e
 			}
 			continue
 		}
-		f := input.sources.origin(r)
-		if f.ID == "" && input.sources.canUseProbeOrigin(r) {
-			f = core.ReleaseFeed{ID: "probe", Name: r.Indexer, Generation: "probe", Protocol: r.Protocol, Supported: true}
-		}
-		if f.ID == "" {
+		f, ok := input.sources.of(r)
+		if !ok {
 			continue
 		}
 		if err := s.remember(ctx, f, ep, r, input.policy); err != nil {
@@ -880,10 +876,10 @@ func (s *Service) noteDueDay(now time.Time) {
 		if !d.usedUpAt.IsZero() {
 			usedUp = d.usedUpAt.UTC().Format("15:04")
 		}
-		s.log.Info("looked for new episodes", "day", d.day, "seasons", d.seasons, "waited_for", d.waited, "searches_used_up", usedUp)
+		s.log.Info("looked for new episodes and films", "day", d.day, "seasons", d.seasons, "films", d.films, "waited_for", d.waited, "searches_used_up", usedUp)
 	}
 	if d.day != day {
-		d.day, d.seasons, d.waited, d.usedUpAt = day, 0, 0, time.Time{}
+		d.day, d.seasons, d.films, d.waited, d.usedUpAt = day, 0, 0, 0, time.Time{}
 	}
 }
 

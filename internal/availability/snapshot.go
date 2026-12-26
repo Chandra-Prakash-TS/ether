@@ -176,3 +176,12 @@ func (s sourceSnapshot) canUseProbeOrigin(r core.Release) bool {
 	f, found := s.aliases[r.Indexer]
 	return r.IndexerID == "" && (!found || f.ID != "")
 }
+
+// of is the source that a found release is stored under.
+func (sources sourceSnapshot) of(r core.Release) (core.ReleaseFeed, bool) {
+	f := sources.origin(r)
+	if f.ID == "" && sources.canUseProbeOrigin(r) {
+		f = core.ReleaseFeed{ID: "probe", Name: r.Indexer, Generation: "probe", Protocol: r.Protocol, Supported: true}
+	}
+	return f, f.ID != ""
+}

@@ -217,12 +217,12 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 		if c.started != 0 {
 			from = time.Unix(c.started, 0)
 		}
-		s.log.Info("gap in a release feed given up", "source", logredact.Fingerprint(f.Name), "open", c.open(s.now()).Round(time.Minute))
+		s.log.Info("gap in a release feed given up", "source", logredact.IndexerRef(f.ID), "open", c.open(s.now()).Round(time.Minute))
 		if err := s.noteSkipped(parent, f, from); err != nil {
 			return err
 		}
 		c = feedCheckpoint{head: c.head, stored: c.stored}
-		if tells(f, core.TypeEpisode) && s.canSearchForEpisodes(s.cfg().Availability) {
+		if a := s.cfg().Availability; tells(f, core.TypeEpisode) && s.canSearchForEpisodes(a) || tells(f, core.TypeMovie) && s.canSearchForFilms(a) {
 			return save(feedSearched, true)
 		}
 		return save(feedGaveUp, true)

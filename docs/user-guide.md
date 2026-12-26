@@ -2141,12 +2141,18 @@ feed's available history or a page entirely older than 61 days. Unfinished gaps
 retain their boundaries and page progress across restarts, and a mismatched
 boundary triggers a rescan. All pages of a feed, polls and gaps together, take at
 most a twentieth of the indexer's daily limit, but at least 48 and at most 150 a
-day. A gap that isn't closed after two days is given up, and so is one whose
-indexer has no older pages; the feed's status says so. While a gap has been open
-for six hours, and for four days after one was given up, Ether searches for the
-episodes of the last four days that are still hidden: once when the day is over,
-once more six hours later, for a series somebody watches also once on the day
-itself, and once a day after a gap was given up. Feed discovery is not equivalent to an Arr-completed download.
+day, or 500 at an indexer set to Unlimited. A gap that isn't closed after two
+days is given up, and so is one whose indexer has no older pages; the feed's
+status says so. While a gap has been open for six hours, and for four days after
+one was given up, Ether searches for the episodes of the last four days that are
+still hidden: once when the day is over, once more six hours later, for a series
+somebody watches also once on the day itself, and once a day after a gap was
+given up. After the episodes it also searches for hidden films that came home
+since two weeks before the gap: once when their home release day is over and
+again after a gap was given up, at most 40 films a day. What a search finds
+passes the same checks as a feed's releases; a film without a known home release
+date isn't searched for. Feed discovery is not equivalent to an Arr-completed
+download.
 These are normal API hits, not free RSS traffic.
 
 Ether searches a recent movie by ID only on events, never on a timer: once when

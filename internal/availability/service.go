@@ -26,6 +26,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/releasepolicy"
 	"github.com/braedonsaunders/ether/internal/schedule"
@@ -669,7 +670,7 @@ func (s *Service) Cycle(ctx context.Context) error {
 // startDueSearches searches beside the cycles, so that a slow source holds up no check:
 // what somebody has opened is shown as soon as its copy is there.
 func (s *Service) startDueSearches(ctx context.Context) {
-	if !s.settled() || !s.canSearchForEpisodes(s.discoverySnapshot().availability) {
+	if a := s.discoverySnapshot().availability; !s.settled() || !s.canSearchForEpisodes(a) && !s.canSearchForFilms(a) {
 		return
 	}
 	s.visibilityMu.Lock()
@@ -788,7 +789,7 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 				if benign(err) {
 					continue // A paused indexer must not starve other feeds.
 				}
-				s.log.Warn("release feed sync failed", "source", w.f.Name, "error", err)
+				s.log.Warn("release feed sync failed", "source", logredact.IndexerRef(w.f.ID), "error", err)
 			}
 		}
 	}

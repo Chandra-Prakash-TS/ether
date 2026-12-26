@@ -10,6 +10,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -598,7 +599,7 @@ func (s *Service) notePagesUsedUp(ctx context.Context, f core.ReleaseFeed) error
 			s.pagesUsedUp = map[string]string{}
 		}
 		s.pagesUsedUp[f.ID] = day
-		s.log.Info("a release feed had its requests for the day; its gap waits, new releases are still read", "source", f.Name, "pages", s.used(ctx, feedPagesBucket(f.ID)))
+		s.log.Info("a release feed had its requests for the day; its gap waits, new releases are still read", "source", logredact.IndexerRef(f.ID), "pages", s.used(ctx, feedPagesBucket(f.ID)))
 	}
 	reason := safeReason(core.ErrBudgetExhausted)
 	_, err := s.db.ExecContext(ctx, `UPDATE availability_feeds SET message=? WHERE source_id=? AND generation=? AND message<>?`, reason, f.ID, f.Generation, reason)

@@ -592,7 +592,7 @@ func (x *episodeServer) searchOnly(answer func() error) {
 		var out []core.Release
 		for _, r := range x.posts {
 			info := releaseparse.Parse(r.Name)
-			if releaseparse.TitlesMatch(info.Title, req.Title) && (req.Episode == 0) == info.FullSeason {
+			if releaseparse.TitlesMatch(info.Title, req.Title) && (req.Type == core.TypeMovie || (req.Episode == 0) == info.FullSeason) {
 				out = append(out, r)
 			}
 		}

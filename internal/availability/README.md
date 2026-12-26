@@ -56,7 +56,9 @@ Availability sends its own title searches only on a server without a feed
 (`due_episodes.go`), for followed seasons, and for what may lie in a feed's gap
 (`feed_gaps.go`): `feedGap` says since when copies weren't told, `missedEpisodes`
 which hidden episodes that can concern, `searchInTurn` spends the allowance. None of
-them shows by its date. Otherwise feeds are the background source of new releases. Searches for a title reuse cached answers
+them shows by its date. After the episodes, `searchMissedFilms`
+(`due_films.go`) does the same for hidden films with a known home date; what it finds
+is stored, and the film review judges it like a feed's releases. Otherwise feeds are the background source of new releases. Searches for a title reuse cached answers
 (a viewer's Play, the owner's console) through `IndexerSearch`, with one
 exception: **followed seasons**.
 

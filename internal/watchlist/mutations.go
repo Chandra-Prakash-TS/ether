@@ -46,8 +46,8 @@ const (
 )
 
 type MutationResult struct {
-	Saved        bool
-	TraktLinked  bool
+	Saved bool
+	// TraktPending says that Trakt has refused an earlier change, which Ether tries again.
 	TraktPending bool
 }
 
@@ -56,8 +56,8 @@ var (
 	errWatchlistLookup       = errors.New("title lookup failed")
 )
 
-// Mutate changes local membership first and attempts delivery of this title
-// only. Other imported sources remain authoritative on their next sync.
+// Mutate changes local membership; Trakt is told of this title behind the answer. Other
+// imported sources remain authoritative on their next sync.
 func (s *Service) Mutate(ctx context.Context, u *core.User, key core.RatingKey, add bool, source MutationSource) (MutationResult, error) {
 	var result MutationResult
 	if u == nil {
@@ -68,7 +68,7 @@ func (s *Service) Mutate(ctx context.Context, u *core.User, key core.RatingKey, 
 		return result, core.ErrNotFound
 	}
 
-	writer, canPush := s.o.Trakt.(traktWriter)
+	_, canPush := s.o.Trakt.(traktWriter)
 	var title *core.Title
 	if add || source == CatalogWrite {
 		if s.o.Catalog == nil {
@@ -90,62 +90,25 @@ func (s *Service) Mutate(ctx context.Context, u *core.User, key core.RatingKey, 
 		}
 	}
 
-	tx, err := s.db.BeginTx(ctx, nil)
+	change := core.ListChange{Subject: key.String(), On: add, At: s.o.Now().UTC()}
+	if title != nil {
+		raw, err := json.Marshal(title)
+		if err != nil {
+			return result, err
+		}
+		change.Note = string(raw)
+	}
+	was, err := s.Contains(ctx, u.ID, key)
 	if err != nil {
 		return result, err
 	}
-	defer tx.Rollback()
-
-	if !add && source == MembershipWrite && canPush {
-		title, err = removalTitle(ctx, tx, u.ID, key)
-		if err != nil {
-			return result, err
-		}
-	}
-	push := canPush && traktTitle(title)
-	var raw []byte
-	if add || push {
-		raw, err = json.Marshal(title)
-		if err != nil {
-			return result, err
-		}
-	}
-
-	var added bool
-	if add {
-		added, err = s.storeAdd(ctx, tx, u.ID, manualWrite, key, string(raw))
-	} else {
-		err = removeMembership(ctx, tx, u.ID, key)
-	}
-	if err != nil {
-		return result, err
-	}
-	var revision string
-	if push {
-		revision, err = queueTraktWrite(ctx, tx, u.ID, key, manualWrite, string(raw), add)
-		if err != nil {
-			return result, err
-		}
-	}
-	if err := tx.Commit(); err != nil {
+	if err := s.changeList(ctx, u.ID, change); err != nil {
 		return result, err
 	}
 	s.gen.Add(1)
-	if added {
-		s.queueAdded(u.ID, key)
-	}
-	if add && s.o.OnAdded != nil {
-		s.o.OnAdded()
-	}
-
+	s.afterStored(changedTitle{viewer: u.ID, key: key, on: add, isNew: add && !was})
 	result.Saved = add
-	if push {
-		var pushErr error
-		result.TraktLinked, result.TraktPending, pushErr = s.deliverTraktWrite(ctx, writer, u.ID, key, revision)
-		if pushErr != nil {
-			s.o.Logger.Warn("watchlist Trakt write pending", "user", u.ID, "item", key, "err", pushErr)
-		}
-	}
+	result.TraktPending = canPush && s.traktBehind(ctx, u.ID)
 	return result, nil
 }
 

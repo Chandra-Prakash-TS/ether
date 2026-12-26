@@ -145,7 +145,7 @@ func (s *Server) titlesAsSaved(ctx context.Context, pr *Request, saved *savedHom
 	if pr.User.MaxContentRating == "" {
 		return true
 	}
-	since := s.getHost().PlexRatedSince
+	since := s.getHost().RatingsSince
 	if since == nil {
 		return false
 	}
@@ -198,7 +198,7 @@ func (s *Server) writeSavedHome(e *homeEntry) {
 	var held []frontend.RatingKey
 	if titles != "" && user.MaxContentRating != "" {
 		var err error = frontend.ErrNotAvailable
-		if holds := s.getHost().PlexHolds; holds != nil {
+		if holds := s.getHost().RatedAbove; holds != nil {
 			held, err = holds(context.WithoutCancel(s.ctx), e.shows.titles, user.MaxContentRating)
 		}
 		if err != nil {

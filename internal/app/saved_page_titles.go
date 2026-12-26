@@ -39,17 +39,17 @@ COALESCE((SELECT SUM(visibility) FROM section_hub_membership),0)`, nil, &policy,
 	return fmt.Sprintf("%s|%s|%d|%d|%d|%d|%d", a.opts.Version, a.availability.SectionHubGatePolicy(), policy, films, shows, withdrawn, left), nil
 }
 
-// plexHolds is frontend.Host.PlexHolds.
-func (a *App) plexHolds(ctx context.Context, keys []core.RatingKey, maxRating string) ([]core.RatingKey, error) {
+// ratedAbove is frontend.Host.RatedAbove.
+func (a *App) ratedAbove(ctx context.Context, keys []core.RatingKey, maxRating string) ([]core.RatingKey, error) {
 	if a.plexMeta == nil {
 		return nil, nil
 	}
 	return a.plexMeta.RatedAbove(ctx, keys, maxRating)
 }
 
-// plexRatedSince is frontend.Host.PlexRatedSince: Plex's own ratings are not among what
+// ratingsSince is frontend.Host.RatingsSince: Plex's own ratings are not among what
 // savedPageTitles counts.
-func (a *App) plexRatedSince(ctx context.Context, since time.Time, keys []core.RatingKey) (bool, error) {
+func (a *App) ratingsSince(ctx context.Context, since time.Time, keys []core.RatingKey) (bool, error) {
 	if a.plexMeta == nil {
 		return false, nil
 	}

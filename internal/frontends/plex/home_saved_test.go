@@ -196,13 +196,13 @@ func TestFirstHomeAfterAStart(t *testing.T) {
 						host.PersonalHomes = kept
 						if counted {
 							host.SavedPageTitles = func(context.Context) (string, error) { return count(), nil }
-							host.PlexHolds = func(context.Context, []core.RatingKey, string) ([]core.RatingKey, error) {
+							host.RatedAbove = func(context.Context, []core.RatingKey, string) ([]core.RatingKey, error) {
 								if tc.held {
 									return []core.RatingKey{core.MovieKey(2)}, nil
 								}
 								return nil, nil
 							}
-							host.PlexRatedSince = func(context.Context, time.Time, []core.RatingKey) (bool, error) { return state.plexRated, nil }
+							host.RatingsSince = func(context.Context, time.Time, []core.RatingKey) (bool, error) { return state.plexRated, nil }
 						}
 						host.SavedPageInputs = func(context.Context, *frontend.Viewer) (string, string, error) {
 							return state.rights, state.layout, nil

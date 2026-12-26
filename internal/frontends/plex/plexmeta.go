@@ -35,18 +35,14 @@ func (b plexMetaBatch) unread(key frontend.RatingKey) bool {
 // readManyGUIDs and readManyMetadata are CachedMany with its error, from a source that
 // tells it.
 func readManyGUIDs(ctx context.Context, source frontend.LibraryGUIDs, keys []frontend.RatingKey) (map[frontend.RatingKey]string, error) {
-	if reader, ok := source.(interface {
-		ReadMany(context.Context, []frontend.RatingKey) (map[frontend.RatingKey]string, error)
-	}); ok {
+	if reader, ok := source.(frontend.LibraryGUIDReader); ok {
 		return reader.ReadMany(ctx, keys)
 	}
 	return source.CachedMany(ctx, keys), nil
 }
 
 func readManyMetadata(ctx context.Context, source frontend.LibraryMetadata, keys []frontend.RatingKey) (map[frontend.RatingKey]frontend.CachedMetadataOverlay, error) {
-	if reader, ok := source.(interface {
-		ReadMany(context.Context, []frontend.RatingKey) (map[frontend.RatingKey]frontend.CachedMetadataOverlay, error)
-	}); ok {
+	if reader, ok := source.(frontend.LibraryMetadataReader); ok {
 		return reader.ReadMany(ctx, keys)
 	}
 	return source.CachedMany(ctx, keys), nil

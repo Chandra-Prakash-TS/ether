@@ -135,6 +135,7 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 	if a.catalog, err = catalog.New(a.db, a.tmdb, cfg.Catalog, log.With("component", "catalog"), opts...); err != nil {
 		return fmt.Errorf("catalog: %w", err)
 	}
+	a.catalog.OpenSearchFile()
 	a.catalog.OnLibraryMembershipRefreshed(a.libraries.ContentsChanged)
 	a.catalog.SetTallyPendingHealth(func(problem string) {
 		if problem == "" {

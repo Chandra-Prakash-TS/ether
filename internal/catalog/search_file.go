@@ -82,6 +82,11 @@ type searchFile struct {
 	index atomic.Pointer[searchfile.Index]
 	name  string // of this server's row among the journal's readers
 
+	// opening ends when it is known whether the file of an earlier start answers. It
+	// is nil where there was none.
+	opening    chan struct{}
+	openedOnce sync.Once
+
 	closed    bool        // mu
 	held      atomic.Bool // HoldSearchFile
 	starting  atomic.Bool
@@ -119,6 +124,9 @@ const searchSeenMost = 500_000
 func WithSearchFile(dir, node string) Option {
 	return func(c *Catalog) {
 		c.searchFile.onDisk, c.searchFile.path, c.searchFile.node = true, filepath.Join(dir, searchFileName), node
+		if info, err := os.Stat(c.searchFile.path); err == nil && info.Size() > 0 {
+			c.searchFile.opening = make(chan struct{})
+		}
 	}
 }
 
@@ -141,7 +149,17 @@ func (c *Catalog) namesIndex(ctx context.Context) (*searchfile.Index, error) {
 	}
 	if f.onDisk {
 		c.startSearchFile(ctx)
-		return nil, nil
+		if f.opening == nil {
+			return nil, nil
+		}
+		// A few seconds, in which the disk belongs to the file. Any other way to
+		// answer would take longer beside that.
+		select {
+		case <-f.opening:
+			return f.index.Load(), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -171,6 +189,20 @@ func (c *Catalog) searchUpdateDone(ctx context.Context) bool {
 	return true
 }
 
+// OpenSearchFile begins to open the search file of an earlier start, before other work
+// of this start wants the disk. Searches wait for it.
+func (c *Catalog) OpenSearchFile() {
+	if c.searchFile.opening != nil {
+		c.startSearchFile(context.Background())
+	}
+}
+
+func (f *searchFile) opened() {
+	if f.opening != nil {
+		f.openedOnce.Do(func() { close(f.opening) })
+	}
+}
+
 // startSearchFile opens the file, or fills a new one, behind the server.
 func (c *Catalog) startSearchFile(ctx context.Context) {
 	f := &c.searchFile
@@ -184,6 +216,7 @@ func (c *Catalog) startSearchFile(ctx context.Context) {
 	go func() {
 		defer c.background.Done()
 		defer f.starting.Store(false)
+		defer f.opened()
 		ctx, cancel := c.publicationLifecycleContext(ctx)
 		defer cancel()
 		f.mu.Lock()
@@ -251,6 +284,7 @@ func (c *Catalog) openSearchFile(ctx context.Context) error {
 			return err
 		}
 	}
+	f.opened() // to be filled, which takes a while
 	if err := c.fillSearchFile(ctx, ix); err != nil {
 		_ = ix.Close()
 		if f.path != "" {
@@ -900,7 +934,8 @@ func (c *Catalog) closeSearchFile() {
 }
 
 // StoredSearchReady reports whether the search file answers for the whole
-// catalogue. After an update it is filled behind the server. Until then, and
+// catalogue. Right after a start it waits for the file to be opened. After an
+// update it is filled behind the server. Until then, and
 // until the rest of the update is through, a search is answered the way the
 // previous release answered it, from the title index and the full-text tables.
 // That search scores a bounded number of candidates (searchMaxCandidates) and

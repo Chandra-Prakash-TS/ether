@@ -141,7 +141,7 @@ type Options struct {
 	// takes in what was just written. Tests that search right after a write
 	// set it; a server's search is seconds behind.
 	searchInMemory bool
-	Version                string
+	Version        string
 	// Logger receives everything; the admin log ring is teed onto it.
 	Logger *slog.Logger
 	// LogLevel controls the process handler, including existing child loggers.

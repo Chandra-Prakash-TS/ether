@@ -431,3 +431,71 @@ func TestSearchNamesFormKeepsPace(t *testing.T) {
 		t.Fatalf("names are folded as %s\n%s", got, b.String())
 	}
 }
+
+// Who searches right after a start waits the moment until the file is open. The way
+// without it takes far longer on a slow disk, and the more so beside the opening.
+func TestSearchRightAfterAStartWaitsForTheFile(t *testing.T) {
+	s := startSearchServer(t, t.TempDir())
+	if err := s.upsertMany(t.Context(), []core.Title{{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "Pine", Released: time.Unix(1_000_000_000, 0)}}, upsertOpts{detail: true, browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	s.settle(true)
+	s.stop()
+
+	db, err := store.OpenPath(t.Context(), filepath.Join(s.dir, "ether.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(db, nil, config.Catalog{}, nil, WithSearchFile(s.dir, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := &searchServer{Catalog: c, dir: s.dir, t: t}
+	defer next.stop()
+	c.searchFile.mu.Lock() // it is not open yet
+	c.OpenSearchFile()
+	ready := make(chan bool)
+	go func() {
+		ok, err := c.StoredSearchReady(t.Context())
+		if err != nil {
+			t.Error(err)
+		}
+		ready <- ok
+	}()
+	select {
+	case ok := <-ready:
+		t.Fatalf("the search did not wait: ready %v", ok)
+	case <-time.After(50 * time.Millisecond):
+	}
+	gone, leave := context.WithCancel(t.Context())
+	leave()
+	if _, err := c.StoredSearchReady(gone); err == nil {
+		t.Error("a search nobody waits for goes on waiting")
+	}
+	c.searchFile.mu.Unlock()
+	if !<-ready {
+		t.Error("the file is open and the search does not use it")
+	}
+}
+
+// Where a file has to be made, which takes a while, nobody waits for it.
+func TestSearchDoesNotWaitForANewFile(t *testing.T) {
+	dir := t.TempDir()
+	s := startSearchServer(t, dir)
+	s.stop()
+	if err := os.WriteFile(filepath.Join(dir, searchFileName), []byte("this is no search file at all"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.OpenPath(t.Context(), filepath.Join(dir, "ether.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := New(db, nil, config.Catalog{}, nil, WithSearchFile(dir, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer (&searchServer{Catalog: c, dir: dir, t: t}).stop()
+	if _, err := c.StoredSearchReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

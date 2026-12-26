@@ -339,6 +339,10 @@ const (
 	homeSameOpening = 3 * time.Second
 	// homeWaitAgain is how long nobody waits after a wait that brought nothing.
 	homeWaitAgain = time.Minute
+	// homeSavedWhole is how long after its first showing a saved screen stays because the
+	// new one lacks a row that is still being made, which can take hours after an update.
+	// The other rows would be old for as long.
+	homeSavedWhole = 5 * time.Minute
 )
 
 func (o *homeOpened) show() {
@@ -357,6 +361,15 @@ func (o *homeOpened) wait() {
 func (o *homeOpened) again() bool {
 	first := o.first.Load()
 	return first != 0 && time.Since(time.Unix(0, first)) >= homeSameOpening
+}
+
+// longAgo reports that it was first shown homeSavedWhole ago.
+func (o *homeOpened) longAgo() bool {
+	if o == nil {
+		return false
+	}
+	first := o.first.Load()
+	return first != 0 && time.Since(time.Unix(0, first)) >= homeSavedWhole
 }
 
 // rowsReady reports that the screen built behind this one lacked rows, and that more are

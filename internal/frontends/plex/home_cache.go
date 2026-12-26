@@ -822,7 +822,7 @@ func (s *Server) keepHome(ctx context.Context, e *homeEntry) (no string) {
 		if whole != nil {
 			use, no := whole.use(ctx, e.hard, s.now())
 			changed := whole.hard.access != e.hard.access || slices.Contains(changedHomeInputs(whole.hard, e.hard, false), "settings")
-			if no != "" || (changed || use.wait > homeBriefPatience) && !whole.saved || whole.oldLayout() || whole.partial || whole.outcome != homeComplete || time.Since(whole.builtAt) > homeUnchecked {
+			if no != "" || (changed || use.wait > homeBriefPatience) && !whole.saved || whole.oldLayout() || whole.opened.longAgo() || whole.partial || whole.outcome != homeComplete || time.Since(whole.builtAt) > homeUnchecked {
 				whole = nil
 			}
 		}

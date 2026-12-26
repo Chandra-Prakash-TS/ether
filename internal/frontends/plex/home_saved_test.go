@@ -358,7 +358,8 @@ func TestSavedHomeIsShownAtOnceAndThenTheNewOne(t *testing.T) {
 		{name: "a row gets ready meanwhile", lacks: 3 * time.Second, takes: 9 * time.Second,
 			open: []opening{{0, 1, 0}, {5 * time.Second, 1, 0}, {10 * time.Second, 11, 0}, {15 * time.Second, 11, 0}, {30 * time.Second, 11, 0}}},
 		{name: "a row does not get ready", lacks: time.Hour, restless: true, takes: 2 * time.Second,
-			open: []opening{{0, 1, 0}, {5 * time.Second, 1, 2 * time.Second}, {15 * time.Second, 1, 0}, {25 * time.Second, 1, 0}, {2 * minute, 1, 2 * time.Second}}},
+			open: []opening{{0, 1, 0}, {5 * time.Second, 1, 2 * time.Second}, {15 * time.Second, 1, 0}, {25 * time.Second, 1, 0}, {2 * minute, 1, 2 * time.Second},
+				{6 * minute, 1, 2 * time.Second}, {7 * minute, 16, 0}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {

@@ -338,6 +338,9 @@ func TestIndexDropsStayInTheirComponent(t *testing.T) {
 // another component created, released before 0.4.2.
 var shippedForeignIndexDrops = []string{
 	"catalog_person_credit_order/1 catalog_person_title_rank_top", // v0.4.2-beta.7
+	// v0.4.2-beta.2. What builds it again is a step of its own since 0.4.2, and always comes
+	// after this drop (RegisterAfterVersion).
+	"arr_sync/6 arr_titles_folder",
 }
 
 // upgradedServerDatabase is a SQLite database without this release's title

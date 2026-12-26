@@ -23,10 +23,16 @@ func init() {
 		return guid, nil
 	})
 	store.Register("livetv_channel_guid", 1, "")
+	// PostgreSQL keeps the function in the database: a beta server beside this one, or after
+	// going back to it, asks with it. The beta's questions name no index, and are only
+	// slower without it.
+	store.RegisterDialect("livetv_channel_guid", 1, store.Postgres, `
+		CREATE FUNCTION ether_channel_guid(text) RETURNS text LANGUAGE sql IMMUTABLE STRICT AS $$
+			SELECT '`+channelGUIDPrefix+`' || substr(encode(sha256(convert_to($1,'UTF8')), 'hex'), 1, 16)
+		$$;
+	`)
 	store.RegisterAfter("livetv_channel_guid", "livetv")
-	const drop = "DROP INDEX IF EXISTS livetv_channel_guid;"
-	store.Register("livetv_channel_guid", 2, drop)
-	store.RegisterDialect("livetv_channel_guid", 2, store.Postgres, drop+"DROP FUNCTION IF EXISTS ether_channel_guid(text);")
+	store.Register("livetv_channel_guid", 2, "DROP INDEX IF EXISTS livetv_channel_guid;")
 }
 
 // channelGUIDs finds the enabled channels of one lineup by their identity. It is made when

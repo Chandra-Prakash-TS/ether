@@ -22,6 +22,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/pluginitems"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -756,6 +757,13 @@ func TestOnlineUpgradeFromOlderReleasesMatchesOfflinePostgres(t *testing.T) {
 				}
 				if cursors := queryLines(t, db, `SELECT component||'/'||version FROM schema_migration_progress ORDER BY component,version`); cursors != "" {
 					t.Errorf("a finished upgrade left cursors behind:\n%s", cursors)
+				}
+			}
+			// Whatever step wrote a trigger last, it finds what belongs to a
+			// plugin's title by index.
+			for name, db := range map[string]*sql.DB{"online": online, "offline": offline, "resumed": resumed} {
+				if functions, places, err := pluginitems.TriggersWithoutCollation(ctx, db); err != nil || len(functions) != 0 || places < 30 {
+					t.Errorf("%s: %d places, without the right collation: %v (%v)", name, places, functions, err)
 				}
 			}
 			assertSameSchema(t, postgresUpgradedSchema(t, online), postgresUpgradedSchema(t, offline))

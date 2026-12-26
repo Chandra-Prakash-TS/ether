@@ -159,9 +159,9 @@ func TestTotalOfEpisodesBySeriesIsTheCountedOne(t *testing.T) {
 					}
 					return page
 				}
-				c.searchJudge = searchJudgeLimits{oneByOne: math.MaxInt, plain: math.MaxInt}
+				c.searchJudge = searchJudgeLimits{oneByOne: math.MaxInt, noExceptions: true}
 				want := read(ctx)
-				c.searchJudge = searchJudgeLimits{oneByOne: 1, plain: math.MaxInt}
+				c.searchJudge = searchJudgeLimits{oneByOne: 1, noExceptions: true}
 				stats, seen := store.WithQueryStats(ctx)
 				got := read(stats)
 				if got.Total != want.Total || got.ExactTitlePrefix != want.ExactTitlePrefix || got.Named != want.Named {

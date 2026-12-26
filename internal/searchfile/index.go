@@ -18,6 +18,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,7 +42,7 @@ const (
 
 // form is the version of the tables. A file of another form, or whose names
 // were folded by other rules (Language.Form), is built anew.
-const form = "1"
+const form = "2"
 
 // Kind is what a title is, as a bit.
 type Kind uint8
@@ -70,6 +71,7 @@ type Title struct {
 	Year   int
 	Rank   int   // popularity, in thousandths of a score
 	Series int64 // the collection a film belongs to
+	Rating int   // its certificate as a number, 0 for none
 	Own    []string
 	Other  []string
 }
@@ -249,6 +251,31 @@ func fileURI(path string) string {
 
 // Path is where the file is, or "".
 func (ix *Index) Path() string { return ix.path }
+
+// ReadThrough reads the file once from front to back. The system keeps what it
+// can of it, and gives it up when it needs the memory. A search with nothing in
+// memory asks for some fifty places of the file, each a turn of a slow disk's
+// arm; in a row the whole file takes that disk a second or two.
+func (ix *Index) ReadThrough(ctx context.Context) error {
+	if ix.path == "" {
+		return nil
+	}
+	f, err := os.Open(ix.path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	piece := make([]byte, 1<<20)
+	for ctx.Err() == nil {
+		if _, err := f.Read(piece); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+	return ctx.Err()
+}
 
 // Close closes the file.
 func (ix *Index) Close() error {

@@ -152,24 +152,24 @@ func TestTotalIsWhatThePagesShow(t *testing.T) {
 				}
 				for _, query := range []string{"the", "a", "pin"} {
 					for _, extra := range [][]core.Title{nil, live} {
-						read := func(oneByOne, plain, offset int) core.CanonicalSearchPage {
-							c.searchJudge = searchJudgeLimits{oneByOne: oneByOne, plain: plain}
+						read := func(oneByOne int, each bool, offset int) core.CanonicalSearchPage {
+							c.searchJudge = searchJudgeLimits{oneByOne: oneByOne, noExceptions: each}
 							page, _, err := c.StoredRootSearchPage(core.WithSearchLocalOnly(ctx), query, types, filters, core.SearchPageOrder{}, offset, 40, nil, slices.Clone(extra), nil, nil)
 							if err != nil {
 								t.Fatal(err)
 							}
 							return page
 						}
-						want := read(math.MaxInt, math.MaxInt, 0)
-						for way, limits := range map[string][2]int{"the exceptions": {math.MaxInt, 1}, "every title": {1, math.MaxInt}} {
-							got := read(limits[0], limits[1], 0)
+						want := read(math.MaxInt, true, 0)
+						for way, limits := range map[string]searchJudgeLimits{"the exceptions": {oneByOne: math.MaxInt}, "every title": {oneByOne: 1, noExceptions: true}} {
+							got := read(limits.oneByOne, limits.noExceptions, 0)
 							if got.Total != want.Total || got.ExactTitlePrefix != want.ExactTitlePrefix || got.Named != want.Named {
 								t.Errorf("%q, %s, config %d, %v later, %d live, by %s: %d titles, %d exact, named %t; counted %d, %d, %t", query, name, ci, clock, len(extra), way,
 									got.Total, got.ExactTitlePrefix, got.Named, want.Total, want.ExactTitlePrefix, want.Named)
 							}
 							shown := map[core.RatingKey]bool{}
 							for offset := 0; offset < got.Total; offset += 40 {
-								for _, title := range read(limits[0], limits[1], offset).Items {
+								for _, title := range read(limits.oneByOne, limits.noExceptions, offset).Items {
 									if shown[title.Key] {
 										t.Errorf("%q, %s, config %d by %s: %d is shown twice", query, name, ci, way, title.Key)
 									}
@@ -258,7 +258,7 @@ func TestKeptAnswerNeverShowsATitle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	c.searchJudge = searchJudgeLimits{oneByOne: 1, plain: math.MaxInt}
+	c.searchJudge = searchJudgeLimits{oneByOne: 1, noExceptions: true}
 	child := core.WithSearchLocalOnly(core.WithCatalogViewer(ctx, &core.User{ID: 7, MaxContentRating: "PG"}))
 	filters := []core.Filter{{Type: core.TypeMovie, MaxContentRating: "PG"}}
 	read := func(noTotal bool, offset int) core.CanonicalSearchPage {
@@ -279,6 +279,10 @@ func TestKeptAnswerNeverShowsATitle(t *testing.T) {
 	for range 20 {
 		searches.Go(func() {
 			c.writeGen.Add(1)
+			// As a sync does: the revision of the rules moves with it.
+			if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET released_ts=released_ts+1 WHERE key=?`, core.MovieKey(3)); err != nil {
+				t.Error(err)
+			}
 			_ = read(false, 0)
 		})
 	}

@@ -754,3 +754,34 @@ func (c *Catalog) PeopleTitles(ctx context.Context, viewer *core.User, query str
 	}
 	return items, nil
 }
+
+// peopleOfThatName returns the people whose whole name sq is.
+func (c *Catalog) peopleOfThatName(ctx context.Context, sq searchQuery) ([]scoredPersonMatch, error) {
+	terms := namematch.Parse(sq.personText)
+	if utf8.RuneCountInString(terms.Joined) < 3 {
+		return nil, nil
+	}
+	joined := sqlitePersonJoined
+	if store.DialectOf(c.db) == store.Postgres {
+		joined = postgresPersonJoined
+	}
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT person_tmdb,name,credits FROM catalog_person_names WHERE `+joined+`=? AND credits>0
+		ORDER BY credits DESC, person_tmdb LIMIT ?`, terms.Joined, maxPeopleForTitles)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []scoredPersonMatch
+	var scratch []int
+	for rows.Next() {
+		var person PersonMatch
+		if err := rows.Scan(&person.TMDB, &person.Name, &person.Credits); err != nil {
+			return nil, err
+		}
+		if tier := scorePersonName(terms, namematch.Parse(person.Name), &scratch); tier >= personTierNearExact {
+			out = append(out, scoredPersonMatch{PersonMatch: person, tier: tier})
+		}
+	}
+	sortPersonMatches(out)
+	return out, rows.Err()
+}

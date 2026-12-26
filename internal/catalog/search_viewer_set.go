@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,17 +35,24 @@ import (
 // viewerSets holds the answers for every title.
 type viewerSets struct {
 	mu      sync.Mutex
-	sets    map[string]*viewerSet // by what they depend on
-	reading map[string]*viewerReading
-	begun   int // readings, for tests
+	sets    map[string]*viewerSet     // by policy
+	reading map[string]*viewerReading // by policy: one at a time
+	begun   int                       // readings, for tests
 }
 
 type viewerSet struct {
 	snapshot *searchfile.Snapshot
 	titles   titleSet
-	written  uint64    // the catalogue's write generation
+	state    string    // of everything else that decides (viewerState)
 	read     time.Time // when the reading began
+	ended    time.Time
 	used     time.Time
+}
+
+// serves reports whether the set may still answer for a total. Titles that
+// changed since it was read are judged again in any case.
+func (s *viewerSet) serves(state string) bool {
+	return s.state == state || time.Since(s.ended) < max(viewerSetServes, 5*s.ended.Sub(s.read))
 }
 
 type viewerReading struct {
@@ -52,6 +60,7 @@ type viewerReading struct {
 	set   *viewerSet
 	err   error
 	asked atomic.Int64 // when somebody last asked for it
+	wait  atomic.Int32 // how many wait for it
 }
 
 const (
@@ -64,8 +73,9 @@ const (
 	viewerSetWait = 700 * time.Millisecond
 	// A reading ends when nobody has asked for it this long.
 	viewerSetWanted = time.Minute
-	// While titles are written, an answer serves this long with only the titles
-	// that changed judged again.
+	// While titles are written, an answer serves this long after it was ready,
+	// longer where the reading took long, with the titles that changed judged
+	// again.
 	viewerSetServes = 10 * time.Second
 )
 
@@ -74,55 +84,36 @@ const (
 type searchJudgeLimits struct {
 	// Up to oneByOne titles are asked by key, more by reading every title.
 	oneByOne int
-	// From plain titles on only the exceptions are asked. The exceptions of a
-	// library are a few thousand titles.
-	plain int
+	// noExceptions asks about every title, also for a viewer without limits.
+	noExceptions bool
 }
 
-func (l searchJudgeLimits) keyed() int      { return cmp.Or(l.oneByOne, 4000) }
-func (l searchJudgeLimits) exceptions() int { return cmp.Or(l.plain, 200) }
+func (l searchJudgeLimits) keyed() int { return cmp.Or(l.oneByOne, 4000) }
 
 // errTotalLater: the total is still being counted.
 var errTotalLater = errors.New("the total of this search is still being counted")
 
-// mayBeSeen returns which of hits the viewer of filters may see. wait bounds how
-// long the caller waits for a reading of all titles (0: as long as it can).
-func (c *Catalog) mayBeSeen(ctx context.Context, m *titleMatches, hits []titleHit, filters []core.Filter, policy string, policyArgs []any, wait time.Duration) (titleSet, error) {
-	seen := newTitleSet(m.snapshot.Len())
+// seen returns which of hits the viewer may see. wait bounds how long the caller
+// waits for a reading of all titles (0: as long as it can).
+func (a *admission) seen(ctx context.Context, hits []titleHit, wait time.Duration) (titleSet, error) {
+	if err := a.tell(ctx); err != nil {
+		return nil, err
+	}
+	seen := newTitleSet(a.m.snapshot.Len())
 	for _, kinds := range []searchfile.Kind{rootKinds, childKinds} {
 		var ords []uint32
 		for _, hit := range hits {
-			if m.snapshot.Kind(hit.ord)&kinds != 0 {
+			if a.m.snapshot.Kind(hit.ord)&kinds != 0 && !a.out(hit.ord) {
 				ords = append(ords, hit.ord)
 			}
 		}
-		if len(ords) == 0 {
-			continue
-		}
-		var of []core.Filter
-		for _, f := range filters {
-			if f.Type == "" && kinds == rootKinds {
-				movie, show := f, f
-				movie.Type, show.Type = core.TypeMovie, core.TypeShow
-				of = append(of, movie, show)
-			} else if searchKinds[string(f.Type)]&kinds != 0 {
-				of = append(of, f)
-			}
-		}
-		if kinds == rootKinds {
-			if plain, err := c.plainMatches(ctx, m, ords, of, policy, policyArgs, seen); err != nil {
-				return nil, err
-			} else if plain {
-				continue
-			}
-		}
-		if len(ords) <= c.searchJudge.keyed() {
-			if err := c.judgeMatches(ctx, m, ords, policy, policyArgs, seen.add); err != nil {
+		if len(ords) <= a.c.searchJudge.keyed() || kinds == rootKinds && a.plain != 0 {
+			if err := a.ask(ctx, ords, seen.add); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		all, err := c.viewerTitles(ctx, m, kinds, of, wait)
+		all, err := a.c.viewerTitles(ctx, a.m, kinds, filtersOf(a.filters, kinds), wait)
 		if err != nil {
 			return nil, err
 		}
@@ -135,26 +126,47 @@ func (c *Catalog) mayBeSeen(ctx context.Context, m *titleMatches, hits []titleHi
 	return seen, nil
 }
 
-// aMoment finds the clock in a policy: seconds since 1970, of this century.
+// aMoment finds what may be the clock in a policy.
 var aMoment = regexp.MustCompile(`\b[12][0-9]{9}\b`)
 
-// viewerSetKey is what an answer depends on beside the titles: the policy, with
-// its clock to some hundred seconds, and the revisions of what decides for viewers. ok is
-// false where that cannot be told.
-func (c *Catalog) viewerSetKey(ctx context.Context, kinds searchfile.Kind, policy string, policyArgs []any) (string, bool) {
-	viewer := core.CatalogViewerID(ctx)
-	var generation, watched, listed int64
-	if err := c.db.QueryRowContext(ctx, `SELECT generation,COALESCE((SELECT committed FROM state_watch_listing WHERE user_id=?),0),
-		COALESCE((SELECT generation FROM watchlist_items_revision WHERE user_id=?),0) FROM viewer_policy_generation WHERE id=1`, viewer, viewer).Scan(&generation, &watched, &listed); err != nil {
-		return "", false
-	}
+// policyKey names a policy: its text and values, with the clock left out. It
+// names the viewer where the policy does.
+func (c *Catalog) policyKey(ctx context.Context, kinds searchfile.Kind, policy string, policyArgs []any) (string, error) {
 	raw, err := json.Marshal(policyArgs)
 	if err != nil {
+		return "", err
+	}
+	now := c.now().Unix()
+	text := aMoment.ReplaceAllStringFunc(policy+"\x00"+string(raw), func(moment string) string {
+		if at, err := strconv.ParseInt(moment, 10, 64); err == nil && at > now-60 && at <= now {
+			return "now"
+		}
+		return moment
+	})
+	sum := sha256.Sum256([]byte(text))
+	key := fmt.Sprint(hex.EncodeToString(sum[:]), " ", kinds)
+	if viewer := strconv.FormatInt(core.CatalogViewerID(ctx), 10); viewer != "0" && regexp.MustCompile(`\b`+viewer+`\b`).MatchString(text) {
+		key += " " + viewer
+	}
+	return key, nil
+}
+
+// viewerState is everything else that decides what a viewer may see: what has
+// been written to the catalogue, the revision of the rules, what the viewer has
+// watched where the policy asks for it, and the time, to a minute and a half.
+// ok is false where that cannot be told.
+func (c *Catalog) viewerState(ctx context.Context, policy string) (string, bool) {
+	var generation, watched, listed int64
+	columns, args := "generation,0,0", []any(nil)
+	if strings.Contains(policy, "state_") || strings.Contains(policy, "watchlist_") {
+		viewer := core.CatalogViewerID(ctx)
+		columns = `generation,COALESCE((SELECT committed FROM state_watch_listing WHERE user_id=?),0),COALESCE((SELECT generation FROM watchlist_items_revision WHERE user_id=?),0)`
+		args = []any{viewer, viewer}
+	}
+	if err := c.db.QueryRowContext(ctx, `SELECT `+columns+` FROM viewer_policy_generation WHERE id=1`, args...).Scan(&generation, &watched, &listed); err != nil {
 		return "", false
 	}
-	text := aMoment.ReplaceAllStringFunc(policy+"\x00"+string(raw), func(moment string) string { return moment[:len(moment)-2] })
-	sum := sha256.Sum256([]byte(text))
-	return fmt.Sprintf("%s %d %d %d %d", hex.EncodeToString(sum[:]), kinds, generation, watched, listed), true
+	return fmt.Sprint(c.writeGen.Load(), generation, watched, listed, c.now().Unix()/100), true
 }
 
 // viewerTitles returns which of all titles of kinds the viewer of filters may
@@ -170,14 +182,17 @@ func (c *Catalog) viewerTitles(ctx context.Context, m *titleMatches, kinds searc
 		}
 		return c.judgeEveryTitle(ctx, s, kinds, policy, policyArgs)
 	}
-	key, ok := c.viewerSetKey(ctx, kinds, policy, policyArgs)
+	state, ok := c.viewerState(ctx, policy)
 	if !ok {
 		return read(ctx, m.snapshot)
 	}
+	key, err := c.policyKey(ctx, kinds, policy, policyArgs)
+	if err != nil {
+		return nil, err
+	}
 	sets := &c.viewerSets
 	sets.mu.Lock()
-	written := c.writeGen.Load()
-	if set := sets.sets[key]; set != nil && (set.written == written || time.Since(set.read) < viewerSetServes) {
+	if set := sets.sets[key]; set != nil && set.serves(state) {
 		if changed, ok := c.searchFile.changed.since(set.read); ok {
 			set.used = time.Now()
 			sets.mu.Unlock()
@@ -190,44 +205,19 @@ func (c *Catalog) viewerTitles(ctx context.Context, m *titleMatches, kinds searc
 		if sets.reading == nil {
 			sets.reading, sets.sets = map[string]*viewerReading{}, map[string]*viewerSet{}
 		}
-		reading.asked.Store(time.Now().UnixNano())
 		sets.reading[key] = reading
 		sets.begun++
-		go func() {
-			defer c.background.Done()
-			ctx, cancel := c.shutdownContext(ctx)
-			defer cancel()
-			go func() {
-				tick := time.NewTicker(viewerSetWanted / 4)
-				defer tick.Stop()
-				for {
-					select {
-					case <-ctx.Done():
-						return
-					case <-tick.C:
-						if time.Since(time.Unix(0, reading.asked.Load())) > viewerSetWanted {
-							cancel()
-						}
-					}
-				}
-			}()
-			began := time.Now()
-			titles, err := read(ctx, m.snapshot)
-			reading.set, reading.err = &viewerSet{snapshot: m.snapshot, titles: titles, written: written, read: began, used: began}, err
-			sets.mu.Lock()
-			delete(sets.reading, key)
-			if err == nil {
-				sets.keep(key, reading.set)
-			}
-			sets.mu.Unlock()
-			close(reading.done)
-		}()
+		go c.readViewerSet(ctx, m.snapshot, key, state, reading, read)
+	}
+	if reading != nil {
+		reading.wait.Add(1)
+		reading.asked.Store(time.Now().UnixNano())
 	}
 	sets.mu.Unlock()
 	if reading == nil {
 		return nil, context.Canceled
 	}
-	reading.asked.Store(time.Now().UnixNano())
+	defer reading.wait.Add(-1)
 	var late <-chan time.Time
 	if wait > 0 {
 		timer := time.NewTimer(wait)
@@ -239,13 +229,51 @@ func (c *Catalog) viewerTitles(ctx context.Context, m *titleMatches, kinds searc
 		if reading.err != nil {
 			return nil, reading.err
 		}
-		changed, _ := c.searchFile.changed.since(reading.set.read)
+		changed, known := c.searchFile.changed.since(reading.set.read)
+		if !known && wait > 0 {
+			// More has changed than is remembered: the number is not exact.
+			return nil, errTotalLater
+		}
 		return c.broughtUp(ctx, m, reading.set, changed, policy, policyArgs)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-late:
 		return nil, errTotalLater
 	}
+}
+
+// readViewerSet reads all titles once for a policy, behind the search that asked
+// first. It ends when nobody waits for it and nobody has asked for a while.
+func (c *Catalog) readViewerSet(ctx context.Context, snapshot *searchfile.Snapshot, key, state string, reading *viewerReading, read func(context.Context, *searchfile.Snapshot) (titleSet, error)) {
+	defer c.background.Done()
+	ctx, cancel := c.shutdownContext(ctx)
+	defer cancel()
+	go func() {
+		tick := time.NewTicker(viewerSetWanted / 4)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if reading.wait.Load() == 0 && time.Since(time.Unix(0, reading.asked.Load())) > viewerSetWanted {
+					cancel()
+				}
+			}
+		}
+	}()
+	began := time.Now()
+	titles, err := read(ctx, snapshot)
+	ended := time.Now()
+	reading.set, reading.err = &viewerSet{snapshot: snapshot, titles: titles, state: state, read: began, ended: ended, used: ended}, err
+	sets := &c.viewerSets
+	sets.mu.Lock()
+	delete(sets.reading, key)
+	if err == nil {
+		sets.keep(key, reading.set)
+	}
+	sets.mu.Unlock()
+	close(reading.done)
 }
 
 // keep stores an answer in place of the one used longest ago.

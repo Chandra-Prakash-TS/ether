@@ -229,6 +229,10 @@ func (c *Catalog) openSearchFile(ctx context.Context) error {
 		return err
 	}
 	if ix.State().Ready {
+		// Before its parts are read one by one.
+		if err := ix.ReadThrough(ctx); err != nil && ctx.Err() == nil {
+			c.log.Info("search: could not read the file of names ahead", "err", err)
+		}
 		if err = c.resumeSearchFile(ctx, ix); err == nil {
 			f.index.Store(ix)
 			f.saved = time.Now()
@@ -377,7 +381,7 @@ func (c *Catalog) resumeSearchFile(ctx context.Context, ix *searchfile.Index) er
 // readSearchTitles reads titles as the file keeps them, and the last key read:
 // adult titles are left out.
 func (c *Catalog) readSearchTitles(ctx context.Context, where string, args ...any) ([]searchfile.Title, int64, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT t.key,t.type,t.adult,t.year,t.popularity,t.vote_count,t.collection_id,t.title,t.original_title,t.english_title
+	rows, err := c.db.QueryContext(ctx, `SELECT t.key,t.type,t.adult,t.year,t.popularity,t.vote_count,t.collection_id,t.content_rating_rank,t.title,t.original_title,t.english_title
 		FROM catalog_titles t WHERE `+where, args...)
 	if err != nil {
 		return nil, 0, err
@@ -389,7 +393,7 @@ func (c *Catalog) readSearchTitles(ctx context.Context, where string, args ...an
 		var kind, title, original, english string
 		var adult, votes int
 		var popularity float64
-		if err := rows.Scan(&t.Key, &kind, &adult, &t.Year, &popularity, &votes, &t.Series, &title, &original, &english); err != nil {
+		if err := rows.Scan(&t.Key, &kind, &adult, &t.Year, &popularity, &votes, &t.Series, &t.Rating, &title, &original, &english); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
@@ -399,6 +403,9 @@ func (c *Catalog) readSearchTitles(ctx context.Context, where string, args ...an
 		}
 		if t.Kind != searchfile.Movie {
 			t.Series = 0
+		}
+		if t.Kind&rootKinds == 0 {
+			t.Rating = 0 // a season or episode has its series', too
 		}
 		t.Rank = int(quantizeSearchImpactRank(popularity, votes))
 		t.Own = []string{foldedSearchName(title), foldedSearchName(original), foldedSearchName(english)}
@@ -512,11 +519,9 @@ func (c *Catalog) applySearchChanges(ctx context.Context, ix *searchfile.Index, 
 			return err
 		}
 	}
-	if err := ix.Apply(ctx, batch); err != nil {
-		return err
-	}
+	// Before a search can see them. Once too often costs nothing.
 	c.searchFile.changed.add(keys)
-	return nil
+	return ix.Apply(ctx, batch)
 }
 
 // followSearchChanges brings the file up to the journal, at most limit titles,
@@ -680,10 +685,15 @@ func (c *Catalog) RunSearchFile(ctx context.Context) {
 		return
 	}
 	ctx = store.WithBackgroundDB(ctx)
+	var read *searchfile.Index // whose people were read ahead
 	tick := time.NewTicker(searchLookEvery)
 	defer tick.Stop()
 	for {
 		c.keepSearchFile(ctx, time.Now())
+		if ix := c.searchFile.index.Load(); ix != nil && ix != read {
+			read = ix
+			c.readPeopleAhead(ctx)
+		}
 		select {
 		case <-ctx.Done():
 			// What is in memory is kept for the next start.
@@ -694,6 +704,22 @@ func (c *Catalog) RunSearchFile(ctx context.Context) {
 		case <-tick.C:
 		}
 	}
+}
+
+// readPeopleAhead brings the index of people's names, and how many credits each
+// has, into memory, so that the first search after a start does not wait for a
+// slow disk. The file of names was read when it was opened.
+func (c *Catalog) readPeopleAhead(ctx context.Context) {
+	if store.DialectOf(c.db) == store.Postgres {
+		return
+	}
+	began := time.Now()
+	var bytes sql.NullInt64
+	if err := c.db.QueryRowContext(ctx, `SELECT SUM(length(block)) FROM catalog_person_names_fts_data`).Scan(&bytes); err != nil && ctx.Err() == nil {
+		c.log.Info("search: could not read the names of people ahead", "err", err)
+	}
+	_, _ = c.personCreditCounts(ctx)
+	c.log.Info("search: the names of people are read", "took", time.Since(began).Round(time.Millisecond))
 }
 
 func (c *Catalog) saveSearchFile(ctx context.Context) {

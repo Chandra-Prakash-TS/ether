@@ -57,7 +57,7 @@ func (l library) check(t *testing.T, ix *Index) {
 	counts := map[string]int{}
 	for key, title := range l.titles {
 		ord, _ := s.Find(key)
-		if s.Kind(ord) != title.Kind || s.Year(ord) != title.Year || s.Rank(ord) != title.Rank || s.Series(ord) != title.Series {
+		if s.Kind(ord) != title.Kind || s.Year(ord) != title.Year || s.Rank(ord) != title.Rank || s.Series(ord) != title.Series || s.Rating(ord) != title.Rating {
 			t.Fatalf("title %d is kept as kind %d, year %d, rank %d, series %d; want %+v", key, s.Kind(ord), s.Year(ord), s.Rank(ord), s.Series(ord), title)
 		}
 		_, names := kept(title)
@@ -135,7 +135,7 @@ func randomTitle(rng *rand.Rand, key int64) Title {
 		}
 		return strings.Join(out, " ")
 	}
-	t := Title{Key: key, Kind: Kind(1 << rng.IntN(4)), Year: 1950 + rng.IntN(80), Rank: rng.IntN(150), Own: []string{name(), name()}}
+	t := Title{Key: key, Kind: Kind(1 << rng.IntN(4)), Year: 1950 + rng.IntN(80), Rank: rng.IntN(150), Rating: rng.IntN(7), Own: []string{name(), name()}}
 	for range rng.IntN(4) {
 		t.Other = append(t.Other, name())
 	}

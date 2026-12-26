@@ -818,7 +818,7 @@ func (m *titleMatches) searchKeys(hits []titleHit) []core.TitleSearchKey {
 // A page asks the database about this many titles at a time: what it needs, and
 // some for those that the viewer may not see.
 const (
-	matchWindowSlack = 8
+	matchWindowSlack = 2
 	matchWindowGrow  = 4
 )
 
@@ -834,37 +834,37 @@ func compareMatches(a, b titleHit) int {
 	return compareHits(a, b)
 }
 
-// firstMatches returns the first of hits, in the order of a page, that policy,
-// about title t, admits. It asks about no more titles than that takes: with
+// firstMatches returns the first of hits, in the order of a page, that the viewer
+// may see. It asks about no more titles than that takes: with
 // nothing in memory each is a read of its own from the disk. known says which are
 // admitted where that has been asked already (countMatches). asked reports that the
 // database was asked about just these titles now; else they come from an answer
 // about all titles, and what is shown has to be asked about again.
-func (c *Catalog) firstMatches(ctx context.Context, m *titleMatches, hits []titleHit, known titleSet, filters []core.Filter, policy string, policyArgs []any, prefix int) (_ []core.TitleSearchKey, asked bool, _ error) {
+func (c *Catalog) firstMatches(ctx context.Context, m *titleMatches, hits []titleHit, known titleSet, viewer *admission, prefix int) (_ []core.TitleSearchKey, asked bool, _ error) {
 	if len(hits) == 0 || prefix <= 0 {
 		return nil, true, nil
 	}
 	if known != nil {
-		return m.searchKeys(following(hits, known, nil, prefix)), false, nil
+		return m.searchKeys(following(hits, known, nil, nil, prefix)), false, nil
 	}
 	taken := make([]titleHit, 0, min(prefix, len(hits)))
 	var last *titleHit
 	for width := prefix + matchWindowSlack; len(taken) < prefix; width *= matchWindowGrow {
-		if most := c.searchJudge.keyed(); width > most && len(hits) > most && filters != nil {
+		if most := c.searchJudge.keyed(); width > most && len(hits) > most {
 			// A viewer who may see almost none of them.
-			known, err := c.mayBeSeen(ctx, m, hits, filters, policy, policyArgs, 0)
+			known, err := viewer.seen(ctx, hits, 0)
 			if err != nil {
 				return nil, false, err
 			}
-			return m.searchKeys(following(hits, known, nil, prefix)), false, nil
+			return m.searchKeys(following(hits, known, nil, nil, prefix)), false, nil
 		}
-		next := following(hits, nil, last, width)
+		next := following(hits, nil, viewer.out, last, width)
 		ask := make([]uint32, len(next))
 		for i, hit := range next {
 			ask[i] = hit.ord
 		}
 		admitted := make(map[uint32]bool, len(next))
-		if err := c.judgeMatches(ctx, m, ask, policy, policyArgs, func(ord uint32) { admitted[ord] = true }); err != nil {
+		if err := viewer.ask(ctx, ask, func(ord uint32) { admitted[ord] = true }); err != nil {
 			return nil, false, err
 		}
 		for _, hit := range next {
@@ -881,13 +881,13 @@ func (c *Catalog) firstMatches(ctx context.Context, m *titleMatches, hits []titl
 }
 
 // following returns the width first of hits that come after last, of those in
-// known if that is given.
-func following(hits []titleHit, known titleSet, last *titleHit, width int) []titleHit {
+// known if that is given, and without those that are out.
+func following(hits []titleHit, known titleSet, out func(uint32) bool, last *titleHit, width int) []titleHit {
 	// A heap of the best so far, the worst on top: half a million titles have
 	// a word like "the", and a page shows some twenty.
 	kept := make(hitHeap, 0, min(width, len(hits)))
 	for _, hit := range hits {
-		if known != nil && !known.has(hit.ord) || last != nil && compareMatches(hit, *last) <= 0 {
+		if known != nil && !known.has(hit.ord) || out != nil && out(hit.ord) || last != nil && compareMatches(hit, *last) <= 0 {
 			continue
 		}
 		if len(kept) < width {
@@ -913,13 +913,13 @@ func (h *hitHeap) Pop() any {
 	return last
 }
 
-// allMatches returns every title found that policy admits.
-func (c *Catalog) allMatches(ctx context.Context, m *titleMatches, filters []core.Filter, policy string, policyArgs []any) ([]titleHit, error) {
+// allMatches returns every title found that the viewer may see.
+func (c *Catalog) allMatches(ctx context.Context, m *titleMatches, viewer *admission) ([]titleHit, error) {
 	hits, err := m.all(ctx)
 	if err != nil || len(hits) == 0 {
 		return nil, err
 	}
-	admitted, err := c.mayBeSeen(ctx, m, hits, filters, policy, policyArgs, 0)
+	admitted, err := viewer.seen(ctx, hits, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -948,6 +948,14 @@ func (s titleSet) has(ord uint32) bool { return s[ord>>6]&(1<<(ord&63)) != 0 }
 // judgedAtOnce is how many titles one statement judges.
 const judgedAtOnce = 2000
 
+// judgeSQL asks which titles of the list bound first policy, about title t, admits.
+func (c *Catalog) judgeSQL(policy string) string {
+	if store.DialectOf(c.db) == store.Postgres {
+		return "SELECT t.key FROM json_array_elements_text(CAST(? AS JSON)) r(value) CROSS JOIN LATERAL (SELECT t.* FROM catalog_titles t WHERE t.key=CAST(r.value AS BIGINT) AND (" + policy + ") OFFSET 0) t"
+	}
+	return "SELECT t.key FROM json_each(?) r CROSS JOIN catalog_titles t WHERE t.key=r.value AND (" + policy + ")"
+}
+
 // judgeMatches asks the database which of the titles policy admits. The policy
 // of a viewer with several libraries is tens of kilobytes: it stands in one
 // statement, whose text does not depend on the titles, so that a connection
@@ -956,11 +964,7 @@ func (c *Catalog) judgeMatches(ctx context.Context, m *titleMatches, ords []uint
 	began := time.Now()
 	defer func() { m.cost.judge, m.cost.asked = m.cost.judge+time.Since(began), m.cost.asked+len(ords) }()
 	db := c.metadataReader(ctx)
-	statement := "SELECT t.key FROM json_each(?) r CROSS JOIN catalog_titles t WHERE t.key=r.value AND (" + policy + ")"
-	if store.DialectOf(c.db) == store.Postgres {
-		statement = "SELECT t.key FROM json_array_elements_text(CAST(? AS JSON)) r(value) CROSS JOIN LATERAL (SELECT t.* FROM catalog_titles t WHERE t.key=CAST(r.value AS BIGINT) AND (" + policy + ") OFFSET 0) t"
-	}
-	statement = store.PlanOnce(db, statement)
+	statement := store.PlanOnce(db, c.judgeSQL(policy))
 	for chunk := range slices.Chunk(ords, judgedAtOnce) {
 		keys := make([]int64, len(chunk))
 		for i, ord := range chunk {
@@ -1021,7 +1025,7 @@ func (c *Catalog) nameMatches(ctx context.Context, m *titleMatches, minimum core
 	if err != nil {
 		return nil, err
 	}
-	hits, _, err := c.firstMatches(ctx, m, found, nil, nil, matchPolicy(), nil, limit)
+	hits, _, err := c.firstMatches(ctx, m, found, nil, &admission{c: c, m: m, policy: matchPolicy()}, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1098,8 +1102,8 @@ func (c *Catalog) pageNameRanks(ctx context.Context, query string, keys []core.R
 	return out, nil
 }
 
-// episodeNamesMost: a name that more episodes have than this ("Pilot", "Episode
-// 1") says nothing about their series.
+// episodeNamesMost: of a name that more episodes have than this ("Pilot", "Episode
+// 1") only those of the best known series count.
 const episodeNamesMost = 500
 
 // episodeParentMatches returns the shows of the episodes that have exactly the
@@ -1120,14 +1124,28 @@ func (c *Catalog) episodeParentMatches(ctx context.Context, query string, filter
 	if err != nil {
 		return nil, err
 	}
-	if found, err := m.all(ctx); err != nil || len(found) > episodeNamesMost {
+	found, err := m.all(ctx)
+	if err != nil || len(found) == 0 {
 		return nil, err
 	}
-	policy, args, err := c.searchRootAdmission(ctx, episodes, "t.key")
+	if len(found) > episodeNamesMost {
+		known := func(hit titleHit) int {
+			if ord, ok := m.snapshot.Find(int64(m.key(hit).Parent().Parent())); ok {
+				return m.snapshot.Rank(ord)
+			}
+			return m.snapshot.Rank(hit.ord)
+		}
+		found = slices.Clone(found)
+		slices.SortStableFunc(found, func(a, b titleHit) int { return cmp.Compare(known(b), known(a)) })
+		found = found[:episodeNamesMost]
+		slices.SortFunc(found, func(a, b titleHit) int { return cmp.Compare(a.ord, b.ord) })
+		m.hits = found
+	}
+	viewer, err := c.admissionOf(ctx, m, episodes)
 	if err != nil {
 		return nil, err
 	}
-	hits, err := c.allMatches(ctx, m, episodes, policy, args)
+	hits, err := c.allMatches(ctx, m, viewer)
 	if err != nil || len(hits) == 0 {
 		return nil, err
 	}

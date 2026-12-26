@@ -58,8 +58,9 @@ func (m *creditMatch) scored(s *searchfile.Snapshot, weight float64) float64 {
 
 // matchCredits finds the people that query names and their titles. year is set
 // when the people were found without the year the query ends in: then their
-// titles of that year count, if there are any.
-func (c *Catalog) matchCredits(ctx context.Context, m *titleMatches, query string, types []core.MediaType) (_ *creditMatches, year int, err error) {
+// titles of that year count, if there are any. inFull keeps to people of exactly
+// that name, one step in an index.
+func (c *Catalog) matchCredits(ctx context.Context, m *titleMatches, query string, types []core.MediaType, inFull bool) (_ *creditMatches, year int, err error) {
 	began := time.Now()
 	defer func() { m.cost.people += time.Since(began) }()
 	var kinds searchfile.Kind
@@ -70,9 +71,15 @@ func (c *Catalog) matchCredits(ctx context.Context, m *titleMatches, query strin
 		return nil, 0, nil
 	}
 	sq := parseSearchQuery(query)
-	people, err := c.peopleSearchMatches(ctx, sq, false)
+	find := func(sq searchQuery) ([]scoredPersonMatch, error) {
+		if inFull {
+			return c.peopleOfThatName(ctx, sq)
+		}
+		return c.peopleSearchMatches(ctx, sq, false)
+	}
+	people, err := find(sq)
 	if err == nil && len(people) == 0 && sq.yearless != nil {
-		people, err = c.peopleSearchMatches(ctx, *sq.yearless, false)
+		people, err = find(*sq.yearless)
 		year = sq.year
 	}
 	if err != nil || len(people) == 0 {
@@ -285,4 +292,56 @@ func (m *creditMatches) ofYear(year int, admit func([]uint32, func(uint32)) erro
 		m.hits = of
 	}
 	return nil
+}
+
+// creditFloor is the score that a title by its people has to reach to be on a
+// page that found, the first titles by name, would fill.
+func creditFloor(found []core.TitleSearchKey, window int) float64 {
+	if window <= 0 || len(found) < window {
+		return 0
+	}
+	last := found[window-1]
+	if sameNameGroup(last.NameRank) {
+		return math.Inf(1)
+	}
+	return last.Score
+}
+
+// joinCredits makes one list of titles found by name and titles by their people.
+func (m *titleMatches) joinCredits(found []core.TitleSearchKey, people []creditMatch) []rootSearchRank {
+	ranks := make([]rootSearchRank, 0, len(found)+len(people))
+	at := make(map[core.RatingKey]int, len(found))
+	for _, row := range found {
+		at[row.Key] = len(ranks)
+		ranks = append(ranks, rootSearchRank{key: row.Key, nameRank: row.NameRank, score: row.Score})
+	}
+	for _, credit := range people {
+		_, _, _, ceiling := personSearchBand(credit.tier)
+		key, score := core.RatingKey(m.snapshot.Key(credit.ord)), min(credit.score, ceiling)
+		if i, ok := at[key]; ok {
+			ranks[i].score = max(ranks[i].score, score)
+			continue
+		}
+		ranks = append(ranks, rootSearchRank{key: key, score: score, popularity: float64(m.snapshot.Rank(credit.ord))})
+	}
+	return ranks
+}
+
+// stillSeen leaves out what the viewer may no longer see.
+func (c *Catalog) stillSeen(viewer *admission, ranks []rootSearchRank, admit func([]uint32, func(uint32)) error) ([]rootSearchRank, error) {
+	s := viewer.m.snapshot
+	ords := make([]uint32, 0, len(ranks))
+	for _, row := range ranks {
+		if ord, ok := s.Find(int64(row.key)); ok {
+			ords = append(ords, ord)
+		}
+	}
+	seen := newTitleSet(s.Len())
+	if err := admit(ords, seen.add); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(ranks, func(row rootSearchRank) bool {
+		ord, ok := s.Find(int64(row.key))
+		return !ok || !seen.has(ord)
+	}), nil
 }

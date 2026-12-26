@@ -8,7 +8,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
-	"github.com/braedonsaunders/ether/internal/searchfile"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -38,7 +37,7 @@ func (n *matchCount) name(key core.RatingKey) (core.TitleNameRank, bool) {
 
 // countMatches counts the titles found by name, those given beside them and those
 // of the people found into page, each once.
-func (c *Catalog) countMatches(ctx context.Context, m *titleMatches, given []core.TitleSearchKey, credits *creditMatches, filters []core.Filter, policy string, policyArgs []any, wait time.Duration, page *core.CanonicalSearchPage) (*matchCount, error) {
+func (c *Catalog) countMatches(ctx context.Context, m *titleMatches, given []core.TitleSearchKey, credits *creditMatches, viewer *admission, wait time.Duration, page *core.CanonicalSearchPage) (*matchCount, error) {
 	n := &matchCount{m: m}
 	var err error
 	if n.hits, err = m.all(ctx); err != nil {
@@ -63,7 +62,7 @@ func (c *Catalog) countMatches(ctx context.Context, m *titleMatches, given []cor
 		n.admitted = newTitleSet(m.snapshot.Len())
 		return n, nil
 	}
-	if n.admitted, err = c.mayBeSeen(ctx, m, n.hits, filters, policy, policyArgs, wait); err != nil {
+	if n.admitted, err = viewer.seen(ctx, n.hits, wait); err != nil {
 		return nil, err
 	}
 	for _, hit := range n.hits {
@@ -77,39 +76,6 @@ func (c *Catalog) countMatches(ctx context.Context, m *titleMatches, given []cor
 		}
 	}
 	return n, nil
-}
-
-// plainMatches adds to seen what a viewer without limits may see of the films and
-// shows found: every dated one, but for the exceptions, which the database
-// judges. It reports false where the exceptions cannot be told.
-func (c *Catalog) plainMatches(ctx context.Context, m *titleMatches, ords []uint32, filters []core.Filter, policy string, policyArgs []any, seen titleSet) (bool, error) {
-	if len(ords) < c.searchJudge.exceptions() || policy == "" {
-		return false, nil
-	}
-	types, exceptions, exceptionArgs, ok := c.searchExceptions(ctx, filters)
-	if !ok {
-		return false, nil
-	}
-	var kinds searchfile.Kind
-	for _, typ := range types {
-		kinds |= searchKinds[string(typ)]
-	}
-	for _, ord := range ords {
-		if m.snapshot.Kind(ord)&kinds != 0 {
-			seen.add(ord)
-		}
-	}
-	var ask []uint32
-	db := c.metadataReader(ctx)
-	if err := c.readMatchKeys(ctx, m.snapshot, store.PlanOnce(db, "SELECT DISTINCT key FROM ("+exceptions+") exceptions"), exceptionArgs, func(ord uint32) {
-		if seen.has(ord) {
-			seen.remove(ord)
-			ask = append(ask, ord)
-		}
-	}); err != nil {
-		return false, err
-	}
-	return true, c.judgeMatches(ctx, m, ask, policy, policyArgs, seen.add)
 }
 
 // searchExceptions is U: the films and shows, of the types in filters, for

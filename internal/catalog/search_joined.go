@@ -132,10 +132,6 @@ func (c *Catalog) searchJoinedRanks(ctx context.Context, query string, types []c
 	if show {
 		rootTypes = append(rootTypes, core.TypeShow)
 	}
-	policy, values, err := c.searchRootAdmission(ctx, filters, "t.key")
-	if err != nil {
-		return nil, nil, false, err
-	}
 	_, local := localSearchScope(ctx)
 	var matchErr error
 	probe := func(text string) []core.RatingKey {
@@ -147,7 +143,12 @@ func (c *Catalog) searchJoinedRanks(ctx context.Context, query string, types []c
 			matchErr = err
 			return nil
 		}
-		hits, err := c.allMatches(ctx, m, filters, policy, values)
+		viewer, err := c.admissionOf(ctx, m, filters)
+		if err != nil {
+			matchErr = err
+			return nil
+		}
+		hits, err := c.allMatches(ctx, m, viewer)
 		if err != nil {
 			matchErr = err
 			return nil

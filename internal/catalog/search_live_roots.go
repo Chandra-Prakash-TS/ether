@@ -120,7 +120,7 @@ func (c *Catalog) hasExactStoredRoot(ctx context.Context, query searchQuery, typ
 	if err != nil || len(m.arms) == 0 {
 		return false, err
 	}
-	visible, args, err := c.searchRootAdmission(ctx, filters, "t.key")
+	viewer, err := c.admissionOf(ctx, m, filters)
 	if err != nil {
 		return false, err
 	}
@@ -128,7 +128,7 @@ func (c *Catalog) hasExactStoredRoot(ctx context.Context, query searchQuery, typ
 	if err != nil {
 		return false, err
 	}
-	found, _, err := c.firstMatches(ctx, m, hits, nil, filters, visible, args, 1)
+	found, _, err := c.firstMatches(ctx, m, hits, nil, viewer, 1)
 	return len(found) > 0, err
 }
 

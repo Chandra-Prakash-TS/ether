@@ -20,6 +20,7 @@ type Snapshot struct {
 	year   []uint16
 	rank   []uint16
 	series []int64
+	rating []uint8
 	words  *vocabulary
 	names  uint64 // another number for other names or ordinals
 }
@@ -41,6 +42,7 @@ func (s *Snapshot) Kind(ord uint32) Kind    { return s.kind[ord] }
 func (s *Snapshot) Year(ord uint32) int     { return int(s.year[ord]) }
 func (s *Snapshot) Rank(ord uint32) int     { return int(s.rank[ord]) }
 func (s *Snapshot) Series(ord uint32) int64 { return s.series[ord] }
+func (s *Snapshot) Rating(ord uint32) int   { return int(s.rating[ord]) }
 
 // Find returns the ordinal of key.
 func (s *Snapshot) Find(key int64) (uint32, bool) {
@@ -50,10 +52,11 @@ func (s *Snapshot) Find(key int64) (uint32, bool) {
 
 // Bytes is about how much memory the snapshot takes.
 func (s *Snapshot) Bytes() int {
-	return len(s.keys)*(8+1+2+2+8) + len(s.words.text) + len(s.words.masks)*(4+1+4+4)
+	return len(s.keys)*(8+1+2+2+8+1) + len(s.words.text) + len(s.words.masks)*(4+1+4+4)
 }
 
 func small(n int) uint16 { return uint16(min(max(n, 0), 1<<16-1)) }
+func tiny(n int) uint8   { return uint8(min(max(n, 0), 1<<8-1)) }
 
 // changed is one column of s after the changes, or the column itself.
 func changed[T comparable](s *Snapshot, column []T, changes []Title, value func(Title) T) []T {
@@ -90,11 +93,12 @@ func (s *Snapshot) with(changes []Title, words *vocabulary, namesMoved bool) *Sn
 		out.year = changed(s, s.year, changes, func(t Title) uint16 { return small(t.Year) })
 		out.rank = changed(s, s.rank, changes, func(t Title) uint16 { return small(t.Rank) })
 		out.series = changed(s, s.series, changes, func(t Title) int64 { return t.Series })
+		out.rating = changed(s, s.rating, changes, func(t Title) uint8 { return tiny(t.Rating) })
 		return out
 	}
 	n := len(s.keys) + len(changes)
 	out.keys, out.kind, out.year = make([]int64, 0, n), make([]Kind, 0, n), make([]uint16, 0, n)
-	out.rank, out.series = make([]uint16, 0, n), make([]int64, 0, n)
+	out.rank, out.series, out.rating = make([]uint16, 0, n), make([]int64, 0, n), make([]uint8, 0, n)
 	at := 0
 	copyTo := func(end int) {
 		out.keys = append(out.keys, s.keys[at:end]...)
@@ -102,6 +106,7 @@ func (s *Snapshot) with(changes []Title, words *vocabulary, namesMoved bool) *Sn
 		out.year = append(out.year, s.year[at:end]...)
 		out.rank = append(out.rank, s.rank[at:end]...)
 		out.series = append(out.series, s.series[at:end]...)
+		out.rating = append(out.rating, s.rating[at:end]...)
 		at = end
 	}
 	for _, t := range changes {
@@ -116,6 +121,7 @@ func (s *Snapshot) with(changes []Title, words *vocabulary, namesMoved bool) *Sn
 			out.year = append(out.year, small(t.Year))
 			out.rank = append(out.rank, small(t.Rank))
 			out.series = append(out.series, t.Series)
+			out.rating = append(out.rating, tiny(t.Rating))
 		}
 	}
 	copyTo(len(s.keys))

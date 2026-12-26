@@ -220,12 +220,11 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		return page, err
 	}
 	matches := titleMatchesFrom(ctx)
-	var matchPolicySQL string
-	var matchPolicyArgs []any
+	var viewer *admission
 	var credits *creditMatches
 	var admit func([]uint32, func(uint32)) error
 	if matches != nil {
-		if matchPolicySQL, matchPolicyArgs, err = c.searchRootAdmission(ctx, filters, "t.key"); err != nil {
+		if viewer, err = c.admissionOf(ctx, matches, filters); err != nil {
 			return page, err
 		}
 		perftrace.CatalogueBranchPhase(ctx, "credit_candidates")
@@ -233,14 +232,27 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		for _, filter := range filters {
 			types = append(types, filter.Type)
 		}
-		found, year, err := c.matchCredits(ctx, matches, query, types)
+		inFull := false
+		if order.NoTotal && order.Sort == "" && anchor == 0 && limit > 0 && len(keys) == 0 && len(parseSearchQuery(query).words) == 1 {
+			// Where titles of that name fill the page and nobody counts, only the
+			// people of exactly that name can still be on it.
+			hits, err := matches.all(ctx)
+			if err != nil {
+				return page, err
+			}
+			window := pagePrefix(offset, limit)
+			first, _, err := c.firstMatches(ctx, matches, hits, nil, viewer, window)
+			if err != nil {
+				return page, err
+			}
+			_, _, _, partial := personSearchBand(personTierWord)
+			inFull = creditFloor(first, window) > partial+creditAffinity
+		}
+		found, year, err := c.matchCredits(ctx, matches, query, types, inFull)
 		if err != nil {
 			return page, err
 		}
-		asked := matches
-		admit = func(ords []uint32, admit func(uint32)) error {
-			return c.judgeMatches(ctx, asked, ords, matchPolicySQL, matchPolicyArgs, admit)
-		}
+		admit = func(ords []uint32, take func(uint32)) error { return viewer.ask(ctx, ords, take) }
 		// Like a search for people alone, prefer the requested year only when
 		// the viewer may see one of its titles.
 		if err := found.ofYear(year, admit); err != nil {
@@ -328,7 +340,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 			if err != nil {
 				return err
 			}
-			if found, asked, err = c.firstMatches(ctx, matches, hits, known, filters, matchPolicySQL, matchPolicyArgs, window); err != nil {
+			if found, asked, err = c.firstMatches(ctx, matches, hits, known, viewer, window); err != nil {
 				return err
 			}
 		} else if known != nil {
@@ -338,21 +350,14 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 			}
 			found = matches.searchKeys(admittedHits(hits, known))
 		} else {
-			hits, err := c.allMatches(ctx, matches, filters, matchPolicySQL, matchPolicyArgs)
+			hits, err := c.allMatches(ctx, matches, viewer)
 			if err != nil {
 				return err
 			}
 			found = matches.searchKeys(hits)
 		}
 		var err error
-		// Behind a full page of better titles no filmography is needed.
-		floor := 0.0
-		if window > 0 && len(found) == window {
-			if floor = found[window-1].Score; sameNameGroup(found[window-1].NameRank) {
-				floor = math.Inf(1)
-			}
-		}
-		if credited, err = c.firstCredits(ctx, credits, window, floor, admit); err != nil {
+		if credited, err = c.firstCredits(ctx, credits, window, creditFloor(found, window), admit); err != nil {
 			return err
 		}
 		source, err := c.rankSource(append(found, given...))
@@ -436,6 +441,31 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		sql := prefix + ", admitted AS (" + union + ")"
 		return sql + ", eligible AS (SELECT admitted.*,credit_score AS eligible_credit_score FROM admitted) "
 	}
+	// fromMemory puts the titles found by name and by their people in order
+	// without the database, where nothing else is asked for: then only titles that
+	// are shown are read. The first title is number start.
+	fromMemory := func(start, count int) (_ []rootSearchRank, ok bool, _ error) {
+		if matches == nil || order.Sort != "" || anchor != 0 || len(given)+len(pluginRanks) != 0 || count <= 0 ||
+			credits != nil && core.SearchAffinity(ctx) != nil && core.CatalogViewerID(ctx) > 0 {
+			return nil, false, nil
+		}
+		hits, err := matches.all(ctx)
+		if err != nil {
+			return nil, true, err
+		}
+		window := start + min(count, math.MaxInt-start)
+		found, _, err := c.firstMatches(ctx, matches, hits, known, viewer, window)
+		if err != nil {
+			return nil, true, err
+		}
+		people, err := c.firstCredits(ctx, credits, window, creditFloor(found, window), admit)
+		if err != nil {
+			return nil, true, err
+		}
+		ranks := matches.joinCredits(found, people)
+		slices.SortFunc(ranks, compareRootSearchRank)
+		return ranks[min(start, len(ranks)):min(window, len(ranks))], true, nil
+	}
 	match := " FROM eligible r"
 	db := c.metadataReader(ctx)
 	var pivot int64
@@ -480,10 +510,17 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		if len(liveRanks) > 0 {
 			sqlOffset, sqlLimit = 0, more+min(start+len(outside), math.MaxInt-more)
 		}
-		if err := setPageRank(true, len(outside)+1); err != nil {
-			return page, err
-		}
+		ranks := false
 		readPage := func() ([]rootSearchRank, error) {
+			if stored, ok, err := fromMemory(sqlOffset, sqlLimit); ok {
+				return mergeSearchRanks(stored, liveRanks, outside, order, offset, more), err
+			}
+			if !ranks {
+				if err := setPageRank(true, len(outside)+1); err != nil {
+					return nil, err
+				}
+				ranks = true
+			}
 			scoredSQL, bind, err := c.storedSearchScored(ctx, order, now, pivot, admitted, nativeAdmitted, hasCredits, args, policyArgs, pluginRanks)
 			if err != nil {
 				return nil, err
@@ -533,11 +570,23 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 					return page, err
 				}
 				hits = slices.DeleteFunc(slices.Clone(hits), func(hit titleHit) bool { return !hit.named })
-				if named, _, err = c.firstMatches(ctx, matches, hits, nil, filters, matchPolicySQL, matchPolicyArgs, 1); err != nil {
+				if named, _, err = c.firstMatches(ctx, matches, hits, nil, viewer, 1); err != nil {
 					return page, err
 				}
 				for i := range named {
 					named[i].Score = 1
+				}
+			}
+			page.Named = len(named) > 0
+			if credits != nil && !page.Named {
+				var ords []uint32
+				for _, credit := range credits.hits {
+					if credit.tier >= personTierNearExact {
+						ords = append(ords, credit.ord)
+					}
+				}
+				if err := admit(ords, func(uint32) { page.Named = true }); err != nil {
+					return page, err
 				}
 			}
 			source, err := c.rankSource(append(named, given...))
@@ -554,11 +603,12 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 			probe := admitted("CAST(0 AS DOUBLE PRECISION)", "0.0", "0", "''", "''", "0", true, false) +
 				"SELECT CASE WHEN EXISTS(SELECT 1" + match +
 				" WHERE r.name_rank>0 OR r.native_score>=0.83 OR r.eligible_credit_score>=0.83) THEN 1 ELSE 0 END"
-			var found int
-			if err := store.ScanReadWithoutJIT(ctx, db, store.PlanOnce(db, probe), probeArgs, &found); err != nil {
-				return page, err
+			if found := 0; !page.Named && len(given)+len(pluginRanks) > 0 {
+				if err := store.ScanReadWithoutJIT(ctx, db, store.PlanOnce(db, probe), probeArgs, &found); err != nil {
+					return page, err
+				}
+				page.Named = found != 0
 			}
-			page.Named = found != 0
 		}
 		if leading != nil {
 			perftrace.CatalogueBranchPhase(ctx, "leading_results")
@@ -600,7 +650,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		if anchor == 0 && order.Sort == "" && limit > 0 && len(given) == 0 && leading == nil {
 			wait = cmp.Or(order.TotalWait, viewerSetWait)
 		}
-		count, err := c.countMatches(ctx, matches, given, credits, filters, matchPolicySQL, matchPolicyArgs, wait, &page)
+		count, err := c.countMatches(ctx, matches, given, credits, viewer, wait, &page)
 		if errors.Is(err, errTotalLater) {
 			// The page now, and that there are more of them.
 			order.NoTotal = true
@@ -738,33 +788,21 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		return page, nil
 	}
 	perftrace.CatalogueBranchPhase(ctx, "page_rank")
-	if matches != nil && len(liveRanks)+len(given)+len(pluginRanks) == 0 && credits == nil && order.Sort == "" {
-		// Only titles found by name, in their own order: any page of them is
-		// taken from memory, and the database is asked about this page.
-		hits, err := matches.all(ctx)
-		if err != nil {
-			return page, err
-		}
-		start := max(0, offset)
-		shown := following(hits, known, nil, start+min(limit, math.MaxInt-start))
-		shown = shown[min(start, len(shown)):]
-		ords := make([]uint32, len(shown))
-		for i, hit := range shown {
-			ords[i] = hit.ord
-		}
-		seen := newTitleSet(matches.snapshot.Len())
-		if err := admit(ords, seen.add); err != nil {
-			return page, err
-		}
-		ranked := make([]rootSearchRank, 0, len(shown))
-		for _, row := range matches.searchKeys(admittedHits(shown, seen)) {
-			ranked = append(ranked, rootSearchRank{key: row.Key, nameRank: row.NameRank, score: row.Score})
-		}
-		return c.hydrateSearchRanks(ctx, query, page, ranked)
-	}
 	sqlOffset, sqlLimit := max(0, offset), limit
 	if len(liveRanks) > 0 {
 		sqlOffset, sqlLimit = 0, limit+min(max(0, offset)+len(outside), math.MaxInt-limit)
+	}
+	if stored, ok, err := fromMemory(sqlOffset, sqlLimit); ok {
+		if err != nil {
+			return page, err
+		}
+		if known != nil {
+			// They come from an answer about all titles: ask about these now.
+			if stored, err = c.stillSeen(viewer, stored, admit); err != nil {
+				return page, err
+			}
+		}
+		return c.hydrateSearchRanks(ctx, query, page, mergeSearchRanks(stored, liveRanks, outside, order, offset, limit))
 	}
 	if err := setPageRank(true, len(outside)); err != nil {
 		return page, err

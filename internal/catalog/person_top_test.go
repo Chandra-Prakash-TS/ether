@@ -152,7 +152,7 @@ func TestPersonTitlesAreOrderedWithoutReadingAny(t *testing.T) {
 			if strings.Contains(q.SQL, "catalog_rank") {
 				t.Errorf("the popularity of all titles is read: %s", q.SQL)
 			}
-			if strings.Contains(q.SQL, "catalog_titles t WHERE t.key=w.id") {
+			if strings.Contains(q.SQL, "t.popularity FROM wanted w") {
 				titles += q.Rows
 			}
 		}

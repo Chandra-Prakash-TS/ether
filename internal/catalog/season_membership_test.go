@@ -11,9 +11,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
 
-// TMDB joins season 3 into season 2. The episode of the old season stays behind and is
-// there twice, as in v0.4.1. That is known: leaving it out took watched episodes away that
-// stand nowhere else. Joining them properly has to carry the watched mark over.
+// TMDB joins season 3 into season 2. The episode of the old season stays behind: the series
+// doesn't list it, but the library does, and there it is twice, as in v0.4.1. That is known:
+// leaving it out took watched episodes away that stand nowhere else. Joining them properly
+// has to carry the watched mark over.
 func TestEpisodeOfAJoinedSeasonStays(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
@@ -51,7 +52,7 @@ func TestEpisodeOfAJoinedSeasonStays(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	assert := func(want []int) {
+	assert := func(listed, want []int) {
 		t.Helper()
 		seasons, err := c.Children(ctx, show.Key)
 		if err != nil {
@@ -70,8 +71,8 @@ func TestEpisodeOfAJoinedSeasonStays(t *testing.T) {
 			for _, title := range titles {
 				got = append(got, title.Season)
 			}
-			if !slices.Equal(got, want) {
-				t.Fatalf("%s has seasons %v, want %v", label, got, want)
+			if !slices.Equal(got, listed) {
+				t.Fatalf("%s has seasons %v, want %v", label, got, listed)
 			}
 		}
 		layout, err := c.EpisodeLayout(ctx, show.Key)
@@ -100,7 +101,7 @@ func TestEpisodeOfAJoinedSeasonStays(t *testing.T) {
 			t.Fatalf("next episode: %+v %v", next, err)
 		}
 	}
-	assert([]int{0, 1, 2, 3})
+	assert([]int{0, 1, 2, 3}, []int{0, 1, 2, 3})
 	var available tmdb.TVDetails
 	available.ID, available.NumberOfSeasons = tmdbID, 2
 	available.Seasons = []tmdb.SeasonSummary{
@@ -112,7 +113,10 @@ func TestEpisodeOfAJoinedSeasonStays(t *testing.T) {
 	if err := c.storeShowDetails(ctx, refreshed, &available); err != nil {
 		t.Fatal(err)
 	}
-	assert([]int{0, 1, 2, 3})
+	assert([]int{0, 1, 2}, []int{0, 1, 2, 3})
+	if season, err := c.localDetail(ctx, core.SeasonKey(tmdbID, 3)); err != nil || season.ChildCount != 1 {
+		t.Fatalf("the old season doesn't open from its episode: %+v %v", season, err)
+	}
 
 	stored, err := c.StoredTitle(ctx, orphan)
 	if err != nil || stored.Key != orphan || stored.IDs.TMDB != 533 {
@@ -125,7 +129,8 @@ func TestEpisodeOfAJoinedSeasonStays(t *testing.T) {
 }
 
 // One season has a row, and the episodes of seasons 5 to 9 have none. They were watched, and
-// the series was read since. v0.4.1 lists them.
+// the series was read since. v0.4.1 has them in the library and as the next one, but not
+// among the series' seasons.
 func TestWatchedEpisodesWithoutASeasonRowStay(t *testing.T) {
 	ctx := t.Context()
 	db := store.OpenTest(t)
@@ -180,8 +185,8 @@ func TestWatchedEpisodesWithoutASeasonRowStay(t *testing.T) {
 		for _, title := range titles {
 			got = append(got, title.Season)
 		}
-		if !slices.Equal(got, want) {
-			t.Errorf("%s: seasons %v, want %v", name, got, want)
+		if !slices.Equal(got, []int{1}) { // TMDB has no other, and each opens from its episodes
+			t.Errorf("%s: seasons %v, want only 1", name, got)
 		}
 	}
 	filter := core.Filter{EpisodeShowKey: show.Key}

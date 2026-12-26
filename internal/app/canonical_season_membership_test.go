@@ -210,6 +210,21 @@ func TestMountedCanonicalSeasonMembershipKeepsContinueOnCurrentSeasons(t *testin
 	assertItems("jellyfin", "/Shows/"+guid+"/Episodes?SeasonId="+ids.RatingKeyGUID(season), watchedSeason)
 	assertItems("vela", "/vela/v0/titles/"+ids.RatingKeyGUID(season)+"/children", watchedSeason)
 
+	// The old seasons aren't listed, but whoever comes from one of their episodes gets there.
+	joined := core.SeasonKey(tmdbID, 19)
+	var joinedEpisodes []core.RatingKey
+	for number := 1; number <= counts[19]; number++ {
+		joinedEpisodes = append(joinedEpisodes, core.EpisodeKey(tmdbID, 19, number))
+	}
+	assertItems("plex", "/library/metadata/"+joined.String(), []core.RatingKey{joined})
+	assertItems("plex", "/library/metadata/"+joined.String()+"/children", joinedEpisodes)
+	assertItems("jellyfin", "/Shows/"+guid+"/Episodes?SeasonId="+ids.RatingKeyGUID(joined), joinedEpisodes)
+	assertItems("vela", "/vela/v0/titles/"+ids.RatingKeyGUID(joined)+"/children", joinedEpisodes)
+	for protocol, path := range map[core.Protocol]string{"jellyfin": "/Items/", "vela": "/vela/v0/titles/"} {
+		var opened any
+		get(protocol, path+ids.RatingKeyGUID(joined), &opened)
+	}
+
 	readContinue := func(want []core.RatingKey) {
 		t.Helper()
 		assertItems("plex", "/hubs/continueWatching/items?count=20", want)
@@ -242,6 +257,8 @@ func TestMountedCanonicalSeasonMembershipKeepsContinueOnCurrentSeasons(t *testin
 	if err := a.state.ScrobbleMany(ctx, viewer.ID, watchedSeason); err != nil {
 		t.Fatal(err)
 	}
-	readContinue(nil)
-	readContinue(nil)
+	// The series goes on with the next stored episode.
+	next = []core.RatingKey{core.EpisodeKey(tmdbID, 19, 1)}
+	readContinue(next)
+	readContinue(next)
 }

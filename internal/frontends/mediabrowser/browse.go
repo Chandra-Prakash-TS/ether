@@ -2235,6 +2235,11 @@ func (i *instance) selectSeasonID(r *http.Request, viewer *frontend.Viewer, show
 		return nil, frontend.ErrNotFound
 	}
 	title, ok := i.storedListTitle(r, viewer, key)
+	if !ok && viewer != nil {
+		// Of a season without a row only its episodes are stored. /Items opens it, too.
+		detail, err := i.host.Experience.Item(frontend.WithNoContainerExpand(r.Context()), frontend.ItemRequest{Viewer: viewer, Device: device(r), Key: key})
+		title, ok = detail.Title, err == nil && detail.Title.Key == key
+	}
 	// Swiftfin sends the season id as the path id too
 	// (/Shows/{seasonId}/Episodes?seasonId={seasonId}); Jellyfin answers from
 	// SeasonId alone, so accept the season itself in place of its series.

@@ -257,6 +257,24 @@ func (c *Catalog) showSeasonsFromMirror(ctx context.Context, show *core.Title, i
 	return merged, len(derived) > 0, nil
 }
 
+// listedSeason leaves out the episodes of a season TMDB no longer has: each season it has
+// stands here with a row, and this one has none. TMDB joined it with another, where the
+// episodes stand, too. The series doesn't list it, as in v0.4.1, but it opens from its
+// episodes, and those stay in the library and go on as the next one. Its argument is the
+// series' key.
+func (c *Catalog) listedSeason(alias string) string {
+	ep := alias + "."
+	return `
+		AND (` + ep + `season=0 OR ` + ep + `manual_type<>'' OR ` + ep + `attached_source<>0
+		  OR EXISTS (SELECT 1 FROM catalog_titles s WHERE s.show_key=` + ep + `show_key AND s.season=` + ep + `season AND s.type='season' LIMIT 1 OFFSET 0)
+		  OR NOT EXISTS (
+			SELECT 1 FROM catalog_titles show WHERE show.key=? AND show.type='show'
+			  AND show.detail=1 AND show.tmdb_id>0 AND show.manual_type='' AND show.child_count>0
+			  AND show.child_count=(SELECT COUNT(*) FROM catalog_titles summary` + c.indexedBy("catalog_titles_show_seasons") + `
+				WHERE summary.show_key=show.key AND summary.type='season' AND summary.season>0
+				  AND summary.key<3900000000000000 AND summary.tmdb_id>0 AND summary.manual_type='')))`
+}
+
 // Legacy mirrors can have episodes without a season row. Build the missing
 // season metadata in memory, using the same release and pin gates as its
 // episode page. A stored season row remains authoritative.
@@ -274,6 +292,9 @@ func (c *Catalog) seasonsFromStoredEpisodes(ctx context.Context, show core.Title
 	if season != nil {
 		query += ` AND ep.season=?`
 		args = append(args, *season)
+	} else {
+		query += c.listedSeason("ep")
+		args = append(args, show.Key)
 	}
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query+` GROUP BY ep.season ORDER BY ep.season`, args...)
 	if err != nil {

@@ -88,6 +88,8 @@ type searchFile struct {
 	// doubtful are the titles, ascending, in which the file may be ahead of the database
 	// (readDoubtfulTitles), and nil when there are none.
 	doubtful  atomic.Pointer[[]int64]
+	asked     atomic.Int64 // when somebody last searched
+	stoodBack bool         // mu; the work of this look has waited for people
 	released  atomic.Int64 // the journal before this position is not needed any more
 	lap       peopleLap    // mu
 	closed    bool         // mu
@@ -141,6 +143,7 @@ func (c *Catalog) namesIndex(ctx context.Context) (*searchfile.Index, error) {
 	if f.held.Load() {
 		return nil, nil
 	}
+	f.asked.Store(time.Now().UnixNano())
 	if ix := f.index.Load(); ix != nil {
 		return c.sayWhetherWhole(ctx, ix), nil
 	}
@@ -225,6 +228,7 @@ func (c *Catalog) startSearchFile(ctx context.Context) {
 		defer f.answersNow()
 		ctx, cancel := c.publicationLifecycleContext(ctx)
 		defer cancel()
+		ctx = behindSearches(ctx, standsBack{searchFillStandsBack, searchFillStandsBack})
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.index.Load() != nil || f.closed {
@@ -370,6 +374,12 @@ func (c *Catalog) fillSearchFile(ctx context.Context, ix *searchfile.Index) erro
 		return err
 	}
 	return ix.Fill(ctx, searchfile.State{Word: word, Next: newSearchWord(), Applied: position}, series, func(ctx context.Context, after int64) ([]searchfile.Title, error) {
+		if f.index.Load() != nil {
+			// It answers with a part already. Before that, searches wait for this.
+			if err := c.letSearchesPass(ctx); err != nil {
+				return nil, err
+			}
+		}
 		for {
 			titles, last, err := c.readSearchTitles(ctx, "t.key>? ORDER BY t.key LIMIT ?", after, searchFillBatch)
 			if err != nil || last == 0 || len(titles) > 0 {
@@ -430,19 +440,25 @@ func (c *Catalog) resumeSearchFile(ctx context.Context, ix *searchfile.Index) er
 
 // readDoubtfulTitles reads again what the file wrote since it took its word, where the
 // database may have been put back to a time before.
-func (c *Catalog) readDoubtfulTitles(ctx context.Context, ix *searchfile.Index) error {
+func (c *Catalog) readDoubtfulTitles(ctx context.Context, ix *searchfile.Index) (done bool, err error) {
 	f := &c.searchFile
 	written := f.doubtful.Load()
 	if written == nil {
-		return nil
+		return true, nil
 	}
-	for chunk := range slices.Chunk(*written, searchFollowBatch) {
-		if err := c.applySearchChanges(ctx, ix, chunk, ix.State().Applied); err != nil {
-			return err
+	for left := *written; len(left) > 0; {
+		some := left[:min(len(left), atOnce(ctx, searchFollowBatch))]
+		if err := c.applySearchChanges(ctx, ix, some, ix.State().Applied); err != nil {
+			return false, err
+		}
+		left = left[len(some):]
+		f.doubtful.Store(&left)
+		if len(left) > 0 && !c.goOn() {
+			return false, nil
 		}
 	}
 	f.doubtful.Store(nil)
-	return nil
+	return true, nil
 }
 
 // readSearchTitles reads titles as the file keeps them, and the last key read. Of an
@@ -556,12 +572,22 @@ func (c *Catalog) applySearchChanges(ctx context.Context, ix *searchfile.Index, 
 		titleKeys[i] = core.RatingKey(key)
 	}
 	var titles []searchfile.Title
-	if len(keys) > 0 {
-		in, args := c.keyMembership("t.key", false, titleKeys)
-		var err error
-		if titles, _, err = c.readSearchTitles(ctx, in, args...); err != nil {
+	var people []searchfile.Person
+	for step := range slices.Chunk(titleKeys, searchStep) {
+		if err := c.letSearchesPass(ctx); err != nil {
 			return err
 		}
+		in, args := c.keyMembership("t.key", false, step)
+		read, _, err := c.readSearchTitles(ctx, in, args...)
+		if err != nil {
+			return err
+		}
+		titles = append(titles, read...)
+		some, err := c.newPeopleOf(ctx, ix, step)
+		if err != nil {
+			return err
+		}
+		people = append(people, some...)
 	}
 	found := make(map[int64]bool, len(titles))
 	series := map[int64]bool{}
@@ -579,7 +605,7 @@ func (c *Catalog) applySearchChanges(ctx context.Context, ix *searchfile.Index, 
 		}
 	}
 	delete(series, 0)
-	batch := searchfile.Batch{Titles: titles, Applied: applied}
+	batch := searchfile.Batch{Titles: titles, People: people, Applied: applied}
 	if len(series) > 0 {
 		ids := make([]int64, 0, len(series))
 		for id := range series {
@@ -589,10 +615,6 @@ func (c *Catalog) applySearchChanges(ctx context.Context, ix *searchfile.Index, 
 		if batch.Series, err = c.searchSeries(ctx, ids); err != nil {
 			return err
 		}
-	}
-	var err error
-	if batch.People, err = c.newPeopleOf(ctx, ix, titleKeys); err != nil {
-		return err
 	}
 	// Before a search can see them. Once too often costs nothing.
 	c.searchFile.changed.add(keys)
@@ -615,7 +637,10 @@ func (f *searchFile) inDoubt() func(core.RatingKey) bool {
 // followSearchChanges brings the file up to the journal, at most limit titles,
 // and reports whether it has come to its end. The caller holds searchFile.mu.
 func (c *Catalog) followSearchChanges(ctx context.Context, ix *searchfile.Index, limit int) (bool, error) {
-	if err := c.readDoubtfulTitles(ctx, ix); err != nil {
+	if err := c.newTitlesFirst(ctx, ix); err != nil {
+		return false, err
+	}
+	if done, err := c.readDoubtfulTitles(ctx, ix); err != nil || !done {
 		return false, err
 	}
 	if store.DialectOf(c.db) == store.Postgres {
@@ -623,7 +648,7 @@ func (c *Catalog) followSearchChanges(ctx context.Context, ix *searchfile.Index,
 	}
 	from := ix.State().Applied
 	for limit > 0 {
-		page := min(limit, searchFollowBatch)
+		page := min(limit, atOnce(ctx, searchFollowBatch))
 		rows, err := c.db.QueryContext(ctx, `SELECT key,seq FROM `+titleChangesTable+` WHERE seq>=? ORDER BY seq LIMIT ?`, from, page)
 		if err != nil {
 			return false, err
@@ -646,7 +671,9 @@ func (c *Catalog) followSearchChanges(ctx context.Context, ix *searchfile.Index,
 		if len(changes) < page {
 			return true, nil
 		}
-		limit -= len(changes)
+		if limit -= len(changes); !c.goOn() {
+			return false, nil
+		}
 	}
 	return false, nil
 }
@@ -662,7 +689,7 @@ func (c *Catalog) followPostgresSearchChanges(ctx context.Context, ix *searchfil
 		round.open, round.next, round.after = true, next, 0
 	}
 	for limit > 0 {
-		page := min(limit, searchFollowBatch)
+		page := min(limit, atOnce(ctx, searchFollowBatch))
 		rows, err := c.db.QueryContext(ctx, `SELECT key,seq FROM `+titleChangesTable+` WHERE seq>=? AND key>? ORDER BY key LIMIT ?`, from, round.after, page)
 		if err != nil {
 			return false, err
@@ -691,7 +718,9 @@ func (c *Catalog) followPostgresSearchChanges(ctx context.Context, ix *searchfil
 		}
 		if !last {
 			round.after = changes[len(changes)-1].key
-			limit -= page
+			if limit -= page; !c.goOn() {
+				return false, nil
+			}
 			continue
 		}
 		round.open = false
@@ -750,6 +779,9 @@ func (c *Catalog) catchUpSearch(ctx context.Context, ix *searchfile.Index) error
 // compareSearchSeries finds the series whose name alone changed: the journal
 // notes films, not names of series.
 func (c *Catalog) compareSearchSeries(ctx context.Context, ix *searchfile.Index) error {
+	if err := c.letSearchesPass(ctx); err != nil {
+		return err
+	}
 	now, err := c.searchSeries(ctx, nil)
 	if err != nil {
 		return err
@@ -784,7 +816,7 @@ func (c *Catalog) RunSearchFile(ctx context.Context) {
 	tick := time.NewTicker(searchLookEvery)
 	defer tick.Stop()
 	for {
-		c.keepSearchFile(ctx, time.Now())
+		c.keepSearchFile(behindSearches(ctx, standsBack{searchStandsBack, searchNewStandsBack}), time.Now())
 		select {
 		case <-ctx.Done():
 			// What is in memory is kept for the next start.
@@ -825,6 +857,7 @@ func (c *Catalog) keepSearchFile(ctx context.Context, now time.Time) {
 	if f.index.Load() != ix {
 		return
 	}
+	f.stoodBack = false
 	if err := c.lookAtSearchChanges(ctx, ix, now); err != nil {
 		c.searchFileFailed(ctx, ix, now, err)
 		return
@@ -884,7 +917,7 @@ func (c *Catalog) lookAtSearchChanges(ctx context.Context, ix *searchfile.Index,
 func (c *Catalog) settleSearchFile(ctx context.Context, ix *searchfile.Index, save bool) error {
 	f := &c.searchFile
 	// With a new word the file forgets which they are.
-	if err := c.readDoubtfulTitles(ctx, ix); err != nil {
+	if done, err := c.readDoubtfulTitles(ctx, ix); err != nil || !done {
 		return err
 	}
 	if save {

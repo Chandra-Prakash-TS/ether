@@ -62,10 +62,13 @@ type peopleLap struct {
 // lookAtPeople is one turn. The caller holds searchFile.mu.
 func (c *Catalog) lookAtPeople(ctx context.Context, ix *searchfile.Index) error {
 	lap := &c.searchFile.lap
+	if !lap.going && !lap.wanted {
+		return nil
+	}
+	if err := c.letSearchesPass(ctx); err != nil {
+		return err
+	}
 	if !lap.going {
-		if !lap.wanted {
-			return nil
-		}
 		*lap = peopleLap{going: true, next: lap.next}
 		if c.searchFile.onDisk {
 			var last int64
@@ -193,6 +196,9 @@ func (c *Catalog) newPeopleOf(ctx context.Context, ix *searchfile.Index, keys []
 	}
 	var people []searchfile.Person
 	for chunk := range slices.Chunk(ids, 500) {
+		if err := c.letSearchesPass(ctx); err != nil {
+			return nil, err
+		}
 		persons := make([]core.RatingKey, len(chunk))
 		for i, id := range chunk {
 			persons[i] = core.RatingKey(id)

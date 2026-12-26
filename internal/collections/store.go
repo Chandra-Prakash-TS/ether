@@ -690,6 +690,7 @@ func (s *Service) deleteRowTx(ctx context.Context, id int64, prunePages bool) er
 }
 
 func (s *Service) deleteMatchingRowTx(ctx context.Context, id int64, prunePages bool, expected *specRow) error {
+	s.readAhead(ctx, id, nil, nil, nil)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -781,6 +782,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 			}
 		}
 	}
+	s.readAhead(ctx, id, keys, unshared, save.sortKeys)
 	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return time.Time{}, nil, err

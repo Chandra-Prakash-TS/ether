@@ -315,7 +315,9 @@ func (s *Service) applyMemberPlan(ctx context.Context, tx *sql.Tx, id int64, pla
 }
 
 // readMemberRows reads a collection's stored members in position order.
-func readMemberRows(ctx context.Context, tx *sql.Tx, id int64) ([]memberRow, error) {
+func readMemberRows(ctx context.Context, tx interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, id int64) ([]memberRow, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT pos,key,shared,sort_key FROM collections_members WHERE spec_id=? ORDER BY pos`, id)
 	if err != nil {
 		return nil, err

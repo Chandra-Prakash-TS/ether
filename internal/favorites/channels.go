@@ -54,6 +54,9 @@ func (s *Service) SyncPlexChannels(ctx context.Context, viewer *core.User, ids [
 	if err != nil || active == nil || active.ID != viewer.ID {
 		return ErrForbidden
 	}
+	if err := s.storeWaiting(ctx, viewer.ID); err != nil {
+		return err
+	}
 	desired := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		if valid(Subject{Kind: KindChannel, ID: id}) {

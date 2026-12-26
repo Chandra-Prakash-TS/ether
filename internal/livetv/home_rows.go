@@ -176,7 +176,7 @@ func (s *Service) favoriteHomeIDs(ctx context.Context, u *core.User) ([]string, 
 		return nil, nil
 	}
 	return reqmemo.Do(ctx, "livetv-home-favourites:"+strconv.FormatInt(u.ID, 10), func() ([]string, error) {
-		return favorites.ChannelIDs(ctx, s.o.DB, u.ID, homeChannelLimit*2)
+		return favorites.ViewerChannelIDs(ctx, s.o.DB, s.o.WaitingLists, u.ID, homeChannelLimit*2)
 	})
 }
 

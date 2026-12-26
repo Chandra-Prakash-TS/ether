@@ -499,6 +499,8 @@ type Options struct {
 	// Settled, when set, holds back the first plan of the guide refreshes
 	// until it is closed, some time after a start.
 	Settled <-chan struct{}
+	// WaitingLists has changes of favourite channels that are not stored yet.
+	WaitingLists core.WaitingLists
 	// WorkAllowed gates the local Live TV worker. Shared lineup reads remain
 	// available on the serving node when media processing is placed elsewhere.
 	WorkAllowed     func() bool

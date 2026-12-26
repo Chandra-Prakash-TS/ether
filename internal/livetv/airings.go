@@ -159,13 +159,13 @@ func init() {
 	store.RegisterSQLiteChunks(programmesRetired, 1, retireProgrammesSQLite)
 	store.RegisterPostgresChunks(programmesRetired, 1, retireProgrammesPostgres)
 	// Dropping an index reads all of it while it holds the writer, so they go
-	// when the table is empty.
+	// when the table is empty. What v0.4.1 made stays: after a way back it is needed.
 	store.RegisterAfterVersion(emptyGuideSearch, 2, programmesRetired, 1)
 	store.RetireIndexes(emptyGuideSearch, 2,
-		store.RetiredIndex{Name: "livetv_programmes_window"}, store.RetiredIndex{Name: "livetv_programmes_guide_end"},
-		store.RetiredIndex{Name: "livetv_programmes_duration"}, store.RetiredIndex{Name: "livetv_programmes_title"},
-		store.RetiredIndex{Name: "livetv_programmes_time"}, store.RetiredIndex{Name: "livetv_home_bucket_time", Only: store.SQLite},
-		store.RetiredIndex{Name: "livetv_search_programmes", Only: store.Postgres}, store.RetiredIndex{Name: "livetv_home_programme_categories", Only: store.Postgres})
+		store.RetiredIndex{Name: "livetv_programmes_window", Stays: store.SQLite}, store.RetiredIndex{Name: "livetv_programmes_guide_end", Stays: store.SQLite},
+		store.RetiredIndex{Name: "livetv_programmes_duration"}, store.RetiredIndex{Name: "livetv_programmes_title", Stays: store.SQLite},
+		store.RetiredIndex{Name: "livetv_programmes_time", Stays: store.SQLite}, store.RetiredIndex{Name: "livetv_home_bucket_time", Only: store.SQLite},
+		store.RetiredIndex{Name: "livetv_search_programmes", Only: store.Postgres, Stays: store.Postgres}, store.RetiredIndex{Name: "livetv_home_programme_categories", Only: store.Postgres})
 	for _, table := range []string{"livetv_guide_buckets", "livetv_search_programmes", "livetv_search_programme_keys"} {
 		store.RegisterRetiredTable(table)
 	}

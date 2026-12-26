@@ -15,7 +15,8 @@ import (
 // every statement that creates or drops a retired index, so a database that
 // never had it never builds it, and the rest of the migration and its
 // receipt are what they always were. RetireIndexes registers the migration
-// that drops the copy an existing database holds, one index per step.
+// that drops the copy an existing database holds, one index per step, except those
+// that stay for this release (Stays).
 //
 // Go code that creates an index passes its script through WithoutRetired.
 
@@ -25,6 +26,11 @@ type RetiredIndex struct {
 	// Only limits the retirement to one engine, "" for both. Two indexes
 	// can be the same on SQLite and differ in collation on PostgreSQL.
 	Only Dialect
+	// Stays is the engine on which a database that has the index keeps it, "" for none.
+	// The previous release names it in its statements and never builds it again, and
+	// SQLite refuses a statement that names an index which is not there: nobody could go
+	// back. Or dropping it would hold the writer for too long. A later release drops it.
+	Stays Dialect
 }
 
 // The retired names have a lock of their own: registration reads scripts
@@ -58,6 +64,9 @@ func RetireIndexes(component string, version int, indexes ...RetiredIndex) {
 				panic("store: index " + index.Name + " is already retired")
 			}
 			retiredIndexes[d][index.Name] = true
+			if index.Stays == d {
+				continue
+			}
 			drops[d] = append(drops[d], index.Name)
 		}
 	}

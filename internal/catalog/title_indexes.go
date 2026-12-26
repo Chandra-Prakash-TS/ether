@@ -272,6 +272,77 @@ var retiredTitleIndexes = map[string]string{
 	"catalog_titles_warm_queue":                    "",
 }
 
+// previousTitleIndexes are the retired indexes that a database from v0.4.0 or v0.4.1 can
+// have, also one that never finished v0.4.1's own exchange of title indexes. On SQLite
+// they all stay there: v0.4.1 names half of them in its statements, and dropping one holds
+// the writer for as long as its pages take. With them a save writes about as many indexes
+// as it did in v0.4.1.
+var previousTitleIndexes = map[string]bool{
+	"catalog_arr_episode_tvdb":                     true,
+	"catalog_browse_mixed_year":                    true,
+	"catalog_calendar_first_episode":               true,
+	"catalog_calendar_movies":                      true,
+	"catalog_episode_number_asc":                   true,
+	"catalog_episode_number_desc":                  true,
+	"catalog_episode_show_title_desc":              true,
+	"catalog_episode_title_index":                  true,
+	"catalog_hero_recent":                          true,
+	"catalog_plex_shelf_order":                     true,
+	"catalog_plex_show_order":                      true,
+	"catalog_season_added_desc":                    true,
+	"catalog_season_air_cursor":                    true,
+	"catalog_season_number_asc":                    true,
+	"catalog_season_number_desc":                   true,
+	"catalog_season_premiere_desc":                 true,
+	"catalog_season_title_index":                   true,
+	"catalog_titles_browse_rating_presence":        true,
+	"catalog_titles_browse_warm":                   true,
+	"catalog_titles_child_pop":                     true,
+	"catalog_titles_collection_newest":             true,
+	"catalog_titles_console_language_votes_page":   true,
+	"catalog_titles_console_pop_page":              true,
+	"catalog_titles_console_status":                true,
+	"catalog_titles_console_votes":                 true,
+	"catalog_titles_console_year_title":            true,
+	"catalog_titles_console_year_title_page":       true,
+	"catalog_titles_episode_aired":                 true,
+	"catalog_titles_episode_counts":                true,
+	"catalog_titles_episode_date_asc":              true,
+	"catalog_titles_episode_date_desc":             true,
+	"catalog_titles_episode_name_asc":              true,
+	"catalog_titles_episode_name_desc":             true,
+	"catalog_titles_episode_recent":                true,
+	"catalog_titles_episode_release":               true,
+	"catalog_titles_episode_updated":               true,
+	"catalog_titles_season_episode_aired":          true,
+	"catalog_titles_season_key":                    true,
+	"catalog_titles_season_released":               true,
+	"catalog_titles_season_updated":                true,
+	"catalog_titles_show":                          true,
+	"catalog_titles_show_seasons":                  true,
+	"catalog_titles_type_browse_added":             true,
+	"catalog_titles_type_browse_added_adult":       true,
+	"catalog_titles_type_browse_content_rating":    true,
+	"catalog_titles_type_browse_count":             true,
+	"catalog_titles_type_browse_lang":              true,
+	"catalog_titles_type_browse_language_released": true,
+	"catalog_titles_type_browse_pop":               true,
+	"catalog_titles_type_browse_rating":            true,
+	"catalog_titles_type_browse_rating_adult":      true,
+	"catalog_titles_type_browse_released":          true,
+	"catalog_titles_type_browse_runtime":           true,
+	"catalog_titles_type_browse_show_added":        true,
+	"catalog_titles_type_browse_sort":              true,
+	"catalog_titles_type_browse_updated":           true,
+	"catalog_titles_type_browse_year":              true,
+	"catalog_titles_type_lang":                     true,
+	"catalog_titles_type_runtime":                  true,
+	"catalog_titles_type_status":                   true,
+	"catalog_titles_type_year":                     true,
+	"catalog_titles_warm_queue":                    true,
+	"catalog_titles_year":                          true,
+}
+
 func init() {
 	store.Register(TitleIndexMigration, 2, titleIndexDDL)
 	store.RegisterDialect(TitleIndexMigration, 2, store.Postgres, titleIndexDDL+titlePrefixIndexes)
@@ -283,6 +354,9 @@ func init() {
 	retired := make([]store.RetiredIndex, len(names))
 	for i, name := range names {
 		retired[i].Name = name
+		if previousTitleIndexes[name] {
+			retired[i].Stays = store.SQLite
+		}
 	}
 	store.RetireIndexes(TitleIndexMigration, 3, append(retired,
 		// The same as catalog_genres_folded_key. PostgreSQL has dropped it.

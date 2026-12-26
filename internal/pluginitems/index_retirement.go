@@ -5,7 +5,7 @@ import "github.com/braedonsaunders/ether/internal/store"
 const pluginIndexRetirementVersion = 94
 
 func init() {
-	store.RetireIndexes("pluginitems", pluginIndexRetirementVersion, sqlitePluginRetirements(
+	previous := sqlitePluginRetirements(
 		// Each track seek fixes its scope and reverses both ordered columns.
 		"plugin_items_track_order_desc",
 		"plugin_items_level_track_order_desc",
@@ -16,9 +16,14 @@ func init() {
 		"plugin_items_updated_desc",
 		"plugin_items_level_updated_desc",
 		"plugin_items_parent_updated_desc",
+	)
+	for i := range previous { // v0.4.1 made these
+		previous[i].Stays = store.SQLite
+	}
+	store.RetireIndexes("pluginitems", pluginIndexRetirementVersion, append(previous, sqlitePluginRetirements(
 		"plugin_items_union_title_desc",
 		"plugin_items_union_added_desc",
-	)...)
+	)...)...)
 	store.RetireIndexes("plugin_library_browse_order", 3, sqlitePluginRetirements(
 		"plugin_items_added_ascending",
 		"plugin_items_title_descending",

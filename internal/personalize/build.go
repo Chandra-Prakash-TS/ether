@@ -1188,6 +1188,7 @@ func (e *Engine) buildModelOf(ctx context.Context, user core.User, generic bool,
 		// What each generator has given so far. A row of the build below takes
 		// the place of the same generator's first one, so none is there twice.
 		made := make([][]*candRow, len(generators))
+		begun := time.Now()
 		rows, err := generate(core.WithLocalResponse(ctx), first, slowGenerators, func(i int, rows []*candRow) {
 			made[i] = rows
 			e.offerFirstRows(model(slices.Concat(made...), true))
@@ -1195,6 +1196,7 @@ func (e *Engine) buildModelOf(ctx context.Context, user core.User, generic bool,
 		if err != nil {
 			return nil, err
 		}
+		e.sharedRowsTook(time.Since(begun))
 		draft := model(rows, true)
 		draft.partial = e.firstModelUnfinished(ctx, draft)
 		e.installFirstModel(draft)
@@ -1549,6 +1551,21 @@ func (e *Engine) ownRowsBy(now time.Time) time.Time {
 		return now
 	}
 	return now.Add(e.ownRowsLimit())
+}
+
+// ownRowsAfter is how many times longer than a page waits for a viewer's quick rows the shared
+// ones may have taken. They are made of the same titles, a few seconds earlier and in a third
+// of the time, but right after a start with everything else beside them.
+const ownRowsAfter = 4
+
+// sharedRowsTook tells how fast the disk is before anybody waits for rows of their own. On a
+// slow one the page would have waited for nothing, with them reading beside it.
+func (e *Engine) sharedRowsTook(took time.Duration) {
+	if took > ownRowsAfter*e.ownRowsLimit() {
+		e.mu.Lock()
+		e.ownRowsLate = 2
+		e.mu.Unlock()
+	}
 }
 
 // viewerLimits is "" for a viewer who may see everything.

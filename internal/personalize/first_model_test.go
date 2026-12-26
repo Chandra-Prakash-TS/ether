@@ -820,6 +820,25 @@ func TestNobodyWaitsForQuickRowsThatTakeLong(t *testing.T) {
 	}
 }
 
+// Right after an update the first page of all shows that. The shared rows were made before it,
+// on the same disk: when they took long, the viewer's own aren't waited for.
+func TestSlowSharedRowsTellThatNobodyWaitsForTheirOwn(t *testing.T) {
+	for _, slow := range []bool{false, true} {
+		wait := time.Hour
+		if slow {
+			wait = 1 // so they took long
+		}
+		h, _ := newServerRows(t, wait, func(int32) int { return 12 }, func(*builder) {})
+		<-h.e.ensureModel(genericID).done
+		h.e.mu.Lock()
+		waits := h.e.ownRowsBy(testNow).After(testNow)
+		h.e.mu.Unlock()
+		if waits == slow {
+			t.Errorf("slow %v: a page waits for own rows: %v", slow, waits)
+		}
+	}
+}
+
 // The quick rows of a viewer take no row off the screen: what they lack comes from the
 // shared model, thin or not.
 func TestQuickRowsTakeNoRowAway(t *testing.T) {

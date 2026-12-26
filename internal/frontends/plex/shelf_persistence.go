@@ -28,6 +28,7 @@ const (
 	shelfClearBatch = 16
 	shelfClearRows  = 512
 	shelfClearRest  = 250 * time.Millisecond
+	shelfClearPause = 5           // times as long as the turn took, if that is more: a busy disk
 	shelfClearDelay = time.Minute // after the start, which has more urgent work
 	shelfClearEvery = 10 * time.Minute
 	// A turn that holds the database's writer for longer than shelfClearLong is followed by
@@ -146,7 +147,7 @@ func (s *Server) writeShelves() {
 				failed = min(2*failed, shelfClearEvery)
 				clearing.Reset(failed)
 			} else if failed = shelfClearRest; more {
-				clearing.Reset(max(shelfClearRest, 2*time.Since(began)))
+				clearing.Reset(max(shelfClearRest, shelfClearPause*time.Since(began)))
 			}
 			continue
 		case <-w.wake:

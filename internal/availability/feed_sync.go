@@ -206,10 +206,12 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 		return s.saveCheckpoint(parent, f, c, message, matches, complete)
 	}
 	finish := func() error {
+		delete(s.feedRepeats, f.ID)
 		c = feedCheckpoint{head: c.head, stored: c.stored}
 		return save("Feed is current within the recent-release window", true)
 	}
 	giveUp := func() error {
+		delete(s.feedRepeats, f.ID)
 		var from time.Time
 		if c.started != 0 {
 			from = time.Unix(c.started, 0)
@@ -412,7 +414,9 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 // sameAgain reports that a feed has sent the page before for the second time in a row,
 // although it was asked for an older one. Once can be a shift. tail is the last release
 // of the page before where that one was read in an earlier round: the pages overlap by
-// half then, so it stands in the middle of an older page and at the end of the same.
+// half then, so it stands in the middle of an older page and at the end of the same. More
+// than 15 new releases between two rounds, twice in a row, make an older page of 50 look
+// like the same one; a walk with one page a round hardly gets ahead then.
 func (s *Service) sameAgain(feed, tail string, before, page []core.Release) bool {
 	same := samePage(before, page)
 	if tail != "" {
@@ -428,7 +432,6 @@ func (s *Service) sameAgain(feed, tail string, before, page []core.Release) bool
 	if s.feedRepeats[feed]++; s.feedRepeats[feed] < 2 {
 		return false
 	}
-	delete(s.feedRepeats, feed)
 	return true
 }
 

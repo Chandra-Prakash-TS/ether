@@ -700,13 +700,15 @@ func retireProgrammesSQLite(ctx context.Context, tx *sql.Tx, cursor string) (str
 	return at(step+1, 0), false, nil
 }
 
-// programmesRetiredAfter is how many seconds PostgreSQL keeps the old form.
-var programmesRetiredAfter = 60
+// programmesRetiredAfter is how many seconds PostgreSQL keeps the old form: longer than the
+// ten minutes in which an update can still go back by itself. The version before reads it.
+var programmesRetiredAfter = 15 * 60
 
 func retireProgrammesPostgres(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 	// A read that asked for the form just before the last page was copied would
-	// find an empty guide. It has a minute, by the clock: how long a turn takes
-	// with the rest after it depends on what else the server does.
+	// find an empty guide, and so would the version before after going back. The time
+	// is by the clock: how long a turn takes with the rest after it depends on what
+	// else the server does.
 	if cursor == "" {
 		return "0 0", false, nil
 	}

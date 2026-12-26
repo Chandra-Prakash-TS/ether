@@ -58,25 +58,36 @@ type ratedTitle struct {
 }
 
 // pageOfRatings reads a page in the order of contentRatingOrder, level by level
-// (pageOfGroups), from the first title behind after.
+// (pageOfGroups), from the first title behind after. Until an upgrade has judged them
+// anew titles can have a level from outside the scale (ratingScaleV3Drift).
 func (c *Catalog) pageOfRatings(ctx context.Context, alias, index string, desc bool, where string, args []any, after *ratedTitle, offset, limit int) ([]core.Title, error) {
 	rank := alias + ".content_rating_rank"
-	var ranks []int64
-	for level := int64(1); level <= highestRatingRank; level++ {
-		ranks = append(ranks, level)
-	}
+	rated := c.valueIs(rank+" = 0", false) + " AND " + rank
+	outside := rank + " ASC, " + alias + ".key"
 	if desc {
-		slices.Reverse(ranks)
+		outside = rank + " DESC, " + alias + ".key"
 	}
-	ranks = append(ranks, 0)
+	groups := []pageGroup{{rated + "<0", outside}}
+	for level := 1; level <= highestRatingRank; level++ {
+		groups = append(groups, pageGroup{fmt.Sprintf("%s=%d", rated, level), alias + ".key"})
+	}
+	groups = append(groups, pageGroup{fmt.Sprintf("%s>%d", rated, highestRatingRank), outside})
+	if desc {
+		slices.Reverse(groups)
+	}
+	groups = append(groups, pageGroup{c.valueIs(rank+" = 0", true) + " AND " + rank + "=0", alias + ".key"})
 	if after != nil {
-		ranks = ranks[max(0, slices.Index(ranks, after.rank)):]
-	}
-	groups := make([]pageGroup, len(ranks))
-	for i, level := range ranks {
-		groups[i] = pageGroup{fmt.Sprintf("%s AND %s=%d", c.valueIs(rank+" = 0", level == 0), rank, level), alias + ".key"}
-	}
-	if after != nil {
+		if after.rank < 0 || after.rank > highestRatingRank {
+			return nil, core.ErrSeekUnavailable
+		}
+		ended := int(after.rank)
+		switch {
+		case after.rank == 0:
+			ended = len(groups) - 1
+		case desc:
+			ended = highestRatingRank + 1 - ended
+		}
+		groups = groups[ended:]
 		groups[0].where += fmt.Sprintf(" AND %s.key>%d", alias, int64(after.key))
 	}
 	return c.pageOfGroups(ctx, "catalog_titles "+alias+c.indexedBy(index), alias+".key", where, args, groups, offset, limit)

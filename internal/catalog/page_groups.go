@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -29,7 +30,9 @@ func (c *Catalog) pageOfGroups(ctx context.Context, from, key, where string, arg
 
 func (c *Catalog) keysOfGroups(ctx context.Context, query string, args []any, groups []pageGroup, most int) (keys []core.RatingKey, err error) {
 	var db store.Querier = c.sqliteCatalogueReader(ctx)
-	if store.DialectOf(c.db) == store.Postgres {
+	// Of films and series PostgreSQL knows how many a genre or a year admits, and sorts
+	// those where that is less work. What a series admits it can't tell (beginInIndexOrder).
+	if store.DialectOf(c.db) == store.Postgres && !strings.Contains(query, " FROM catalog_titles t") {
 		tx, err := c.beginInIndexOrder(ctx)
 		if err != nil {
 			return nil, err
@@ -69,6 +72,12 @@ func (c *Catalog) keysOfGroups(ctx context.Context, query string, args []any, gr
 func manyWithout(q core.BrowseQuery) bool {
 	return q.Desc && len(q.SecondarySorts) == 0 && len(q.SortTerms) == 0 && !q.SortLastViewed &&
 		(q.Sort == core.SortYear || q.Sort == core.SortRating || q.Sort == core.SortDuration)
+}
+
+// wholeType reports whether f admits most titles of its type, but for a viewer's own
+// limits. A genre or a year has an index of its own, which can be the shorter way.
+func wholeType(f core.Filter) bool {
+	return walkableFilter(f) && len(f.Genres) == 0 && len(f.Years) == 0 && f.YearFrom == 0 && f.YearTo == 0
 }
 
 // highestFirst are the groups of manyWithout.

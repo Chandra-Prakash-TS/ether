@@ -182,6 +182,10 @@ func TestPagesGoOnWhereTheOneBeforeEnded(t *testing.T) {
 func TestEveryOrderPageByPage(t *testing.T) {
 	const n = 40
 	c := sortPageFixture(t, n)
+	// Some of each have a level from before the present scale.
+	if _, err := c.db.ExecContext(t.Context(), `UPDATE catalog_titles SET content_rating_rank=CASE WHEN (released_ts/3600)%100000%13=1 THEN 8 ELSE 7 END WHERE (released_ts/3600)%100000%13 IN (1,2)`); err != nil {
+		t.Fatal(err)
+	}
 	eachPageOrder(t.Context(), func(ctx context.Context, name string, q core.BrowseQuery) {
 		direction := " ASC"
 		if q.Desc {

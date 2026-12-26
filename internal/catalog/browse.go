@@ -528,7 +528,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	}
 	keysetHint := c.browseIndexHint(q.Filter)
 	withoutLast := false
-	if keysetHint == "" && q.Filter.IncludeKeys == nil && (indexedClientPage || manyWithout(q) && walkableFilter(q.Filter)) {
+	if keysetHint == "" && q.Filter.IncludeKeys == nil && (indexedClientPage || manyWithout(q) && wholeType(q.Filter)) {
 		if index := plexClientCoverIndex(q); index != "" {
 			keysetHint = c.indexedBy(index)
 			withoutLast = manyWithout(q) && c.readsInOrder(index)

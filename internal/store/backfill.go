@@ -224,6 +224,27 @@ func NextKeyRange(ctx context.Context, tx *sql.Tx, table, alias, order, cursor s
 	return r, err
 }
 
+// ByKey hands bite the rows of table after cursor, one at a time in the order of its key
+// (see NextKeyRange), until the turn has taken as long as one should (chunkTarget), or has
+// ChunkRows(ctx, ceiling) rows. It is for rows that lie scattered over large indexes: on a
+// disk that others keep busy one such row can take a second, and no number of rows says
+// beforehand how long the writer is held.
+func ByKey(ctx context.Context, tx *sql.Tx, table, order, cursor string, ceiling int, bite func(KeyRange) error) (next string, last bool, err error) {
+	most, began := ChunkRows(ctx, ceiling), time.Now()
+	for taken := 1; ; taken++ {
+		r, err := NextKeyRange(ctx, tx, table, "", order, cursor, 1)
+		if err != nil {
+			return "", false, err
+		}
+		if err := bite(r); err != nil {
+			return "", false, err
+		}
+		if cursor = r.Next; r.Last || taken >= most || time.Since(began) >= chunkTarget {
+			return cursor, r.Last, nil
+		}
+	}
+}
+
 // WhenApplied calls done once component/version is recorded on db, looking
 // again with a growing pause until ctx ends. A service that keeps what a
 // backfill changes in memory reloads it this way when the backfill

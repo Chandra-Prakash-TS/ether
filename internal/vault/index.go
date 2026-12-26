@@ -51,59 +51,65 @@ func vaultListIndexes(name string) string {
 // filled here reaches the full-text index through its update trigger.
 func nameSortChunk(d store.Dialect) store.BackfillChunk {
 	return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		if d == store.SQLite {
+			return store.ByKey(ctx, tx, "vault_releases", "key", cursor, nameSortRows, func(r store.KeyRange) error {
+				return nameSortSQLite(ctx, tx, r)
+			})
+		}
 		r, err := store.NextKeyRange(ctx, tx, "vault_releases", "", "key", cursor, nameSortRows)
 		if err != nil {
 			return "", false, err
 		}
-		if d == store.Postgres {
-			// Pure 7-bit ASCII names fold identically via translate and
-			// namematch.Fold; namematch_fold is the SQL twin of the rest.
-			_, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort = CASE
+		// Pure 7-bit ASCII names fold identically via translate and
+		// namematch.Fold; namematch_fold is the SQL twin of the rest.
+		_, err = tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort = CASE
 			WHEN octet_length(name) = length(name) THEN translate(name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
 			ELSE namematch_fold(name) END
 			WHERE `+r.Where+` AND name <> '' AND name_sort = ''`, r.Args...)
-			return r.Next, r.Last, err
+		return r.Next, r.Last, err
+	}
+}
+
+func nameSortSQLite(ctx context.Context, tx *sql.Tx, r store.KeyRange) error {
+	// Pure 7-bit ASCII rows fold identically in SQLite's lower() and
+	// namematch.Fold; the rest fold in Go with the write path's helper.
+	if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort=lower(name) WHERE `+r.Where+
+		` AND name<>'' AND name_sort='' AND name NOT GLOB '`+store.SQLiteNonASCIIGlob+`'`, r.Args...); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT key,name FROM vault_releases WHERE `+r.Where+
+		` AND name_sort='' AND name GLOB '`+store.SQLiteNonASCIIGlob+`'`, r.Args...)
+	if err != nil {
+		return err
+	}
+	folded := map[string]string{}
+	for rows.Next() {
+		var key, name string
+		if err := rows.Scan(&key, &name); err != nil {
+			rows.Close()
+			return err
 		}
-		// Pure 7-bit ASCII rows fold identically in SQLite's lower() and
-		// namematch.Fold; the rest fold in Go with the write path's helper.
-		if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort=lower(name) WHERE `+r.Where+
-			` AND name<>'' AND name_sort='' AND name NOT GLOB '`+store.SQLiteNonASCIIGlob+`'`, r.Args...); err != nil {
-			return "", false, err
+		folded[key] = foldNameSort(name)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for key, name := range folded {
+		if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort=? WHERE key=?`, name, key); err != nil {
+			return err
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT key,name FROM vault_releases WHERE `+r.Where+
-			` AND name_sort='' AND name GLOB '`+store.SQLiteNonASCIIGlob+`'`, r.Args...)
-		if err != nil {
-			return "", false, err
-		}
-		folded := map[string]string{}
-		for rows.Next() {
-			var key, name string
-			if err := rows.Scan(&key, &name); err != nil {
-				rows.Close()
-				return "", false, err
-			}
-			folded[key] = foldNameSort(name)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return "", false, err
-		}
-		for key, name := range folded {
-			if _, err := tx.ExecContext(ctx, `UPDATE vault_releases SET name_sort=? WHERE key=?`, name, key); err != nil {
-				return "", false, err
-			}
-		}
-		// A name filled above reached the full-text index through its
-		// update trigger; index the range's other rows (empty names) here.
-		// The triggers only remove a row the index holds.
-		if _, err := tx.ExecContext(ctx, `INSERT INTO vault_releases_fts(rowid, name_sort)
+	}
+	// A name filled above reached the full-text index through its
+	// update trigger; index the range's other rows (empty names) here.
+	// The triggers only remove a row the index holds.
+	if _, err := tx.ExecContext(ctx, `INSERT INTO vault_releases_fts(rowid, name_sort)
  SELECT rowid,name_sort FROM vault_releases WHERE `+r.Where+`
  AND NOT EXISTS (SELECT 1 FROM vault_releases_fts_docsize d WHERE d.id=vault_releases.rowid)`, r.Args...); err != nil {
-			return "", false, err
-		}
-		return r.Next, r.Last, nil
+		return err
 	}
+	return nil
 }
 
 // unfilledNameSearchPlan matches folded against the folded names while

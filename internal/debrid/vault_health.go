@@ -23,12 +23,8 @@ func init() {
 	store.Register("debrid", 9, store.BackfillPending(vaultHealthBackfill))
 	store.Register(vaultHealthIndex, 1, `CREATE INDEX IF NOT EXISTS debrid_torrents_vault_health ON debrid_torrents(info_hash, cached DESC, checked_at DESC) WHERE checked_at>0;`)
 	store.RegisterAfter(vaultHealthIndex, "debrid")
-	chunk := func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
-		r, err := store.NextKeyRange(ctx, tx, "vault_releases", "", "key", cursor, vaultHealthRows)
-		if err != nil {
-			return "", false, err
-		}
-		_, err = tx.ExecContext(ctx, `UPDATE vault_releases SET health=CASE WHEN EXISTS (
+	note := func(ctx context.Context, tx *sql.Tx, r store.KeyRange) error {
+		_, err := tx.ExecContext(ctx, `UPDATE vault_releases SET health=CASE WHEN EXISTS (
  SELECT 1 FROM debrid_torrents WHERE info_hash=substr(vault_releases.key,4) AND cached=1 AND checked_at>0
 ) THEN 1 ELSE 3 END,
 health_at=(SELECT MAX(checked_at) FROM debrid_torrents WHERE info_hash=substr(vault_releases.key,4)
@@ -37,9 +33,17 @@ WHERE `+r.Where+` AND kind='torrent' AND dead=0 AND health=0 AND EXISTS (
  SELECT 1 FROM debrid_torrents WHERE info_hash=substr(vault_releases.key,4)
  AND checked_at>0 AND (cached=1 OR torrent_id<>'')
 )`, r.Args...)
-		return r.Next, r.Last, err
+		return err
 	}
-	store.RegisterBackfill(vaultHealthBackfill, "debrid", 9, chunk, chunk)
+	store.RegisterBackfill(vaultHealthBackfill, "debrid", 9, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		return store.ByKey(ctx, tx, "vault_releases", "key", cursor, vaultHealthRows, func(r store.KeyRange) error { return note(ctx, tx, r) })
+	}, func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+		r, err := store.NextKeyRange(ctx, tx, "vault_releases", "", "key", cursor, vaultHealthRows)
+		if err != nil {
+			return "", false, err
+		}
+		return r.Next, r.Last, note(ctx, tx, r)
+	})
 	store.RegisterAfter(vaultHealthBackfill, vaultHealthIndex)
 }
 

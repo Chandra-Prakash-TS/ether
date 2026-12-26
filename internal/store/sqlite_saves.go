@@ -29,10 +29,12 @@ type savePools struct{ writer, pressed *sqliteConns }
 // server listens. It waits for them as long as within; on a slower disk they come behind
 // it, and until then a save uses the pool like others. Another database has none.
 func KeepForSaves(ctx context.Context, db *sql.DB, within time.Duration) {
-	p := sqlitePoolOf(db)
-	if p == nil {
-		return
+	if p := sqlitePoolOf(db); p != nil {
+		p.keepForSaves(ctx, within)
 	}
+}
+
+func (p *sqliteConns) keepForSaves(ctx context.Context, within time.Duration) {
 	beside := func(count int) *sqliteConns {
 		conns := newSQLiteConns(p.open, p.gate, count)
 		conns.root = p

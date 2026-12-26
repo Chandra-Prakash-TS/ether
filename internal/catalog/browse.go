@@ -534,6 +534,14 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			withoutLast = manyWithout(q) && c.readsInOrder(index)
 		}
 	}
+	if keysetHint == "" && q.Sort == core.SortTitle && !q.SortLastViewed && len(q.SecondarySorts) == 0 && q.Filter.IncludeKeys == nil &&
+		slices.Contains(conditions, "t.adult=0") && (titleUnionScopes{scopes: []titleUnionCountScope{{filter: q.Filter}}}).walkable() {
+		// By name: without it a title that somebody plays, or a library with sources, had
+		// SQLite find every title through other indexes and sort them.
+		if index := plexClientCoverIndex(q); index != "" {
+			keysetHint = c.indexedBy(index)
+		}
+	}
 	if keysetHint == "" && q.Sort == core.SortAdded && q.Filter.KnownAddedDate &&
 		q.Filter.IncludeKeys == nil && slices.Contains(conditions, "t.adult=0") {
 		// Latest reads a typed DateCreated page. Use the existing

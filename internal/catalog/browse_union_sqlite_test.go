@@ -205,8 +205,8 @@ func TestTitleUnionOrdersEndWithTheirPage(t *testing.T) {
 		defer store.CaptureStatementArgs(false)
 		out := map[string]int64{}
 		for _, q := range unionOrders {
-			if q.Sort == core.SortKey || q.Sort == core.SortTitle || q.SortLastViewed {
-				continue // The first two are read as before; a tenth of the fixture is watched.
+			if q.Sort == core.SortKey || q.SortLastViewed {
+				continue // The first is read as before; a tenth of the fixture is watched.
 			}
 			for _, desc := range []bool{false, true} {
 				if desc && (q.Sort == core.SortRating || q.Sort == core.SortContentRating) {
@@ -235,6 +235,78 @@ func TestTitleUnionOrdersEndWithTheirPage(t *testing.T) {
 		// Titles of one date or level stand together, so a little grows.
 		if n == 0 || large[order] > 2*n {
 			t.Errorf("%s: %d steps with 500 titles, %d with 3,000", order, n, large[order])
+		}
+	}
+}
+
+// By name a page costs what it shows, too, while somebody plays a title, and with a library
+// that has sources of its own: SQLite then went over other indexes and sorted every title.
+// Far down it goes on behind the page before.
+func TestByNameEndsWithItsPage(t *testing.T) {
+	local := core.LocalCatalogueSource(77)
+	lists := map[string][]core.Filter{
+		"films":                  {{Type: core.TypeMovie}},
+		"films and series":       {{Type: core.TypeMovie}, {Type: core.TypeShow}},
+		"films with own sources": {{Type: core.TypeMovie, CatalogueSources: []string{"tmdb-movies", local}}},
+	}
+	steps := func(films int) map[string]int64 {
+		c := unionOrderFixture(t, films)
+		if store.DialectOf(c.db) != store.SQLite {
+			t.Skip("SQLite's work")
+		}
+		keepUnionPages(t, c)
+		c.SetPlaybackPins(func(key core.RatingKey) bool { return key == core.MovieKey(105) })
+		ctx := t.Context()
+		if _, err := c.db.ExecContext(ctx, "ANALYZE"); err != nil {
+			t.Fatal(err)
+		}
+		defer func(size int) { titleUnionWindowSize = size }(titleUnionWindowSize)
+		titleUnionWindowSize = 10
+		store.CaptureStatementArgs(true)
+		defer store.CaptureStatementArgs(false)
+		out := map[string]int64{}
+		for name, filters := range lists {
+			for _, desc := range []bool{false, true} {
+				for offset := 0; offset < 100; offset += 10 {
+					q := core.BrowseQuery{Sort: core.SortTitle, Desc: desc, Offset: offset, Limit: 10}
+					measured, stats := store.WithQueryStats(ctx)
+					page, err := c.BrowseCachedTitleUnion(measured, q, filters)
+					if err != nil || len(page.Items) != 10 {
+						t.Fatalf("%s from %d: %d titles, %v", name, offset, len(page.Items), err)
+					}
+					for _, stmt := range stats.Statements() {
+						if strings.Contains(stmt.SQL, "sort_value") {
+							n, err := store.SQLiteStatementSteps(ctx, c.db, stmt.SQL, stmt.Args[0])
+							if err != nil {
+								t.Fatal(err)
+							}
+							key := fmt.Sprintf("%s, descending %t", name, desc)
+							out[key] = max(out[key], n)
+						}
+					}
+				}
+				q := core.BrowseQuery{Sort: core.SortTitle, Desc: desc, Limit: 10, NoTotal: true, Filter: filters[0]}
+				measured, stats := store.WithQueryStats(ctx)
+				if page, err := c.Browse(measured, q); err != nil || len(page.Items) != 10 {
+					t.Fatalf("%s, one library: %d titles, %v", name, len(page.Items), err)
+				}
+				for _, stmt := range stats.Statements() {
+					if strings.Contains(stmt.SQL, "ORDER BY t.sort_title") {
+						n, err := store.SQLiteStatementSteps(ctx, c.db, stmt.SQL, stmt.Args[0])
+						if err != nil {
+							t.Fatal(err)
+						}
+						out[fmt.Sprintf("%s, one library, descending %t", name, desc)] += n
+					}
+				}
+			}
+		}
+		return out
+	}
+	small, large := steps(400), steps(2400)
+	for list, n := range small {
+		if n == 0 || large[list] > 2*n {
+			t.Errorf("%s: %d steps with 500 titles, %d with 3,000", list, n, large[list])
 		}
 	}
 }

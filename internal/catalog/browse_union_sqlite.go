@@ -66,7 +66,7 @@ func (c *Catalog) planTitleUnionTypes(q core.BrowseQuery, plan *titleUnionPlan) 
 					SQL:  "SELECT t.key AS rating_key, " + walk.value + " AS sort_value, t.sort_title FROM " + walk.from + " WHERE " + walk.where + " AND " + where,
 					Args: append(slices.Clone(walk.args), args...),
 				},
-				order: " ORDER BY " + walk.order, typ: typ, reversed: walk.reversed,
+				order: " ORDER BY " + walk.order, typ: typ, reversed: walk.reversed, seek: walk.seek,
 			})
 		}
 	}
@@ -110,7 +110,8 @@ func (c *Catalog) planTitleUnionCounts(plan *titleUnionPlan) {
 type titleUnionWalk struct {
 	from, where, value, order string
 	args                      []any
-	reversed                  bool // equal values come in descending key order
+	reversed                  bool   // equal values come in descending key order
+	seek                      string // titleUnionSource.seek
 }
 
 // titleUnionWalks splits a list where its order leaves the index: titles without
@@ -152,6 +153,9 @@ func (c *Catalog) titleUnionWalks(q core.BrowseQuery, typ core.MediaType) []titl
 			{from: from, where: "(t.content_rating_rank = 0)=0", value: column, order: column + direction + ", t.key ASC", reversed: q.Desc},
 			{from: from, where: "(t.content_rating_rank = 0)=1 AND t.content_rating_rank=0", value: "0", order: "t.key ASC"},
 		}
+	case core.SortTitle:
+		// Every title has a name, so the list has one part, and goes on behind any title.
+		return []titleUnionWalk{{from: titles(plexClientCoverIndex(typed)), where: "TRUE", value: column, order: column + direction + ", t.key ASC", reversed: q.Desc, seek: column}}
 	case core.SortUpdated:
 		return []titleUnionWalk{{from: titles(plexClientCoverIndex(typed)), where: "TRUE", value: column, order: column + direction + ", t.key ASC", reversed: q.Desc}}
 	case core.SortYear, core.SortDuration, core.SortPopularity:

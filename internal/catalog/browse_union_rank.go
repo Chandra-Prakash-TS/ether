@@ -40,13 +40,14 @@ type titleUnionSource struct {
 	order     string
 	typ       core.MediaType // set when it holds the catalogue's titles of one type
 	reversed  bool           // its index gives equal values in descending key order
+	seek      string         // the column to read on by in its index, "" for one that can't
 }
 
 // walksIndexes reports parts that name the columns of their index in their own
 // order. A condition on the part's result can't be laid over that: such a list
-// reads on by its offset.
+// reads on by its offset, but for the parts that take the condition in (seek).
 func (p titleUnionPlan) walksIndexes() bool {
-	return slices.ContainsFunc(p.nativeRanks, func(rank titleUnionSource) bool { return rank.order != "" })
+	return slices.ContainsFunc(p.nativeRanks, func(rank titleUnionSource) bool { return rank.order != "" && rank.seek == "" })
 }
 
 // onlyType is the type of all titles of the list, or empty when it can hold both.
@@ -270,7 +271,10 @@ func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q cor
 		for _, seek := range seeks {
 			source := candidate
 			values := append(slices.Clone(rank.Args), binds...)
-			if seek.where != "" {
+			if seek.where != "" && rank.seek != "" && exclude == "" {
+				source += " AND " + strings.NewReplacer("sort_value", rank.seek, "rating_key", "t.key").Replace(seek.where)
+				values = append(values, seek.args...)
+			} else if seek.where != "" {
 				source = "SELECT * FROM (" + source + ") seek_source WHERE " + seek.where
 				values = append(values, seek.args...)
 			}

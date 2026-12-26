@@ -1,8 +1,10 @@
 package newznab
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -69,5 +71,44 @@ func TestUnlimitedDailyLimitBypassesAssumedBudgetAndSpeculativeShare(t *testing.
 	_ = c.recordRateLimit(context.Background(), "60", &APIError{Code: 429})
 	if err := c.reserve(context.Background(), "hit"); !errors.Is(err, core.ErrBudgetExhausted) {
 		t.Fatalf("reserve during Retry-After = %v, want ErrBudgetExhausted", err)
+	}
+}
+
+// How often a feed is read goes with what its indexer allows a day.
+func TestAFeedIsReadAsOftenAsItsIndexerAllows(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		set, told, want int
+		unlimited       bool
+	}{
+		{name: "not known", want: 48},
+		{name: "a small one", set: 100, want: 48},
+		{name: "1,000", set: 1000, want: 50},
+		{name: "2,000", set: 2000, want: 100},
+		{name: "told by the indexer", told: 2000, want: 100},
+		{name: "the indexer says less than the owner", set: 10000, told: 500, want: 48},
+		{name: "10,000", set: 10000, want: 150},
+		{name: "Unlimited", unlimited: true, want: 0},
+	} {
+		m := NewManager(store.OpenTest(t), []config.Indexer{{ID: "feed", Name: "Feed", URL: "https://feed.invalid", APIKey: "k", Enabled: true, DailyLimit: c.set, UnlimitedDailyLimit: c.unlimited}}, Options{})
+		client := m.clients[0]
+		if c.told > 0 {
+			client.noteAPILimit(t.Context(), []byte(fmt.Sprintf(`<newznab:apilimits apimax="%d"/>`, c.told)))
+		}
+		feeds := m.FeedSources()
+		if len(feeds) != 1 || feeds[0].DailyFeedLimit != c.want {
+			t.Errorf("%s: %+v, want %d pages a day", c.name, feeds, c.want)
+			continue
+		}
+		if c.unlimited {
+			continue
+		}
+		ctx, read := core.WithUnattendedSearch(core.WithIndexerPurpose(t.Context(), core.IndexerPurposeFeed)), 0
+		for read <= c.want && client.reserve(ctx, "hit") == nil {
+			read++
+		}
+		if limit := cmp.Or(client.DailyAPILimit(), config.AssumedDailyLimit); read != min(c.want, limit/5) && read != c.want {
+			t.Errorf("%s: read %d times, want %d", c.name, read, c.want)
+		}
 	}
 }

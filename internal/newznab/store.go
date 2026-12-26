@@ -500,8 +500,8 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		return fmt.Errorf("indexer %q %s budget: %w: %w", name, kind, errLocalBudget, core.ErrBudgetExhausted)
 	}
 	feedLimit := 0
-	if feed && !cfg.UnlimitedDailyLimit {
-		feedLimit = maxDailyFeedHits
+	if feed {
+		feedLimit = c.dailyFeedLimit()
 	}
 	ceilings := requestCeilings(kind, limit, totalLimit, feedLimit)
 	at := c.now()

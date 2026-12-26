@@ -31,6 +31,8 @@ const (
 	// outLately is how long before a copy came its episode can have been out for the day
 	// to say which one it is. A weekly series has only one such episode.
 	outLately = 7 * 24 * time.Hour
+	// outAheadOf is how long before its day a copy can belong to an episode by its number.
+	outAheadOf = 30 * 24 * time.Hour
 	// seasonBreak and seasonLeast are what a pause must be, and how many episodes come
 	// before it, for copies to begin a new season after it.
 	seasonBreak = 8 * 7 * 24 * time.Hour
@@ -140,7 +142,7 @@ func (n EpisodeNumbers) inPart(r core.Release, split core.SeasonSplit, episode i
 	}
 	var near []NumberedEpisode
 	for _, ep := range fits {
-		if !posted.IsZero() && !ep.Day.Start.IsZero() && ep.Day.Start.After(posted.Add(-outLately)) && ep.Day.Start.Before(posted.Add(DefaultEpisodeRule.Lead)) {
+		if !posted.IsZero() && !ep.Day.Start.IsZero() && ep.Day.Start.After(posted.Add(-outLately)) && ep.Day.Start.Before(posted.Add(outAheadOf)) {
 			near = append(near, ep)
 		}
 	}

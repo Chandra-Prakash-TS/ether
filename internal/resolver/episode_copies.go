@@ -72,24 +72,10 @@ func (s *Service) episodeUses(ctx context.Context, t *core.Title, rels []core.Re
 	}
 	facts := s.episodeFactsFor(ctx, t)
 	copies := make([]releasepolicy.FilmCopy, 0, len(rels))
-	add := func(rs []core.Release) {
-		for _, r := range rs {
-			copies = append(copies, releasepolicy.FilmCopy{Release: r, Posted: releasepolicy.PostedAt(r)})
-		}
+	for _, r := range rels {
+		copies = append(copies, releasepolicy.FilmCopy{Release: r, Posted: releasepolicy.PostedAt(r)})
 	}
-	add(rels)
-	uses := releasepolicy.DefaultEpisodeRule.Judge(t, facts, copies, now).Copies[:len(rels)]
-	for i, use := range uses {
-		if use.Use == releasepolicy.CopyDoubted && releasepolicy.ReleaseGroup(rels[i]) != "" {
-			// Long before the listed day a second group decides.
-			if known := s.knownFilmCopies(ctx, t); len(known) > 0 {
-				add(known)
-				uses = releasepolicy.DefaultEpisodeRule.Judge(t, facts, copies, now).Copies[:len(rels)]
-			}
-			break
-		}
-	}
-	return uses
+	return releasepolicy.DefaultEpisodeRule.Judge(t, facts, copies, now).Copies
 }
 
 // episodeUsesByID judges an episode's copies once, where each is ranked alone. It is

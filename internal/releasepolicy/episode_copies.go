@@ -23,7 +23,9 @@ const PackWithoutList = "season pack does not list the episode"
 // EpisodeRule holds the measured numbers of the judgement of an episode's copies.
 type EpisodeRule struct {
 	// Lead is how long before its listed day an episode can be out: a streaming
-	// service has it days before the broadcast that is listed.
+	// service has it days before the broadcast that is listed. A copy from farther
+	// ahead counts when the day has begun, whoever made it and however many say so:
+	// a name is only a name. With zero no copy shows an episode before its day.
 	Lead time.Duration
 	// Oldest is how long before it a copy can be the episode's at all. An older one is
 	// of another series of the same name.
@@ -155,18 +157,12 @@ func (rule EpisodeRule) Judge(ep *core.Title, facts EpisodeFacts, copies []FilmC
 			seasonStart = last.Start
 		}
 	}
-	groups := map[string]bool{}
-	for _, c := range copies {
-		if group := strings.ToLower(ReleaseGroup(c.Release)); group != "" && !isPack(c.Release) {
-			groups[group] = true
-		}
-	}
 	for i, c := range copies {
 		if rule.ofAnOldSeries(ep, day, c) {
 			out.Copies[i] = CopyJudgement{CopyDoubted, UnnamedTooSoon}
 			continue
 		}
-		reason, real := rule.judge(c, day, seasonOut, seasonStart, len(groups), now)
+		reason, real := rule.judge(c, day, seasonOut, seasonStart, now)
 		use := CopyPlays
 		if !real {
 			use = CopyDoubted
@@ -182,15 +178,12 @@ func (rule EpisodeRule) Judge(ep *core.Title, facts EpisodeFacts, copies []FilmC
 	return out
 }
 
-func (rule EpisodeRule) judge(c FilmCopy, day EpisodeDay, seasonOut bool, seasonStart time.Time, groups int, now time.Time) (string, bool) {
+func (rule EpisodeRule) judge(c FilmCopy, day EpisodeDay, seasonOut bool, seasonStart time.Time, now time.Time) (string, bool) {
 	r := c.Release
 	if r.GrantedLocalFile() || r.OwnerMatch {
 		return "the owner's own file", true
 	}
-	group, service := ReleaseGroup(r) != "", releaseparse.NamesHomeService(r.Name, r.Info.Group)
-	marked := group || service
-	// Several sources say so, or one says who made it and where it is from.
-	sure := marked && (group && service || groups > 1)
+	marked := ReleaseGroup(r) != "" || releaseparse.NamesHomeService(r.Name, r.Info.Group)
 	posted := c.Posted
 	timed := !posted.IsZero() && !posted.After(now)
 	if !timed {
@@ -198,6 +191,7 @@ func (rule EpisodeRule) judge(c FilmCopy, day EpisodeDay, seasonOut bool, season
 	}
 	begun := !day.Start.IsZero() && !posted.Before(day.Start)
 	over := !day.End.IsZero() && !now.Before(day.End)
+	came := !day.Start.IsZero() && !now.Before(day.Start) && !posted.Before(day.Start.Add(-rule.Oldest))
 	if isPack(r) {
 		// A pack holds what was out when it was made. While the season still runs it
 		// says nothing about an episode before that one's day is over.
@@ -210,9 +204,9 @@ func (rule EpisodeRule) judge(c FilmCopy, day EpisodeDay, seasonOut bool, season
 		return PostedBeforeBroadcast, false
 	}
 	switch {
-	case marked && (day.Start.IsZero() || day.Shown || begun):
+	case marked && (day.Start.IsZero() || day.Shown || begun || came):
 		return "names who made it", true
-	case marked && timed && (sure || !posted.Before(day.Start.Add(-rule.Lead))):
+	case marked && timed && rule.Lead > 0 && !posted.Before(day.Start.Add(-rule.Lead)):
 		return "names who made it", true
 	case begun && over:
 		return "posted after the episode was out", true
@@ -248,6 +242,9 @@ func (rule EpisodeRule) settledAt(day EpisodeDay, posted time.Time) time.Time {
 func (rule EpisodeRule) Recheck(ep *core.Title, facts EpisodeFacts, posted, now time.Time) time.Time {
 	day := EpisodeDayFor(ep, facts)
 	next := rule.settledAt(day, posted)
+	if day.Start.After(now) {
+		next = day.Start // a copy that names somebody counts then
+	}
 	if posted.IsZero() || !posted.Before(day.Start) {
 		// The day's beginning is enough for a copy that names somebody.
 		for _, at := range []time.Time{day.End, day.Start} {
@@ -257,7 +254,7 @@ func (rule EpisodeRule) Recheck(ep *core.Title, facts EpisodeFacts, posted, now 
 		}
 	}
 	if tomorrow := now.Add(24 * time.Hour); next.IsZero() || !next.After(now) || next.After(tomorrow) {
-		return tomorrow // a second group may have come, or the date moved
+		return tomorrow // the date may have moved
 	}
 	return next
 }

@@ -24,6 +24,7 @@ func TestEpisodeCopies(t *testing.T) {
 	const (
 		us, jp, kr = "en", "ja", "ko"
 		marked     = "Show.S01E05.1080p.WEB.h264-QUAY"
+		both       = "Show.S01E05.1080p.AMZN.WEB-DL.DDP5.1.H.264-QUAY"
 		service    = "Show S01E05 1080p AMZN WEB DL DDP5 1 H 264"
 		unmarked   = "Show S01E05 1080p WEB h264"
 		pack       = "Show.S01.1080p.NF.WEB-DL.DDP5.1.H.264-ORRIN"
@@ -45,7 +46,14 @@ func TestEpisodeCopies(t *testing.T) {
 		{name: "a copy that names only its service", language: us, listed: "2026-12-13", posted: "2026-12-11 08:01", now: "2026-12-11 08:05", copy: service, want: CopyPlays},
 		{name: "a whole season four weeks ahead", language: us, listed: "2026-12-31", posted: "2026-12-04 08:01", now: "2026-12-04 09:00", copy: marked, want: CopyPlays},
 		{name: "one group alone long before", language: us, listed: "2026-12-31", posted: "2026-11-04 08:01", now: "2026-11-04 09:00", copy: marked, want: CopyDoubted},
-		{name: "two groups long before", language: us, listed: "2026-12-31", posted: "2026-11-04 08:01", now: "2026-11-04 09:00", copy: marked, others: []string{"Show.S01E05.720p.WEB.h264-ORRIN"}, want: CopyPlays},
+		{name: "and still in the minute before its day", language: us, listed: "2026-12-31", posted: "2026-11-04 08:01", now: "2026-12-31 04:59", copy: marked, want: CopyDoubted},
+		{name: "once the day has begun it counts", language: us, listed: "2026-12-31", posted: "2026-11-04 08:01", now: "2026-12-31 05:00", copy: marked, want: CopyPlays},
+		{name: "an unmarked one doesn't", language: us, listed: "2026-12-31", posted: "2026-11-04 08:01", now: "2026-12-31 05:00", copy: unmarked, want: CopyDoubted},
+		{name: "two groups long before", language: us, listed: "2026-12-31", posted: "2026-11-04 08:01", now: "2026-11-04 09:00", copy: marked, others: []string{"Show.S01E05.720p.WEB.h264-ORRIN"}, want: CopyDoubted},
+		{name: "group and service forty days ahead", language: us, listed: "2026-12-31", posted: "2026-11-21 08:01", now: "2026-11-21 09:00", copy: both, want: CopyDoubted},
+		{name: "which counts on its day", language: us, listed: "2026-12-31", posted: "2026-11-21 08:01", now: "2026-12-31 05:00", copy: both, want: CopyPlays},
+		{name: "nor does the series' year give it longer", language: us, listed: "2026-12-31", posted: "2026-11-21 08:01", now: "2026-11-21 09:00", copy: "Show.2026.S01E05.1080p.AMZN.WEB-DL.H.264-QUAY", want: CopyDoubted},
+		{name: "group and service twenty days ahead", language: us, listed: "2026-12-31", posted: "2026-12-11 08:01", now: "2026-12-11 09:00", copy: both, want: CopyPlays},
 		{name: "a copy of an old series of that name", language: us, listed: "2027-01-10", posted: "2023-11-04", now: "2026-12-04", copy: "Show.S01E05.1080p.AMZN.WEB-DL.H.264-QUAY", others: []string{"Show.S01E05.720p.WEB.h264-ORRIN"}, want: CopyDoubted},
 		{name: "nor when the doubt is over", language: us, listed: "2027-01-10", posted: "2023-11-04", now: "2027-01-20", copy: marked, want: CopyDoubted},
 		{name: "an old copy that names this series' year", language: us, listed: "2027-01-10", posted: "2025-11-04", now: "2027-01-20", copy: "Show.2026.S01E05.1080p.WEB.h264-QUAY", want: CopyBehind},
@@ -92,6 +100,11 @@ func TestEpisodeCopies(t *testing.T) {
 			}
 		})
 	}
+	known := &core.Title{Type: core.TypeEpisode, Released: at("2026-12-31"), Language: "en", ShowIDs: core.IDs{TVDB: 7}}
+	named := core.Release{Name: "Show.S01E05.1080p.AMZN.WEB-DL.H.264-QUAY", Info: releaseparse.Parse("Show.S01E05.1080p.AMZN.WEB-DL.H.264-QUAY"), TitleIDs: core.IDs{TVDB: 7}}
+	if got := DefaultEpisodeRule.Judge(known, EpisodeFacts{}, []FilmCopy{{Release: named, Posted: at("2026-11-21")}}, at("2026-11-22")); got.Show {
+		t.Fatalf("a copy with the series' ID counts forty days ahead: %+v", got)
+	}
 	own := core.Release{Protocol: "direct", GUID: "local-file:1", Size: 1, Name: "Show S01E05"}
 	ep := &core.Title{Type: core.TypeEpisode, Released: at("2027-02-01")}
 	if got := DefaultEpisodeRule.Judge(ep, EpisodeFacts{}, []FilmCopy{{Release: own}}, at("2026-12-01")); !got.Show {
@@ -130,5 +143,27 @@ func TestACountrysCodeHasTheClockOfItsName(t *testing.T) {
 	}
 	if want := time.Date(2026, 12, 12, 5, 0, 0, 0, time.UTC); !day.End.Equal(want) {
 		t.Errorf("made in Japan and the US, the day ends %s, want %s", day.End, want)
+	}
+}
+
+// With no lead at all nothing shows an episode before its day, whoever made it and
+// however many say so. From its day on everything is as with one.
+func TestWithoutALeadNothingCountsBeforeTheDay(t *testing.T) {
+	rule := DefaultEpisodeRule
+	rule.Lead = 0
+	ep := &core.Title{Type: core.TypeEpisode, ShowYear: 2026, Season: 1, Episode: 5, Language: "en", Released: at("2026-12-31"), EpisodeAirDate: at("2026-12-31")}
+	var copies []FilmCopy
+	for i, name := range []string{"Show.S01E05.1080p.WEB.h264-QUAY", "Show.S01E05.1080p.AMZN.WEB-DL.DDP5.1.H.264-ORRIN", "Show S01E05 1080p WEB h264", "Show.S01.1080p.NF.WEB-DL.DDP5.1.H.264-ORRIN"} {
+		copies = append(copies, FilmCopy{Release: core.Release{Name: name, Info: releaseparse.Parse(name), Size: int64(i + 1)}, Posted: at("2026-12-30 08:00")})
+	}
+	facts := EpisodeFacts{SeasonEnd: at("2026-12-31")}
+	if got := rule.Judge(ep, facts, copies, at("2026-12-31 04:59")); got.Show {
+		t.Errorf("shown before its day: %+v", got)
+	}
+	if got := rule.Judge(ep, facts, copies, at("2026-12-31 05:00")); !got.Show || !got.Copies[0].Use.Shows() || !got.Copies[1].Use.Shows() || got.Copies[2].Use.Shows() || got.Copies[3].Use.Shows() {
+		t.Errorf("on its day: %+v", got)
+	}
+	if got := DefaultEpisodeRule.Judge(ep, facts, copies, at("2026-12-31 04:59")); !got.Show {
+		t.Error("with a lead it isn't shown the day before")
 	}
 }

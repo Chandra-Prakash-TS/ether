@@ -11,7 +11,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/store"
-	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 )
 
 // pageCursorTTL bounds how long a key-order page end is remembered for the
@@ -471,6 +470,31 @@ func (c *Catalog) storedEpisodeShowProbe(where string) string {
 // and probes each episode's series (t) by key, so the listing can walk
 // the episode index in order.
 func (c *Catalog) storedEpisodesProbeWhere(ctx context.Context, f core.Filter) (string, []any, error) {
+	rules, err := c.storedEpisodeRules(ctx, f)
+	if err != nil {
+		return "", nil, err
+	}
+	probe := c.storedEpisodeShowProbe(rules.show)
+	if f.SearchVisibility && store.DialectOf(c.db) == store.Postgres {
+		probe = "EXISTS(SELECT 1 FROM catalog_titles t WHERE t.key=e.show_key AND t.adult=0 AND CAST(t.key AS NUMERIC)>0 AND " + rules.show + " LIMIT 1 OFFSET 0)"
+	}
+	return strings.Join(append(rules.own, probe), " AND "), append(rules.ownArgs, rules.showArgs...), nil
+}
+
+// childRules are the rules for a season or episode: own are about its row alone, show
+// about its series t and, for what it inherits, both.
+type childRules struct {
+	own      []string
+	ownArgs  []any
+	show     string
+	showArgs []any
+	// listable is the condition of own on the dates of a season and its episodes,
+	// listableAlone the same for a series without stored episodes.
+	listable, listableAlone string
+}
+
+// storedEpisodeRules compiles storedEpisodesProbeWhere.
+func (c *Catalog) storedEpisodeRules(ctx context.Context, f core.Filter) (childRules, error) {
 	show, childExclude := splitStoredFilter(f, core.KindEpisode)
 	var where string
 	var args []any
@@ -481,7 +505,7 @@ func (c *Catalog) storedEpisodesProbeWhere(ctx context.Context, f core.Filter) (
 		where, args, err = c.browseWhere(ctx, show)
 	}
 	if err != nil {
-		return "", nil, err
+		return childRules{}, err
 	}
 	conds := []string{"e.type='episode'", "e.adult=0"}
 	var outArgs []any
@@ -509,7 +533,7 @@ func (c *Catalog) storedEpisodesProbeWhere(ctx context.Context, f core.Filter) (
 	outArgs = append(outArgs, cArgs...)
 	seasonCond, seasonArgs, err := c.indexedSeasonCondition(ctx, "e", f.IndexedSeasons)
 	if err != nil {
-		return "", nil, err
+		return childRules{}, err
 	}
 	if seasonCond != "" {
 		conds = append(conds, seasonCond)
@@ -530,18 +554,12 @@ func (c *Catalog) storedEpisodesProbeWhere(ctx context.Context, f core.Filter) (
 	} else if f.Group != nil {
 		clause, a, err := c.compileBrowseGroup(ctx, f.Group, "e", core.KindEpisode, core.TypeShow)
 		if err != nil {
-			return "", nil, err
+			return childRules{}, err
 		}
 		showCond += " AND (" + clause + ")"
 		probeArgs = append(probeArgs, a...)
 	}
-	if f.SearchVisibility && store.DialectOf(c.db) == store.Postgres {
-		conds = append(conds, "EXISTS(SELECT 1 FROM catalog_titles t WHERE t.key=e.show_key AND t.adult=0 AND CAST(t.key AS NUMERIC)>0 AND "+showCond+" LIMIT 1 OFFSET 0)")
-	} else {
-		conds = append(conds, c.storedEpisodeShowProbe(showCond))
-	}
-	outArgs = append(outArgs, probeArgs...)
-	return strings.Join(conds, " AND "), outArgs, nil
+	return childRules{own: conds, ownArgs: outArgs, show: showCond, showArgs: probeArgs}, nil
 }
 
 // StoredEpisodesByKey returns up to limit stored, aired, non-adult episodes
@@ -646,14 +664,10 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 	uncacheable := filterHasViewerState(show) || hasCollectionMembers(show) || indexedSeasonMembershipUncacheable(show.IndexedSeasons)
 	ckey := "stored-episodes:" + browseFilterKey(c.policyKeyFilter(show)) + c.consoleGateKey(show) + responseexpiry.Partition(ctx)
 	var labelEpoch int64
-	if !uncacheable && c.hasLiveCollectionLabels(show) {
-		epoch, err := viewerpolicy.Read(ctx, c.metadataReader(ctx))
-		if err != nil || epoch <= 0 {
-			uncacheable = true
-		} else {
-			labelEpoch = epoch
-			ckey += "|labels:" + strconv.FormatInt(epoch, 10)
-		}
+	if !uncacheable {
+		var keep bool
+		ckey, labelEpoch, keep = c.keptUnderLabels(ctx, show, ckey)
+		uncacheable = !keep
 	}
 	restricted := show.IndexedSeasons != nil || show.ChildVisibility != nil || show.MaxContentRating != "" || show.MinContentRating != "" ||
 		len(show.ContentRatings)+len(show.ExcludeContentRatings) > 0 || labelEpoch != 0
@@ -702,12 +716,7 @@ func (c *Catalog) CountStoredEpisodes(ctx context.Context, show core.Filter) (in
 				}
 			}
 		}
-		cacheable := !uncacheable
-		if cacheable && labelEpoch != 0 {
-			current, err := viewerpolicy.Read(ctx, c.metadataReader(ctx))
-			cacheable = err == nil && current == labelEpoch
-		}
-		if cacheable {
+		if !uncacheable && c.labelsUnchanged(ctx, labelEpoch) {
 			c.cacheMu.Lock()
 			if len(c.countCache) >= 1024 {
 				c.countCache = map[string]cachedCount{}
@@ -1442,6 +1451,23 @@ func (c *Catalog) storedSeasonParentJoin(f core.Filter) string {
 // passes the browse filter f. The public catalogue uses the shared season
 // projection for listability. Owned libraries use their source membership.
 func (c *Catalog) storedSeasonsWhere(ctx context.Context, f core.Filter, probeParent bool) (string, []any, error) {
+	rules, err := c.storedSeasonRules(ctx, f, probeParent)
+	if err != nil {
+		return "", nil, err
+	}
+	where := rules.show
+	if probeParent {
+		parentHead := "t.key=s.show_key"
+		if f.SearchVisibility && store.DialectOf(c.db) == store.Postgres {
+			parentHead += " AND t.adult=0 AND CAST(t.key AS NUMERIC)>0"
+		}
+		where = "EXISTS(SELECT 1 FROM catalog_titles t WHERE " + parentHead + " AND " + where + " LIMIT 1 OFFSET 0)"
+	}
+	return strings.Join(append(rules.own, where), " AND "), append(rules.ownArgs, rules.showArgs...), nil
+}
+
+// storedSeasonRules compiles storedSeasonsWhere.
+func (c *Catalog) storedSeasonRules(ctx context.Context, f core.Filter, probeParent bool) (childRules, error) {
 	show, childExclude := splitStoredFilter(f, core.KindSeason)
 	var where string
 	var args []any
@@ -1452,10 +1478,11 @@ func (c *Catalog) storedSeasonsWhere(ctx context.Context, f core.Filter, probePa
 		where, args, err = c.browseWhere(ctx, show)
 	}
 	if err != nil {
-		return "", nil, err
+		return childRules{}, err
 	}
 	var conds []string
 	var outArgs []any
+	var listable, listableAlone string
 	if source := arrLibrarySource(f); source != "" {
 		conds = []string{"s.type='season'", "s.adult=0", c.arrStoredChildCondition("s", f, core.TypeSeason)}
 		outArgs = []any{source}
@@ -1463,7 +1490,9 @@ func (c *Catalog) storedSeasonsWhere(ctx context.Context, f core.Filter, probePa
 		conds = []string{"s.type='season'", "s.adult=0", cond}
 		outArgs = localArgs
 	} else {
-		conds = []string{"s.type='season'", "s.adult=0", "(" + c.seasonDates("s", c.now().Unix()).listable + ")"}
+		dates := c.seasonDates("s", c.now().Unix())
+		listable, listableAlone = "("+dates.listable+")", "("+dates.listableAlone+")"
+		conds = []string{"s.type='season'", "s.adult=0", listable}
 	}
 	if !f.SearchVisibility {
 		conds = append(conds, fmt.Sprintf("s.key>%d AND s.key<%d", seasonKeyStart, seasonKeyEnd))
@@ -1475,7 +1504,7 @@ func (c *Catalog) storedSeasonsWhere(ctx context.Context, f core.Filter, probePa
 	outArgs = append(outArgs, cArgs...)
 	seasonCond, seasonArgs, err := c.indexedSeasonCondition(ctx, "s", f.IndexedSeasons)
 	if err != nil {
-		return "", nil, err
+		return childRules{}, err
 	}
 	if seasonCond != "" {
 		conds = append(conds, seasonCond)
@@ -1500,19 +1529,12 @@ func (c *Catalog) storedSeasonsWhere(ctx context.Context, f core.Filter, probePa
 	if f.Group != nil {
 		clause, a, err := c.compileBrowseGroup(ctx, f.Group, "s", core.KindSeason, core.TypeShow)
 		if err != nil {
-			return "", nil, err
+			return childRules{}, err
 		}
 		where += " AND (" + clause + ")"
 		args = append(args, a...)
 	}
-	if probeParent {
-		parentHead := "t.key=s.show_key"
-		if f.SearchVisibility && store.DialectOf(c.db) == store.Postgres {
-			parentHead += " AND t.adult=0 AND CAST(t.key AS NUMERIC)>0"
-		}
-		where = "EXISTS(SELECT 1 FROM catalog_titles t WHERE " + parentHead + " AND " + where + " LIMIT 1 OFFSET 0)"
-	}
-	return strings.Join(append(conds, where), " AND "), append(outArgs, args...), nil
+	return childRules{conds, outArgs, where, args, listable, listableAlone}, nil
 }
 
 // StoredSeasonsByKey returns up to limit stored, listable seasons after the
@@ -1589,13 +1611,14 @@ func (c *Catalog) CountStoredSeasons(ctx context.Context, show core.Filter) (int
 			return max(all-played, 0), nil
 		}
 	}
-	where, args, err := c.storedSeasonsWhere(ctx, show, false)
-	if err != nil {
-		return 0, err
-	}
-	scoped := storedShowScoped(show)
-	uncacheable := show.Group != nil || c.storedBrowseUncacheable(show)
+	uncacheable := show.Group != nil || filterHasViewerState(show) || hasCollectionMembers(show) || indexedSeasonMembershipUncacheable(show.IndexedSeasons)
 	ckey := "stored-seasons:" + browseFilterKey(c.policyKeyFilter(show)) + c.consoleGateKey(show) + responseexpiry.Partition(ctx)
+	var labelEpoch int64
+	if !uncacheable {
+		var keep bool
+		ckey, labelEpoch, keep = c.keptUnderLabels(ctx, show, ckey)
+		uncacheable = !keep
+	}
 	if directBrowseEvidence(show) || otherBrowseEvidence(show) {
 		evidence, err := c.conservativeEvidenceRevision(ctx, c.now().Unix())
 		if err != nil {
@@ -1612,18 +1635,27 @@ func (c *Catalog) CountStoredSeasons(ctx context.Context, show core.Filter) (int
 	}
 	count := func(ctx context.Context) (int, error) {
 		var total int
-		if scoped {
-			if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM catalog_titles t CROSS JOIN catalog_titles s WHERE t.key>? AND t.key<? AND s.show_key=t.key AND s.key>? AND s.key<? AND `+where,
-				append([]any{showKeyStart, showKeyEnd, seasonKeyStart, seasonKeyEnd}, args...), &total); err != nil {
-				return 0, err
-			}
-		} else {
-			if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), `SELECT COUNT(*) FROM `+c.storedSeasonParentJoin(show)+` WHERE s.key>? AND s.key<? AND `+where,
-				append([]any{seasonKeyStart, seasonKeyEnd}, args...), &total); err != nil {
-				return 0, err
-			}
+		query, args, ok, err := c.seasonTotalSQL(ctx, show)
+		if err != nil {
+			return 0, err
 		}
-		if !uncacheable {
+		if !ok {
+			where, whereArgs, err := c.storedSeasonsWhere(ctx, show, false)
+			if err != nil {
+				return 0, err
+			}
+			query = `SELECT COUNT(*) FROM ` + c.storedSeasonParentJoin(show) + ` WHERE s.key>? AND s.key<? AND ` + where
+			args = []any{seasonKeyStart, seasonKeyEnd}
+			if storedShowScoped(show) {
+				query = `SELECT COUNT(*) FROM catalog_titles t CROSS JOIN catalog_titles s WHERE t.key>? AND t.key<? AND s.show_key=t.key AND s.key>? AND s.key<? AND ` + where
+				args = []any{showKeyStart, showKeyEnd, seasonKeyStart, seasonKeyEnd}
+			}
+			args = append(args, whereArgs...)
+		}
+		if err := store.ScanRead(ctx, c.sqliteCatalogueReader(ctx), query, args, &total); err != nil {
+			return 0, err
+		}
+		if !uncacheable && c.labelsUnchanged(ctx, labelEpoch) {
 			c.cacheMu.Lock()
 			if len(c.countCache) >= 1024 {
 				c.countCache = map[string]cachedCount{}
@@ -1636,7 +1668,7 @@ func (c *Catalog) CountStoredSeasons(ctx context.Context, show core.Filter) (int
 	switch {
 	case ok && ent.gen == gen && ent.minute == minute:
 		return ent.total, nil
-	case ok && ent.total >= staleCountMin && show.IndexedSeasons == nil && !core.ExactListingTotal(ctx):
+	case ok && ent.total >= staleCountMin && show.IndexedSeasons == nil && labelEpoch == 0 && !core.ExactListingTotal(ctx):
 		if time.Since(ent.counted) >= recountEvery {
 			_ = c.hydrate(ctx, "count:"+ckey, 0, func(ctx context.Context) error {
 				_, err := count(ctx)

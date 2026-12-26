@@ -377,7 +377,11 @@ func (c *Catalog) readTitleUnionPage(ctx context.Context, q core.BrowseQuery, pl
 		total, known, exact := 0, false, false
 		if !q.NoTotal {
 			var err error
-			total, exact, err = c.titleUnionTotal(ctx, plan, true)
+			total, err = cappedCount(ctx, func(ctx context.Context) (n int, err error) {
+				n, exact, err = c.titleUnionTotal(ctx, plan, true)
+				exact = exact && err == nil
+				return n, err
+			})
 			if err != nil {
 				return core.Page{}, err
 			}

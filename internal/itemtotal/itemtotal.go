@@ -33,9 +33,10 @@ const (
 	places = 2
 	// rest is the least time between two counts of a list whose library
 	// keeps changing, as in a sync. One that took long rests restTimes as long.
-	rest      = 15 * time.Second
+	rest      = time.Second
 	restTimes = 10
-	limit     = 2 * time.Minute
+	// limit ends a count that a slow disk can't get through.
+	limit = 10 * time.Minute
 )
 
 // Kept holds the exact totals of lists that have no maintained one. A key
@@ -140,8 +141,9 @@ func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count f
 	}()
 	// The count outlives the request, so it must not use what the request holds.
 	base := core.WithoutPublicationWaitScope(store.WithoutCatalogueRead(context.WithoutCancel(ctx)))
-	if found {
-		if time.Since(kept.counted) > rests && !k.reads.Has(key) {
+	due := time.Since(kept.counted) > rests
+	if found && !(kept.failed && (due || k.reads.Has(key))) {
+		if due && !k.reads.Has(key) {
 			gone, leave := context.WithCancel(base)
 			go leave()
 			_, _ = k.reads.DoDetached(gone, key, read(false))

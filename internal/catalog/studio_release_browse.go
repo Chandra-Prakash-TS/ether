@@ -64,7 +64,9 @@ func (c *Catalog) browseStudioChildren(ctx context.Context, q core.BrowseQuery, 
 	total := 0
 	known, exact := false, false
 	if !q.NoTotal {
-		total, err = countItemMatches(ctx, c.metadataReader(ctx), from, args)
+		total, err = cappedCount(ctx, func(ctx context.Context) (int, error) {
+			return countItemMatches(ctx, c.metadataReader(ctx), from, args)
+		})
 		if err != nil {
 			return core.Page{}, err
 		}

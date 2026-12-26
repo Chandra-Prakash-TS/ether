@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
@@ -80,7 +81,7 @@ func steadyFilter(f core.Filter, now int64) core.Filter {
 // cap, all counts everything. first is a list's first page (see itemtotal.Kept). exact
 // is false when the page has to show the end, known when total isn't just the cap.
 func (c *Catalog) storedTotal(ctx context.Context, list string, show core.Filter, first bool, capped, all func(context.Context, core.Filter) (int, error)) (total int, known, exact bool, err error) {
-	if total, err = capped(ctx, show); err != nil || total <= itemTotalCap {
+	if total, err = cappedCount(ctx, func(ctx context.Context) (int, error) { return capped(ctx, show) }); err != nil || total <= itemTotalCap {
 		return total, true, true, err
 	}
 	now, state := c.now().Unix(), ""
@@ -95,6 +96,23 @@ func (c *Catalog) storedTotal(ctx context.Context, list string, show core.Filter
 		return total, false, false, nil
 	}
 	return kept, true, current, nil
+}
+
+// cappedCountPatience is how long a page counts up to the cap itself. Most lists that
+// have an end below it are counted in a moment.
+var cappedCountPatience = 500 * time.Millisecond
+
+// cappedCount is a count up to the cap for a page. On a slow disk even that many titles
+// can take longer than the request has. It counts as reached then, and itemtotal.Kept
+// counts the list.
+func cappedCount(ctx context.Context, count func(context.Context) (int, error)) (int, error) {
+	short, cancel := context.WithTimeout(ctx, cappedCountPatience)
+	defer cancel()
+	total, err := count(short)
+	if err != nil && short.Err() != nil && ctx.Err() == nil {
+		return itemTotalCap + 1, nil
+	}
+	return total, err
 }
 
 // countItems counts all that countItemMatches stops at its cap.

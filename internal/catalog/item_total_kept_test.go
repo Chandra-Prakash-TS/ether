@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/itemtotal"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -97,6 +99,40 @@ func TestListsTellTheirExactTotalAtOnce(t *testing.T) {
 					t.Errorf("%s, %s %s: the first page tells %d titles (exact %t), all pages have %d", name, kind, typ, first.Total, first.TotalExact, len(seen))
 				}
 			}
+		}
+	}
+}
+
+// A slow disk doesn't get through a thousand titles while a page waits. The list then
+// has its number from the count that isn't tied to the page, a short list, too.
+func TestACountUpToTheCapTakesNoPage(t *testing.T) {
+	defer func(patience time.Duration) { cappedCountPatience = patience }(cappedCountPatience)
+	c, lists, _ := movingLists(t)
+	ctx := core.WithBoundedItemTotals(core.WithCatalogViewer(t.Context(), &core.User{ID: 9}))
+	few := core.Filter{Type: core.TypeMovie, ExcludeContentRatings: []string{"R"}, YearFrom: 1970, YearTo: 1971}
+	lists["short, library"] = func(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+		q.Filter = few
+		return c.Browse(ctx, q)
+	}
+	lists["short, all libraries"] = func(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+		return c.BrowseCachedTitleUnion(ctx, q, []core.Filter{few})
+	}
+	want := map[string]int{}
+	for name, read := range lists {
+		page, err := read(ctx, core.BrowseQuery{Sort: core.SortTitle, Limit: 50})
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		want[name] = page.Total
+		if short := strings.HasPrefix(name, "short"); short != (page.Total <= itemTotalCap) || len(page.Items) != 50 {
+			t.Fatalf("%s: %d titles, %d on the page", name, page.Total, len(page.Items))
+		}
+	}
+	cappedCountPatience = 0
+	c.itemTotals = itemtotal.Kept{Patience: time.Hour}
+	for name, read := range lists {
+		if page, err := read(ctx, core.BrowseQuery{Sort: core.SortTitle, Limit: 50}); err != nil || page.Total != want[name] || len(page.Items) != 50 {
+			t.Errorf("%s: %d titles (%d on the page), want %d, %v", name, page.Total, len(page.Items), want[name], err)
 		}
 	}
 }
@@ -239,6 +275,7 @@ func TestEpisodeListsTellTheirExactTotalAtOnce(t *testing.T) {
 // page. The last page still tells the true end.
 func TestAKeptTotalServesWhileTheLibraryChanges(t *testing.T) {
 	c := newChunkTestCatalog(t)
+	c.itemTotals.Rest = time.Hour
 	manyTitles(t, c, 100, 3600, 0)
 	ctx := core.WithBoundedItemTotals(t.Context())
 	q := core.BrowseQuery{Filter: core.Filter{Type: core.TypeMovie, ExcludeContentRatings: []string{"R"}}, Sort: core.SortTitle, Limit: 50}

@@ -343,8 +343,9 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 			if postgresLabelledPage {
 				countFrom, countArgs = " FROM ("+labelled.with+" SELECT 1"+labelled.from+labelled.where+") labelled_titles", labelled.args
 			}
-			total, err = countItemMatches(ctx, c.metadataReader(ctx),
-				countFrom, countArgs)
+			total, err = cappedCount(ctx, func(ctx context.Context) (int, error) {
+				return countItemMatches(ctx, c.metadataReader(ctx), countFrom, countArgs)
+			})
 			totalExact = total <= itemTotalCap
 			if err == nil && !totalExact {
 				state := ""

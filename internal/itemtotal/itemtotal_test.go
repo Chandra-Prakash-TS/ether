@@ -75,6 +75,43 @@ func TestACountThatJustEndedServes(t *testing.T) {
 	}
 }
 
+// On a slow disk a count can take far longer than the pages that ask for it. It is made
+// once, and the first page after it tells the number.
+func TestALongCountIsMadeOnce(t *testing.T) {
+	for _, takes := range []time.Duration{20 * time.Second, 5 * time.Minute} {
+		synctest.Test(t, func(t *testing.T) {
+			var k Kept
+			counts := 0
+			ask := func() (int, bool, bool, time.Duration) {
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				begun := time.Now()
+				total, current, ok := k.Exact(ctx, "list", "one", true, func(ctx context.Context) (int, error) {
+					counts++
+					select {
+					case <-time.After(takes):
+						return 76102, nil
+					case <-ctx.Done():
+						return 0, ctx.Err()
+					}
+				})
+				return total, current, ok, time.Since(begun)
+			}
+			begun := time.Now()
+			for time.Since(begun) < takes-4*time.Second {
+				if total, _, ok, waited := ask(); ok || waited != patience {
+					t.Fatalf("%d (there %t) after %v, want none after %v", total, ok, waited, patience)
+				}
+			}
+			time.Sleep(4 * time.Second)
+			synctest.Wait()
+			if total, current, ok, waited := ask(); total != 76102 || !current || !ok || waited != 0 || counts != 1 {
+				t.Errorf("%v: %d (current %t, there %t) after %v and %d counts, want the number at once after one", takes, total, current, ok, waited, counts)
+			}
+		})
+	}
+}
+
 // The owner's first page in Infuse would tell the size of the whole library without the
 // number, so it waits longer than others, but never so long that the request ends first.
 func TestTheOwnersFirstPageWaitsLonger(t *testing.T) {
@@ -199,7 +236,7 @@ func TestASlowCountRests(t *testing.T) {
 	var log strings.Builder
 	defer slog.SetDefault(slog.Default())
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
-	k := Kept{Patience: time.Hour}
+	k := Kept{Patience: time.Hour, Rest: time.Hour}
 	counts := 0
 	fail := func(context.Context) (int, error) { counts++; return 0, errors.New("too slow") }
 	for range 3 {
@@ -217,7 +254,7 @@ func TestASlowCountRests(t *testing.T) {
 	if k.Exact(t.Context(), "movies, rules: 2|digest", "one", true, fail); !strings.Contains(log.String(), `list="movies, rules: 2"`) || strings.Contains(log.String(), "digest") {
 		t.Errorf("the log doesn't tell in words which list: %q", log.String())
 	}
-	counts = 1
+	counts, k.Rest = 1, 0
 	k.mu.Lock()
 	k.totals.Add("slow", keptTotal{total: 7000, state: "one", counted: time.Now().Add(-5 * time.Minute), took: time.Minute})
 	k.mu.Unlock()

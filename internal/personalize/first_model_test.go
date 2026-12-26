@@ -828,7 +828,8 @@ func TestSlowSharedRowsTellThatNobodyWaitsForTheirOwn(t *testing.T) {
 		if slow {
 			wait = 1 // so they took long
 		}
-		h, _ := newServerRows(t, wait, func(int32) int { return 12 }, func(*builder) {})
+		// A clock can stand still for a moment, as that of Windows does.
+		h, _ := newServerRows(t, wait, func(int32) int { return 12 }, func(*builder) { time.Sleep(20 * time.Millisecond) })
 		<-h.e.ensureModel(genericID).done
 		h.e.mu.Lock()
 		waits := h.e.ownRowsBy(testNow).After(testNow)

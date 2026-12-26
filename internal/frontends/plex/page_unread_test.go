@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,12 +22,11 @@ import (
 type failingGUIDs struct {
 	frontend.LibraryGUIDs
 	of    map[frontend.RatingKey]string
-	fails *int
+	fails *atomic.Int32
 }
 
 func (g failingGUIDs) ReadMany(context.Context, []frontend.RatingKey) (map[frontend.RatingKey]string, error) {
-	if *g.fails > 0 {
-		*g.fails--
+	if g.fails.Add(-1) >= 0 {
 		return map[frontend.RatingKey]string{}, errors.New("disk I/O error")
 	}
 	return g.of, nil
@@ -40,12 +40,11 @@ func (g failingGUIDs) CachedMany(ctx context.Context, keys []frontend.RatingKey)
 type failingMetadata struct {
 	frontend.LibraryMetadata
 	of    map[frontend.RatingKey]frontend.CachedMetadataOverlay
-	fails *int
+	fails *atomic.Int32
 }
 
 func (m failingMetadata) ReadMany(context.Context, []frontend.RatingKey) (map[frontend.RatingKey]frontend.CachedMetadataOverlay, error) {
-	if *m.fails > 0 {
-		*m.fails--
+	if m.fails.Add(-1) >= 0 {
 		return map[frontend.RatingKey]frontend.CachedMetadataOverlay{}, errors.New("disk I/O error")
 	}
 	return m.of, nil
@@ -64,8 +63,8 @@ func TestCardThatCouldNotBeReadComesLater(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		user        *frontend.User
-		guids, meta int // reads that fail
-		then, later int // films shown
+		guids, meta int32 // reads that fail
+		then, later int   // films shown
 	}{
 		{"read", &friend, 0, 0, 2, 2},
 		{"the identity could not be read", &friend, 2, 0, 0, 2},
@@ -83,7 +82,9 @@ func TestCardThatCouldNotBeReadComesLater(t *testing.T) {
 				})
 			})
 			defer f.srv.Close()
-			guidFails, metaFails := tc.guids, tc.meta
+			var guidFails, metaFails atomic.Int32
+			guidFails.Store(tc.guids)
+			metaFails.Store(tc.meta)
 			overlay := frontend.CachedMetadataOverlay{GUID: "plex://movie/1", FetchedAt: time.Now()}
 			overlay.ContentRating, overlay.Summary = "PG", "A film."
 			f.srv.setPlexGUID(failingGUIDs{of: map[frontend.RatingKey]string{first: "plex://movie/1"}, fails: &guidFails})
@@ -99,7 +100,8 @@ func TestCardThatCouldNotBeReadComesLater(t *testing.T) {
 					t.Errorf("opening %d shows %v, want %d", i+1, got, want)
 				}
 			}
-			guidFails, metaFails = tc.guids, tc.meta
+			guidFails.Store(tc.guids)
+			metaFails.Store(tc.meta)
 			ctx := withRequest(t.Context(), &Request{User: tc.user})
 			if got := f.srv.plexMetaRatingAllowed(ctx, tc.user, &titles[0]); got != (tc.user == &ownerUser || tc.guids+tc.meta < 2) {
 				t.Errorf("opened by itself: %t", got)
@@ -117,7 +119,7 @@ func TestHomeWhoseCardsCouldNotBeRead(t *testing.T) {
 		name   string
 		before bool // there is a finished one
 		saved  bool // from before the start
-		fails  int
+		fails  int32
 		code   int
 	}{
 		{"once", false, false, 1, http.StatusOK},
@@ -132,7 +134,8 @@ func TestHomeWhoseCardsCouldNotBeRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				use, none, fails := true, 0, 0
+				use := true
+				var none, fails atomic.Int32
 				h := newHomeBuildFixture(t, func(d *testServerDeps) {
 					setDepsConfig(d, func() config.Config {
 						c := config.Config{}
@@ -171,12 +174,12 @@ func TestHomeWhoseCardsCouldNotBeRead(t *testing.T) {
 					}
 					h.changeRev(func(r *experience.HomeRevision) { r.Policy++; r.MovieHubs.Visibility++ })
 				}
-				fails = tc.fails
+				fails.Store(tc.fails)
 				if w := get(); w.Code != tc.code || (w.Code == http.StatusOK) != strings.Contains(w.Body.String(), "The film") {
 					t.Errorf("HTTP %d: %s", w.Code, w.Body)
 				}
 				time.Sleep(20 * time.Second)
-				fails = 0
+				fails.Store(0)
 				if w := get(); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "The film") {
 					t.Errorf("afterwards HTTP %d: %s", w.Code, w.Body)
 				}

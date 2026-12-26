@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -131,7 +132,7 @@ func (c *Catalog) loadStoredRatings(ctx context.Context, out []core.Title, idx m
 	facts.mu.Lock()
 	defer facts.mu.Unlock()
 	var missing []core.RatingKey
-	notStored := c.notStored(ctx)
+	notStored := c.notStored(ctx, slices.Collect(maps.Keys(idx)))
 	for key := range idx {
 		if _, ok := facts.byKey[key]; !ok && !notStored(key) {
 			missing = append(missing, key)
@@ -257,7 +258,7 @@ func (c *Catalog) FilterVisibility(ctx context.Context, ts []core.Title) []core.
 		}
 	}
 	keys := make([]core.RatingKey, 0, len(ts))
-	notStored := c.notStored(ctx)
+	notStored := c.notStored(ctx, titleKeys(ts))
 	for _, title := range ts {
 		if !notStored(title.Key) {
 			keys = append(keys, title.Key)

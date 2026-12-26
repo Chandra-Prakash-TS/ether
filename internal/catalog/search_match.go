@@ -89,10 +89,8 @@ type titleMatches struct {
 	joined   bool
 	cost     searchCost
 
-	unfollowedOnce sync.Once
-	stored         *searchfile.Snapshot    // what is stored, for notStored
-	unfollowed     map[core.RatingKey]bool // titles that have changed since that
-	followed       bool                    // that could be told
+	mu     sync.Mutex
+	absent map[core.RatingKey]bool // titles the file does not have: the database neither (notStored)
 }
 
 // searchCost is where the time of a search went, for the log of a slow one.

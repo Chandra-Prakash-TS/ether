@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -145,7 +146,7 @@ func (c *Catalog) hasExactStoredRoot(ctx context.Context, query searchQuery, typ
 // It does when it is browsable, kept, or a member of a library of own files or
 // one that somebody put it into by hand.
 func (c *Catalog) storedSearchLibraryKeys(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
-	keys = slices.DeleteFunc(slices.Clone(keys), c.notStored(ctx))
+	keys = slices.DeleteFunc(slices.Clone(keys), c.notStored(ctx, keys))
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -178,54 +179,75 @@ func (c *Catalog) storedSearchKeys(ctx context.Context, keys []core.RatingKey, h
 	return local, rows.Err()
 }
 
-// notStored reports a film or show that the database certainly has no row of. To
-// find that out there costs a read from the disk for each, and the titles from outside
-// the library that a common word brings are nearly all of that kind. The search file
-// knows every title there is, but for those that the journal has noted since. Outside a
-// search nothing is certain.
-func (c *Catalog) notStored(ctx context.Context) func(core.RatingKey) bool {
+// notStored tells which films and shows among keys the database certainly has no row
+// of. To find that out there costs a read from the disk for each, and the titles from
+// outside the library that a common word brings are nearly all of that kind. The search
+// file knows every title there is, but for those that the journal has noted since. That
+// is asked of just these: right after a start, and while popularities come in, the file
+// can be thousands of titles behind. Outside a search nothing is certain.
+func (c *Catalog) notStored(ctx context.Context, keys []core.RatingKey) func(core.RatingKey) bool {
+	never := func(core.RatingKey) bool { return false }
 	m := titleMatchesFrom(ctx)
-	if m == nil {
-		return func(core.RatingKey) bool { return false }
+	if m == nil || c.searchFile.doubtful.Load() {
+		return never
 	}
-	m.unfollowedOnce.Do(func() {
-		m.stored = m.ix.Snapshot()
-		if !m.stored.Part() {
-			m.unfollowed, m.followed = c.unfollowedTitles(ctx, m.stored.Applied())
-		}
-	})
-	return func(key core.RatingKey) bool {
-		if !m.followed || key <= 0 || int64(key) >= titleKeyEnd || m.unfollowed[key] {
-			return false
-		}
-		_, known := m.stored.Find(int64(key))
-		return !known
+	s := m.ix.Snapshot()
+	if s.Part() {
+		return never
 	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var ask []core.RatingKey
+	for _, key := range keys {
+		if _, told := m.absent[key]; told || key <= 0 || int64(key) >= titleKeyEnd {
+			continue
+		}
+		if _, known := s.Find(int64(key)); !known && !slices.Contains(ask, key) {
+			ask = append(ask, key)
+		}
+	}
+	if len(ask) > 0 {
+		changed, ok := c.changedSince(ctx, s.Applied(), ask)
+		if !ok {
+			return never
+		}
+		if m.absent == nil {
+			m.absent = map[core.RatingKey]bool{}
+		}
+		for _, key := range ask {
+			m.absent[key] = !changed[key]
+		}
+	}
+	absent := maps.Clone(m.absent)
+	return func(key core.RatingKey) bool { return absent[key] }
 }
 
-// unfollowedMost is how many titles the file may be behind.
-const unfollowedMost = 2000
-
-// unfollowedTitles returns the films and shows that the journal has noted since
-// applied. ok is false where there are too many, or they cannot be told.
-func (c *Catalog) unfollowedTitles(ctx context.Context, applied int64) (map[core.RatingKey]bool, bool) {
-	if c.searchFile.doubtful.Load() {
-		return nil, false
-	}
-	rows, err := c.db.QueryContext(ctx, `SELECT key,seq FROM `+titleChangesTable+` WHERE seq>=? ORDER BY seq LIMIT ?`, applied, unfollowedMost)
+// changedSince returns those of keys that the journal has noted since applied. ok is
+// false where that cannot be told.
+func (c *Catalog) changedSince(ctx context.Context, applied int64, keys []core.RatingKey) (map[core.RatingKey]bool, bool) {
+	in, args := c.keyMembership("key", false, keys)
+	rows, err := c.db.QueryContext(ctx, `SELECT key,seq FROM `+titleChangesTable+` WHERE `+in+` AND seq>=?`, append(args, applied)...)
 	if err != nil {
 		return nil, false
 	}
 	changes, err := scanSearchChanges(rows)
-	if err != nil || len(changes) == unfollowedMost || c.searchFile.released.Load() > applied {
+	if err != nil || c.searchFile.released.Load() > applied {
 		// Or the file has gone on meanwhile, and the journal behind it is cleared.
 		return nil, false
 	}
-	keys := make(map[core.RatingKey]bool, len(changes))
+	changed := make(map[core.RatingKey]bool, len(changes))
 	for _, change := range changes {
-		keys[core.RatingKey(change.key)] = true
+		changed[core.RatingKey(change.key)] = true
 	}
-	return keys, true
+	return changed, true
+}
+
+func titleKeys(titles []core.Title) []core.RatingKey {
+	keys := make([]core.RatingKey, len(titles))
+	for i, title := range titles {
+		keys[i] = title.Key
+	}
+	return keys
 }
 
 // Local typeahead advertises providers without starting their lookups.

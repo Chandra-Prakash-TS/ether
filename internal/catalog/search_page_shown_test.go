@@ -204,7 +204,7 @@ func TestTitleFromOutsideIsLookedUpBeforeItIsPassed(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx := context.WithValue(ctx, titleMatchesKey{}, m)
-		if notStored := s.notStored(ctx); notStored(titles[0].Key) || !notStored(outside[0].Key) {
+		if notStored := s.notStored(ctx, []core.RatingKey{titles[0].Key, outside[0].Key}); notStored(titles[0].Key) || !notStored(outside[0].Key) {
 			t.Fatal("the memory does not say what is stored")
 		}
 		page, err := s.readSearchRootPage(ctx, "quiet", nil, outside, []core.Filter{{Type: core.TypeMovie}}, nil, core.SearchPageOrder{NoTotal: true}, offset, limit, nil)
@@ -263,7 +263,7 @@ func TestTitleFromOutsideIsJudgedByWhatIsStored(t *testing.T) {
 			t.Fatal(err)
 		}
 		search := context.WithValue(core.WithSearchLocalOnly(core.WithCatalogViewer(ctx, viewer)), titleMatchesKey{}, m)
-		notStored := s.notStored(search)
+		notStored := s.notStored(search, titleKeys(outside))
 		for _, row := range outside {
 			if notStored(row.Key) != (row.Key == core.MovieKey(6)) {
 				t.Errorf("%d is taken for not stored: %v", row.Key, notStored(row.Key))
@@ -277,7 +277,27 @@ func TestTitleFromOutsideIsJudgedByWhatIsStored(t *testing.T) {
 			}
 		}
 	}
-	if s.notStored(ctx)(core.MovieKey(6)) {
+	if s.notStored(ctx, []core.RatingKey{core.MovieKey(6)})(core.MovieKey(6)) {
 		t.Error("outside a search nothing is certain")
+	}
+}
+
+// Right after a start, and while popularities come in, the file is thousands of titles
+// behind the database. That says nothing of a title from outside.
+func TestTitleFromOutsideIsNotLookedUpWhileTheFileIsFarBehind(t *testing.T) {
+	s := startSearchServer(t, t.TempDir())
+	defer s.stop()
+	s.add(movie(1), "Quiet Harbour")
+	s.follow()
+	s.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000)
+		INSERT INTO catalog_titles(key,type,title,popularity) SELECT 1000000000010000+i,'movie','Pine',3 FROM n`)
+	m, err := s.matchTitles(t.Context(), parseSearchQuery("quiet"), []core.MediaType{core.TypeMovie}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written, outside := core.MovieKey(10_007), core.MovieKey(77)
+	notStored := s.notStored(context.WithValue(t.Context(), titleMatchesKey{}, m), []core.RatingKey{movie(1), written, outside})
+	if notStored(movie(1)) || notStored(written) || !notStored(outside) {
+		t.Errorf("not stored are taken to be: a stored title %v, one written now %v, one from outside %v", notStored(movie(1)), notStored(written), notStored(outside))
 	}
 }

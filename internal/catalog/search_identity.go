@@ -89,13 +89,18 @@ func (c *Catalog) liveSearchKeys(ctx context.Context, titles []core.Title, later
 		return c.searchCanonicalKeys(ctx, titles)
 	}
 	later.keys = map[core.RatingKey]bool{}
-	notStored := c.notStored(ctx)
 	keys := make([]core.RatingKey, len(titles))
+	for i, title := range titles {
+		if title.IDs.TMDB > 0 && sourceTitleKind(title.Type) != 0 {
+			keys[i] = packedTitleKey(title.Type, title.IDs.TMDB)
+		}
+	}
+	notStored := c.notStored(ctx, keys)
 	var ask []core.Title
 	var at []int
 	for i, title := range titles {
 		if title.IDs.TMDB > 0 && title.IDs.IMDB == "" && title.IDs.TVDB == 0 && sourceTitleKind(title.Type) != 0 {
-			if keys[i] = packedTitleKey(title.Type, title.IDs.TMDB); !later.asked[keys[i]] && notStored(keys[i]) {
+			if !later.asked[keys[i]] && notStored(keys[i]) {
 				later.keys[keys[i]] = true
 				continue
 			}

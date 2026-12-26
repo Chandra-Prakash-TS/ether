@@ -577,12 +577,13 @@ func TestSaveInTheMiddleOfASearch(t *testing.T) {
 	s.add(movie(1), "Pine")
 	s.follow()
 	applied := s.searchFile.index.Load().Snapshot().Applied()
-	if _, ok := s.unfollowedTitles(t.Context(), applied); !ok {
+	both := []core.RatingKey{movie(1), movie(2)}
+	if _, ok := s.changedSince(t.Context(), applied, both); !ok {
 		t.Fatal("nothing has been saved yet")
 	}
 	s.add(movie(2), "Pine")
 	s.settle(true)
-	if changed, ok := s.unfollowedTitles(t.Context(), applied); ok {
+	if changed, ok := s.changedSince(t.Context(), applied, both); ok {
 		t.Errorf("only %v are taken for changed", changed)
 	}
 }
@@ -621,7 +622,7 @@ func TestSearchWhileTheFileIsMadeSaysThatMoreIsComing(t *testing.T) {
 		if err != nil || len(picked) == 0 || picked[0].Key != movie(11999) {
 			t.Errorf("picked are %d titles, %v", len(picked), err)
 		}
-		if s.notStored(context.WithValue(t.Context(), titleMatchesKey{}, last))(movie(11999)) {
+		if s.notStored(context.WithValue(t.Context(), titleMatchesKey{}, last), []core.RatingKey{movie(11999)})(movie(11999)) {
 			t.Error("a title that is not in the file yet is taken for not stored")
 		}
 	}

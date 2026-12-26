@@ -290,6 +290,27 @@ func TestPlacesComeBackAfterANetworkThatSwallowedEverything(t *testing.T) {
 			})
 		}
 	}
+	// The monitor decides whether requests are let in at all. It has one place, and asks
+	// for it every second. Its watch isn't started before the first connection is lost.
+	monitor, err := OpenPostgresMonitor(through)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer monitor.Close()
+	var heard atomic.Int64
+	workers.Go(func() {
+		for load.Err() == nil {
+			ctx, cancel := context.WithTimeout(load, time.Second)
+			if monitor.PingContext(ctx) == nil {
+				heard.Store(time.Now().UnixNano())
+			}
+			cancel()
+			select {
+			case <-load.Done():
+			case <-time.After(time.Second):
+			}
+		}
+	})
 	const key = "places-swallowed"
 	unlock, held, err := TrySessionLock(t.Context(), db, key)
 	if err != nil || !held {
@@ -321,6 +342,13 @@ func TestPlacesComeBackAfterANetworkThatSwallowedEverything(t *testing.T) {
 			}
 		}
 	}
+	for heard.Load() < back.UnixNano() {
+		if time.Since(back) > 3*time.Minute {
+			t.Fatal("the monitor hears nothing")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Logf("the monitor: %s", time.Unix(0, heard.Load()).Sub(back).Round(10*time.Millisecond))
 	// Whoever held a lock through it gives it back, and it is free: its process is ended.
 	unlock()
 	for {
@@ -390,8 +418,8 @@ func TestOnlyWhatWasGivenUpIsEnded(t *testing.T) {
 	if err := other.Ping(t.Context()); err != nil {
 		t.Fatalf("it was ended: %v", err)
 	}
-	// It was given up before it was asked when it began: it is there, and stays.
-	if alive, err := asks.end(t.Context(), []pgProc{{pid: pid}}); err != nil || !alive[pid] {
+	// The one of which only the number is known was given up long before this one began.
+	if alive, err := asks.end(t.Context(), []pgProc{{pid: pid, ago: time.Hour}}); err != nil || !alive[pid] {
 		t.Fatalf("one of which only the number is known: %v, %v", alive, err)
 	}
 	if err := other.Ping(t.Context()); err != nil {
@@ -402,6 +430,26 @@ func TestOnlyWhatWasGivenUpIsEnded(t *testing.T) {
 	}
 	if err := other.Ping(t.Context()); err == nil {
 		t.Fatal("it is still there")
+	}
+
+	// The network goes in the midst of the first exchange: nobody knows when it began.
+	third, err := pgx.ConnectConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer third.Close(context.Background())
+	given := time.Now()
+	for number := third.PgConn().PID(); ; time.Sleep(10 * time.Millisecond) {
+		alive, err := asks.end(t.Context(), []pgProc{{pid: number, ago: time.Since(given)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !alive[number] {
+			break
+		}
+	}
+	if err := third.Ping(t.Context()); err == nil {
+		t.Fatal("one that was given up in its first exchange is still there")
 	}
 }
 

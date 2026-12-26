@@ -119,6 +119,9 @@ type pgProc struct {
 	pid    uint32 // 0: it never got as far as having one
 	began  string // when PostgreSQL started it; "": it was given up before that was asked
 	pooled bool   // the number is a pooler's own
+	// ago is how long before a question it was given up. Whoever has its number since then
+	// began later.
+	ago time.Duration
 }
 
 func (l *pgPlace) free() { l.once.Do(func() { <-l.places.slots }) }
@@ -366,7 +369,9 @@ func (w *pgWatch) ask() (asked map[*pgPlace]bool, alive map[uint32]bool, err err
 	for l, h := range w.held {
 		asked[l] = true
 		if h.pid != 0 && !h.pooled {
-			procs = append(procs, h.pgProc)
+			proc := h.pgProc
+			proc.ago = time.Since(h.since)
+			procs = append(procs, proc)
 		}
 	}
 	for proc := range w.lost {
@@ -486,19 +491,21 @@ func (c pgAskConn) close() pgProc {
 }
 
 // A number is used again, by another server's process too. The one that is meant began when
-// ours did, and that is asked in the statement that ends it. Everybody may end processes
-// of their own role. Of one that was given up before it was known when it began only the
-// number is asked: its place waits until nobody has it.
+// ours did, and that is asked in the statement that ends it. Of one that was given up before
+// that was known, in the midst of its first exchange, it is asked whether the process is
+// older than that moment and rests. Everybody may end processes of their own role.
 func (c pgAskConn) end(ctx context.Context, procs []pgProc) (map[uint32]bool, error) {
 	if len(procs) == 0 {
 		return nil, c.Ping(ctx)
 	}
-	pids, began := make([]int32, len(procs)), make([]string, len(procs))
+	pids, began, ago := make([]int32, len(procs)), make([]string, len(procs)), make([]float64, len(procs))
 	for i, p := range procs {
-		pids[i], began[i] = int32(p.pid), p.began
+		pids[i], began[i], ago[i] = int32(p.pid), p.began, p.ago.Seconds()
 	}
-	rows, err := c.Query(ctx, `SELECT a.pid::bigint, h.began<>'' AND pg_terminate_backend(a.pid) FROM unnest($1::int[],$2::text[]) h(pid,began)
-		JOIN pg_stat_activity a ON a.pid=h.pid AND (h.began='' OR a.usename=session_user AND extract(epoch FROM a.backend_start)::text=h.began)`, pids, began)
+	rows, err := c.Query(ctx, `SELECT a.pid::bigint, CASE WHEN h.began<>'' OR a.usename=session_user AND a.state='idle'
+			AND extract(epoch FROM clock_timestamp()-a.backend_start)>=h.ago THEN pg_terminate_backend(a.pid) ELSE false END
+		FROM unnest($1::int[],$2::text[],$3::float8[]) h(pid,began,ago)
+		JOIN pg_stat_activity a ON a.pid=h.pid AND (h.began='' OR a.usename=session_user AND extract(epoch FROM a.backend_start)::text=h.began)`, pids, began, ago)
 	if err != nil {
 		return nil, err
 	}

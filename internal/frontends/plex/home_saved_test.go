@@ -353,6 +353,10 @@ func TestSavedHomeIsShownAtOnceAndThenTheNewOne(t *testing.T) {
 		{name: "another layout", layout: "other", takes: 9 * time.Second, open: []opening{{0, 1, 0}, {time.Second, 1, 0}, {5 * time.Second, 11, 4 * time.Second}}},
 		{name: "another layout, slow", layout: "other", takes: 40 * time.Second, open: []opening{{0, 1, 0}, {5 * time.Second, 1, 13 * time.Second}, {30 * time.Second, 11, 10 * time.Second}}},
 		{name: "a row gets ready", lacks: 3 * time.Second, takes: 2 * time.Second, open: []opening{{0, 1, 0}, {5 * time.Second, 12, 2 * time.Second}}},
+		// A new one that is still being built when the row gets ready would take longer than
+		// anybody should wait for one row, so the saved one is shown once more until it is done.
+		{name: "a row gets ready meanwhile", lacks: 3 * time.Second, takes: 9 * time.Second,
+			open: []opening{{0, 1, 0}, {5 * time.Second, 1, 0}, {10 * time.Second, 11, 0}, {15 * time.Second, 11, 0}, {30 * time.Second, 11, 0}}},
 		{name: "a row does not get ready", lacks: time.Hour, restless: true, takes: 2 * time.Second,
 			open: []opening{{0, 1, 0}, {5 * time.Second, 1, 2 * time.Second}, {15 * time.Second, 1, 0}, {25 * time.Second, 1, 0}, {2 * minute, 1, 2 * time.Second}}},
 	} {

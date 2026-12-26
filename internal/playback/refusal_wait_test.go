@@ -743,8 +743,14 @@ func TestRefusalIsNotASlowSource(t *testing.T) {
 				h.m.checkSpeeds()
 				eventually(t, "the end of the search", func() bool { return !g.backgroundFailover.Load() })
 			}
-			if told := failures.Load() > 0; told != (tc == "really slow") {
-				t.Fatalf("%d failures told", failures.Load())
+			s.mu.Lock()
+			looked := s.downMisses > 0
+			s.mu.Unlock()
+			if looked != (tc == "really slow") {
+				t.Fatalf("a better copy was looked for: %v", looked)
+			}
+			if n := failures.Load(); n != 0 {
+				t.Fatalf("%d failures told while the film goes on", n)
 			}
 		})
 	}

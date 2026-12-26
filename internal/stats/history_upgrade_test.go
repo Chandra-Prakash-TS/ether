@@ -336,3 +336,41 @@ func TestHistoryRecordedMatchesInstalledIndexes(t *testing.T) {
 		t.Fatalf("historyRefused changed without rebuilding its indexes:\n got %s\nwant %s", historyRefused, installedRefused)
 	}
 }
+
+// PostgreSQL keeps an index of the history that is right, and replaces one that still
+// has the first betas' predicate.
+func TestHistoryReplacesBetaIndexOnPostgres(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	if store.DialectOf(db) != store.Postgres {
+		t.Skip("SQLite's are in TestHistoryRepairsBetaPartialIndexes")
+	}
+	index := func(name string) (id int64, definition string) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, `SELECT CAST(to_regclass(?) AS oid),pg_get_indexdef(to_regclass(?))`, name, name).Scan(&id, &definition); err != nil {
+			t.Fatal(err)
+		}
+		return id, definition
+	}
+	const stale, right = "stats_history_search_title", "stats_history_totals_by_start"
+	kept, _ := index(right)
+	_, want := index(stale)
+	for _, query := range []string{
+		`DROP INDEX ` + stale,
+		`CREATE INDEX ` + stale + ` ON stats_plays(title,started DESC) WHERE client_protocol<>'plugin:' AND bytes>0`,
+		`DELETE FROM schema_migrations WHERE component='stats_history_indexes'`,
+	} {
+		if _, err := db.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if _, got := index(stale); got != want {
+		t.Errorf("the beta's index is\n%s\nwant\n%s", got, want)
+	}
+	if id, _ := index(right); id != kept {
+		t.Error("an index that was right was built again")
+	}
+}

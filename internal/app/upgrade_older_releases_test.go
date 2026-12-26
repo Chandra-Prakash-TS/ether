@@ -584,6 +584,10 @@ func TestSearchDuringTheUpdateFindsWhatItFindsAfterIt(t *testing.T) {
 // makes it again.
 func TestServerStoppedWhileTheSearchFileIsMade(t *testing.T) {
 	db, dir := after041(t)
+	// The copy from before the update keeps the file open until it is written.
+	if err := store.FinishUpgradeSnapshot(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
 	for range 3 {
 		c, err := catalog.New(db, nil, config.Catalog{}, quietLog(), catalog.WithSearchFile(dir, ""))
 		if err != nil {

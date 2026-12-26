@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,11 +28,11 @@ func TestHomeDoesNotWaitForABrokenPlugin(t *testing.T) {
 						1: {{ID: "movie.featured", Title: "Healthy Movies", Type: frontend.TypeMovie, Items: []frontend.Title{movie}, Promoted: true}},
 					}},
 				}
-				works := false
+				var works atomic.Bool
 				exp := &revisionedPluginShelfExperience{pluginShelfTestExperience: &pluginShelfTestExperience{
 					kindVideoHubExperience: &kindVideoHubExperience{Experience: base.experienceService()},
 					read: func(ctx context.Context, _ *frontend.Viewer, _ frontend.Device, _, _ string) ([]frontend.Row, error) {
-						if works {
+						if works.Load() {
 							return []frontend.Row{{ID: "plugin:9:shelf:featured", Title: "Featured", Items: kindClipItems()}}, nil
 						}
 						if failure == nil {
@@ -63,7 +64,7 @@ func TestHomeDoesNotWaitForABrokenPlugin(t *testing.T) {
 						t.Errorf("%s later: after %s: %.200s", pause, took, body)
 					}
 				}
-				works = true
+				works.Store(true)
 				for range 3 {
 					time.Sleep(time.Minute)
 					open()

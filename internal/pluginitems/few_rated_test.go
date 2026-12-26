@@ -69,23 +69,26 @@ func TestFewRatedItemsAreFoundByTheirRating(t *testing.T) {
 			q.Cursor = page.NextCursor
 		}
 	}
-	for _, sort := range []string{"title:asc", "title:desc", "added:desc", "added:asc", "rating:desc"} {
-		q := BrowseQuery{LibraryID: 43, Level: "clip", Sort: sort, Limit: 3}
-		want, _ := all(q)
-		want = slices.DeleteFunc(want, func(id string) bool { return !allowed[id] })
-		q.MaxContentRating = "PG"
-		// 7 of 60: a share that isn't few, and one that is.
-		fewRatedShare = 10
-		if got, total := all(q); !slices.Equal(got, want) || total != len(want) || fromRated(t, s, q) {
-			t.Errorf("by %s, not few: %v of %d, want %v, starts from the rated: %t", sort, got, total, want, fromRated(t, s, q))
-		}
-		fewRatedShare = 8
-		got, total := all(q)
-		if !slices.Equal(got, want) || total != len(want) || len(want) != 7 {
-			t.Errorf("by %s: %v of %d, want %v", sort, got, total, want)
-		}
-		if !fromRated(t, s, q) {
-			t.Errorf("by %s: the page doesn't start from the items with a rating", sort)
+	// The apps read a library in order; its own pages and rows don't.
+	for _, ordered := range []bool{true, false} {
+		for _, sort := range []string{"title:asc", "title:desc", "added:desc", "added:asc", "rating:desc"} {
+			q := BrowseQuery{LibraryID: 43, Level: "clip", Sort: sort, Limit: 3, OrderedLibrary: ordered}
+			want, _ := all(q)
+			want = slices.DeleteFunc(want, func(id string) bool { return !allowed[id] })
+			q.MaxContentRating = "PG"
+			// 7 of 60: a share that isn't few, and one that is.
+			fewRatedShare = 10
+			if got, total := all(q); !slices.Equal(got, want) || total != len(want) || fromRated(t, s, q) {
+				t.Errorf("ordered %t, by %s, not few: %v of %d, want %v, starts from the rated: %t", ordered, sort, got, total, want, fromRated(t, s, q))
+			}
+			fewRatedShare = 8
+			got, total := all(q)
+			if !slices.Equal(got, want) || total != len(want) || len(want) != 7 {
+				t.Errorf("ordered %t, by %s: %v of %d, want %v", ordered, sort, got, total, want)
+			}
+			if !fromRated(t, s, q) {
+				t.Errorf("ordered %t, by %s: the page doesn't start from the items with a rating", ordered, sort)
+			}
 		}
 	}
 }
@@ -154,6 +157,7 @@ func TestFewRatedItemsLeaveNothingOut(t *testing.T) {
 		"the tracks of an unrated album": {ParentRef: core.NewItemRef("community.music", "music", "a1")},
 	} {
 		q.LibraryID, q.MaxContentRating, q.Sort, q.Limit = 44, "PG", "title:asc", 50
+		q.OrderedLibrary = q.ParentRef == ""
 		var pages [2][]string
 		var totals [2]int
 		for i, most := range []int{few, -1} {

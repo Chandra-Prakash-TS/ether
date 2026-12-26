@@ -1197,6 +1197,57 @@ func TestLastRowsBeforeTheTimeIsUpAreShown(t *testing.T) {
 	})
 }
 
+// Somebody opens Home a minute after an update and once more some minutes later. The first
+// page has the rows of the server, for their own suggestions are being made. The second one
+// has theirs, at once: it was made anew when they were ready, and not when it was asked for.
+func TestTheSecondHomeAfterAnUpdateIsTheirOwn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHomeBuildFixture(t)
+		defer h.srv.Close()
+		var ready atomic.Bool
+		time.AfterFunc(3*time.Minute, func() {
+			ready.Store(true)
+			core.HomeWorkSettled()
+			h.srv.ownHomeReady(h.user.ID)
+		})
+		// Other things get ready all the time meanwhile. It isn't made anew for them.
+		go func() {
+			for !ready.Load() {
+				time.Sleep(3 * time.Second)
+				core.HomeWorkSettled()
+			}
+		}()
+		var builds atomic.Int32
+		open := func() (body string, took time.Duration) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			ctx = withRequest(ctx, &Request{User: h.user, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"})
+			w, start := httptest.NewRecorder(), time.Now()
+			h.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted?count=12", nil), "hubs/promoted", func(ctx context.Context, _ *http.Request) homeBuild {
+				builds.Add(1)
+				time.Sleep(2 * time.Second)
+				title := "Top 10 for You"
+				if !ready.Load() {
+					title = "Popular"
+					core.ReportHomeWorkLater(ctx)
+				}
+				return homeBuild{mc: &model.MediaContainer{Hub: []model.Hub{{HubIdentifier: "row", Title: title, Metadata: []model.Metadata{{RatingKey: core.MovieKey(1).String(), Title: "Film"}}}}}}
+			})
+			return w.Body.String(), time.Since(start)
+		}
+		if body, _ := open(); !strings.Contains(body, "Popular") {
+			t.Fatalf("the first page: %s", body)
+		}
+		time.Sleep(4 * time.Minute)
+		if body, took := open(); !strings.Contains(body, "Top 10 for You") || took > homeBriefPatience {
+			t.Errorf("the second page after %v: %s", took, body)
+		}
+		if n := builds.Load(); n != 2 {
+			t.Errorf("made %d times", n)
+		}
+	})
+}
+
 // A whole Home that cannot be shown any more does not keep a newer unfinished one
 // from being stored. Otherwise everybody waited for a build at every opening.
 func TestUnfinishedHomeReplacesOneThatCannotBeShown(t *testing.T) {

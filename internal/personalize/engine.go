@@ -222,8 +222,8 @@ type Options struct {
 	ImpressionBuffer int           // queued impressions before dropping (default 4096)
 	FlushEvery       time.Duration // impression write interval (default 2s)
 	Ranker           RankerOptions // learned ranker (ranker.go)
-	// OnBuilt runs after a viewer model is stored. It must return quickly
-	// and must not build another model.
+	// OnBuilt runs after a viewer model is stored, and when the first rows of
+	// one are there. It must return quickly and must not build another model.
 	OnBuilt func(userID int64)
 }
 
@@ -877,6 +877,11 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		switch {
 		case m == nil || m.partial:
 			reportRecommendationPending(ctx)
+		case m.generic && e.OwnModelComing(u.ID):
+			// These are the rows of the server. An app that keeps the list has theirs from
+			// before the start, or gets it when they are ready.
+			core.ReportHomeWorkLater(ctx)
+			responseexpiry.From(ctx).MarkPartial()
 		case (m.first || shared != nil && shared.first || e.ownRowsPending(u.ID)) && !core.KeptHome(ctx):
 			// The stored titles alone fill the page. The charts from the provider
 			// come half a minute later.

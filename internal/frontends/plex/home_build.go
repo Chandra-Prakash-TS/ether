@@ -555,6 +555,38 @@ const (
 	homeRenewTries  = 3
 )
 
+// ownHomeReady makes the unfinished screens of a viewer anew: their own suggestions are
+// there. That takes longer than anybody waits for a page right after an update, and Home
+// has the rows of the server until then. When it is opened again it has theirs.
+func (s *Server) ownHomeReady(viewer int64) {
+	c := s.homeCache()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if len(c.own) >= 4*homeCacheMaxEntries {
+		clear(c.own)
+	}
+	c.own[viewer] = time.Now()
+	unfinished := map[string]*homeEntry{}
+	for key, e := range c.entries {
+		if e.partial && e.pr.User != nil && e.pr.User.ID == viewer {
+			unfinished[key] = e
+		}
+	}
+	c.mu.Unlock()
+	for key, e := range unfinished {
+		s.queueHomeRefresh(key, e)
+	}
+}
+
+// ownSince reports whether a viewer's own suggestions have got ready since then.
+func (c *homeCache) ownSince(viewer int64, then time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.own[viewer].After(then)
+}
+
 // renewHomeOnceReady makes a screen that went out without a late row anew when the row is
 // there, so that it is whole when Home is opened again. Everybody who waits goes first.
 func (s *Server) renewHomeOnceReady(key string) {
@@ -1088,7 +1120,7 @@ func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntr
 // homePass builds the screen once, and stores it if it is whole.
 func (s *Server) homePass(ctx context.Context, entry homeEntry, rev frontend.HomeRevision) (work homeResult) {
 	work.submitRatings = func() {}
-	pr := FromContext(ctx)
+	pr, begun := FromContext(ctx), time.Now()
 	if savesHome(entry.route) {
 		// Read before the build: what changes from now on is not what it was built with.
 		entry.savedRights, entry.savedLayout = s.savedHomeInputs(reqmemo.With(reqmemo.Detach(ctx)), pr)
@@ -1169,7 +1201,7 @@ func (s *Server) homePass(ctx context.Context, entry homeEntry, rev frontend.Hom
 		s.log.DebugContext(ctx, "Plex Home is not kept", "route", e.route, "why", "its rows could not be read, or not when they end")
 	} else if submit {
 		submit = s.storeHome(buildCtx, e)
-		if submit && b.deferredShelf {
+		if submit && (b.deferredShelf || e.partial && s.homeCache().ownSince(pr.User.ID, begun)) {
 			s.queueHomeRefresh(e.key, e)
 		}
 	}

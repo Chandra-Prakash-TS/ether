@@ -198,7 +198,10 @@ const (
 	// standsBackAtMost is how long a build stands back in all. A server where somebody
 	// always opens a page has suggestions, too.
 	standsBackAtMost = 2 * time.Minute
-	pausesAtMost     = 5 * time.Second
+	// standsBackFirst is the same for somebody who has none of their own yet: until then
+	// all their pages show what anybody's do.
+	standsBackFirst = 15 * time.Second
+	pausesAtMost    = 5 * time.Second
 	// The rest of the shared suggestions takes the longest. Pages have the first ones.
 	sharedPausesAtMost = 20 * time.Second
 	standsBackLook     = 50 * time.Millisecond
@@ -217,12 +220,15 @@ func (e *Engine) neededLocked(id int64, f *flight) bool {
 func (e *Engine) standBack(ctx context.Context, id int64, f *flight) {
 	tick := time.NewTicker(standsBackLook)
 	defer tick.Stop()
-	until := time.Now().Add(standsBackAtMost)
+	begun := time.Now()
 	for {
 		e.mu.Lock()
-		needed := e.neededLocked(id, f)
+		needed, atMost := e.neededLocked(id, f), standsBackAtMost
+		if id != genericID && e.models[id] == nil {
+			atMost = standsBackFirst
+		}
 		e.mu.Unlock()
-		if needed || !e.somebodyWaits() || !time.Now().Before(until) {
+		if needed || !e.somebodyWaits() || time.Since(begun) >= atMost {
 			e.enqueueModel(id)
 			return
 		}
@@ -1466,7 +1472,7 @@ func (e *Engine) awaitFirstModel(ctx context.Context, viewer int64) {
 	}
 }
 
-// ownRows are the quick rows of a viewer with limits who has no model yet. All but the
+// ownRows are the quick rows of a viewer who has no model yet. All but the
 // channels is guarded by Engine.mu.
 type ownRows struct {
 	done    chan struct{}
@@ -1555,15 +1561,16 @@ func viewerLimits(user core.User) string {
 	return fmt.Sprintf("%q%v", user.MaxContentRating, libraries)
 }
 
-// awaitOwnRows gives a viewer with limits rows of their own before their model is
-// built, which takes half a minute and longer after an update. The shared rows are made
-// for somebody who may see everything: a child would find three to eight titles left on
-// each. The titles that are stored give full ones within a second or two, unless the disk
+// awaitOwnRows gives a viewer rows of their own before their model is built, which takes
+// half a minute and longer after an update. The shared rows know nothing of what somebody
+// has watched, and they are made for one who may see everything: a child would find three
+// to eight titles left on each. Without limits and without a history they are right.
+// The titles that are stored give full ones within a second or two, unless the disk
 // is slow. All questions of a viewer share one wait. Who finds no place, or would wait in
 // vain, gets the shared rows, and full ones at the next opening.
 func (e *Engine) awaitOwnRows(ctx context.Context, user core.User) {
 	limits := viewerLimits(user)
-	if e.opts.FirstModelWait <= 0 || user.ID <= 0 || limits == "" {
+	if e.opts.FirstModelWait <= 0 || user.ID <= 0 {
 		return
 	}
 	now := time.Now()
@@ -1573,6 +1580,17 @@ func (e *Engine) awaitOwnRows(ctx context.Context, user core.User) {
 		return
 	}
 	own := e.ownRows[user.ID]
+	if limits == "" && (own == nil || own.limits != "") {
+		e.mu.Unlock()
+		if !e.hasHistory(ctx, user.ID) {
+			return
+		}
+		e.mu.Lock()
+		if own = e.ownRows[user.ID]; e.closed || e.models[user.ID] != nil {
+			e.mu.Unlock()
+			return
+		}
+	}
 	if own == nil || own.limits != limits {
 		own = &ownRows{done: make(chan struct{}), vain: make(chan struct{}), limits: limits, waiting: true}
 		if e.ownRows == nil {
@@ -1615,6 +1633,15 @@ func (e *Engine) awaitOwnRows(ctx context.Context, user core.User) {
 	e.log.DebugContext(ctx, "personalize: a page waited for the first rows of a viewer", "user", user.ID, "ready", ready, "took", time.Since(now))
 }
 
+// hasHistory reports whether anything is known of what somebody has watched.
+func (e *Engine) hasHistory(ctx context.Context, viewer int64) bool {
+	if e.state == nil {
+		return false
+	}
+	seen, err := e.state.History(ctx, viewer, time.Time{}, 1)
+	return err == nil && len(seen) > 0
+}
+
 type ownRowsWaiter struct {
 	user core.User
 	rows *ownRows
@@ -1647,12 +1674,25 @@ func (e *Engine) makeOwnRows(user core.User, own *ownRows) {
 		if m != nil {
 			e.log.Debug("personalize: first rows ready", "user", user.ID, "rows", len(m.rows), "took", e.now().Sub(m.builtAt))
 			core.HomeWorkSettled()
+			if e.opts.OnBuilt != nil {
+				e.opts.OnBuilt(user.ID)
+			}
 		}
 		if next.rows == nil {
 			return
 		}
 		user, own = next.user, next.rows
 	}
+}
+
+// OwnModelComing reports that somebody who has watched something, or has limits, has no
+// suggestions of their own yet, and that they are being made. What their pages show until
+// then is what anybody's do. Somebody new has none coming: those rows are theirs.
+func (e *Engine) OwnModelComing(viewer int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	own := e.ownRows[viewer]
+	return own != nil && e.models[viewer] == nil && (own.waiting || e.flights[viewer] != nil)
 }
 
 // ownRowsPending reports whether a page has the shared rows although the viewer's own

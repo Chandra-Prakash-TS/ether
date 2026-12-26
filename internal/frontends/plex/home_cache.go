@@ -144,6 +144,7 @@ type homeCache struct {
 	line           []*homeWork          // those that wait for one, in order
 	short          map[string]shortHome // the screens that lack rows, by key
 	renewing       map[string]bool      // renewHomeOnceReady is at work
+	own            map[int64]time.Time  // when the suggestions of a viewer were ready last (ownHomeReady)
 	refreshRunning bool
 	saved          map[string]time.Time     // when the screens were saved last, by key
 	unsaved        map[string]bool          // those that are newer than what is saved
@@ -158,6 +159,7 @@ func newHomeCache() *homeCache {
 		building: make(map[*homeWork]bool),
 		short:    make(map[string]shortHome),
 		renewing: make(map[string]bool),
+		own:      make(map[int64]time.Time),
 		saved:    make(map[string]time.Time),
 		unsaved:  make(map[string]bool),
 		restored: make(map[string]chan struct{}),

@@ -276,33 +276,34 @@ var retiredTitleIndexes = map[string]string{
 // have, also one that never finished v0.4.1's own exchange of title indexes. On SQLite
 // they all stay there: v0.4.1 names half of them in its statements, and dropping one holds
 // the writer for as long as its pages take. With them a save writes about as many indexes
-// as it did in v0.4.1.
+// as it did in v0.4.1. Those v0.4.1 names are true: whole or put together, in a server
+// that made its exchange and in one that never did.
 var previousTitleIndexes = map[string]bool{
-	"catalog_arr_episode_tvdb":                     true,
+	"catalog_arr_episode_tvdb":                     false,
 	"catalog_browse_mixed_year":                    true,
-	"catalog_calendar_first_episode":               true,
-	"catalog_calendar_movies":                      true,
+	"catalog_calendar_first_episode":               false,
+	"catalog_calendar_movies":                      false,
 	"catalog_episode_number_asc":                   true,
 	"catalog_episode_number_desc":                  true,
 	"catalog_episode_show_title_desc":              true,
 	"catalog_episode_title_index":                  true,
 	"catalog_hero_recent":                          true,
 	"catalog_plex_shelf_order":                     true,
-	"catalog_plex_show_order":                      true,
+	"catalog_plex_show_order":                      false,
 	"catalog_season_added_desc":                    true,
 	"catalog_season_air_cursor":                    true,
 	"catalog_season_number_asc":                    true,
 	"catalog_season_number_desc":                   true,
 	"catalog_season_premiere_desc":                 true,
 	"catalog_season_title_index":                   true,
-	"catalog_titles_browse_rating_presence":        true,
+	"catalog_titles_browse_rating_presence":        false,
 	"catalog_titles_browse_warm":                   true,
-	"catalog_titles_child_pop":                     true,
-	"catalog_titles_collection_newest":             true,
+	"catalog_titles_child_pop":                     false,
+	"catalog_titles_collection_newest":             false,
 	"catalog_titles_console_language_votes_page":   true,
 	"catalog_titles_console_pop_page":              true,
-	"catalog_titles_console_status":                true,
-	"catalog_titles_console_votes":                 true,
+	"catalog_titles_console_status":                false,
+	"catalog_titles_console_votes":                 false,
 	"catalog_titles_console_year_title":            true,
 	"catalog_titles_console_year_title_page":       true,
 	"catalog_titles_episode_aired":                 true,
@@ -312,35 +313,35 @@ var previousTitleIndexes = map[string]bool{
 	"catalog_titles_episode_name_asc":              true,
 	"catalog_titles_episode_name_desc":             true,
 	"catalog_titles_episode_recent":                true,
-	"catalog_titles_episode_release":               true,
-	"catalog_titles_episode_updated":               true,
+	"catalog_titles_episode_release":               false,
+	"catalog_titles_episode_updated":               false,
 	"catalog_titles_season_episode_aired":          true,
-	"catalog_titles_season_key":                    true,
-	"catalog_titles_season_released":               true,
-	"catalog_titles_season_updated":                true,
+	"catalog_titles_season_key":                    false,
+	"catalog_titles_season_released":               false,
+	"catalog_titles_season_updated":                false,
 	"catalog_titles_show":                          true,
 	"catalog_titles_show_seasons":                  true,
-	"catalog_titles_type_browse_added":             true,
-	"catalog_titles_type_browse_added_adult":       true,
-	"catalog_titles_type_browse_content_rating":    true,
+	"catalog_titles_type_browse_added":             false,
+	"catalog_titles_type_browse_added_adult":       false,
+	"catalog_titles_type_browse_content_rating":    false,
 	"catalog_titles_type_browse_count":             true,
-	"catalog_titles_type_browse_lang":              true,
-	"catalog_titles_type_browse_language_released": true,
-	"catalog_titles_type_browse_pop":               true,
-	"catalog_titles_type_browse_rating":            true,
-	"catalog_titles_type_browse_rating_adult":      true,
-	"catalog_titles_type_browse_released":          true,
-	"catalog_titles_type_browse_runtime":           true,
-	"catalog_titles_type_browse_show_added":        true,
+	"catalog_titles_type_browse_lang":              false,
+	"catalog_titles_type_browse_language_released": false,
+	"catalog_titles_type_browse_pop":               false,
+	"catalog_titles_type_browse_rating":            false,
+	"catalog_titles_type_browse_rating_adult":      false,
+	"catalog_titles_type_browse_released":          false,
+	"catalog_titles_type_browse_runtime":           false,
+	"catalog_titles_type_browse_show_added":        false,
 	"catalog_titles_type_browse_sort":              true,
-	"catalog_titles_type_browse_updated":           true,
+	"catalog_titles_type_browse_updated":           false,
 	"catalog_titles_type_browse_year":              true,
-	"catalog_titles_type_lang":                     true,
-	"catalog_titles_type_runtime":                  true,
-	"catalog_titles_type_status":                   true,
+	"catalog_titles_type_lang":                     false,
+	"catalog_titles_type_runtime":                  false,
+	"catalog_titles_type_status":                   false,
 	"catalog_titles_type_year":                     true,
 	"catalog_titles_warm_queue":                    true,
-	"catalog_titles_year":                          true,
+	"catalog_titles_year":                          false,
 }
 
 func init() {
@@ -354,8 +355,8 @@ func init() {
 	retired := make([]store.RetiredIndex, len(names))
 	for i, name := range names {
 		retired[i].Name = name
-		if previousTitleIndexes[name] {
-			retired[i].Stays = store.SQLite
+		if named, previous := previousTitleIndexes[name]; previous {
+			retired[i].Stays, retired[i].Named = store.SQLite, named
 		}
 	}
 	store.RetireIndexes(TitleIndexMigration, 3, append(retired,

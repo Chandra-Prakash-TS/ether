@@ -915,8 +915,13 @@ func TestIndexSwapGoesOnAfterARestartWhenItIsNeeded(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			path := swapSteadyRegistry(t)
+			retireForTest(t, "swapsteady_grp", true)
+			retireForTest(t, "swapsteady_low", false)
 			killed, err := openOnline(path)
 			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := killed.ExecContext(ctx, `CREATE INDEX swapsteady_low ON swapsteady(score)`); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { killed.Close() })
@@ -954,6 +959,15 @@ func TestIndexSwapGoesOnAfterARestartWhenItIsNeeded(t *testing.T) {
 			}
 			wantApplied(t, db, "swapsteady", 2, true)
 			wantNoSwapLeft(t, db, "swapsteady")
+			// The previous release names one of the two retired indexes.
+			for name, want := range map[string]int{"swapsteady_grp": 1, "swapsteady_low": 1} {
+				if tc.goesOn && name == "swapsteady_low" {
+					want = 0 // it went with the old table
+				}
+				if got := onlineCount(t, db, `SELECT COUNT(*) FROM sqlite_schema WHERE type='index' AND tbl_name='swapsteady' AND name=?`, name); got != want {
+					t.Errorf("%d of %s in the end, want %d", got, name, want)
+				}
+			}
 			wantIntegrity(t, db)
 		})
 	}
@@ -1333,4 +1347,24 @@ func swapRows(t *testing.T, db *sql.DB, table string) (n int) {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// retireForTest retires an index that stays, for the test.
+func retireForTest(t *testing.T, name string, named bool) {
+	t.Helper()
+	set := func(retired, named bool) {
+		retiredIndexMu.Lock()
+		defer retiredIndexMu.Unlock()
+		retiredScripts.Clear()
+		delete(retiredIndexes[SQLite], name)
+		delete(namedIndexes, name)
+		if retired {
+			retiredIndexes[SQLite][name] = true
+		}
+		if named {
+			namedIndexes[name] = true
+		}
+	}
+	set(true, named)
+	t.Cleanup(func() { set(false, false) })
 }

@@ -154,12 +154,12 @@ func (p swapPlan) names() []string {
 	return out
 }
 
-// retired is an index the copy has and no release keeps any more, "" when it
+// retired is an index the copy has and no release needs any more, "" when it
 // has none. A copy that an earlier release began is not worth finishing then:
 // it writes every such index again, only for it to be dropped.
 func (p swapPlan) retired() string {
 	for _, index := range slices.Concat(p.Kept, p.Built) {
-		if IndexRetired(SQLite, index.Name) {
+		if goesWithItsTable(index.Name) {
 			return index.Name
 		}
 	}
@@ -1745,7 +1745,7 @@ func (g *writeGate) swapWants(ctx context.Context, db *sql.DB, table string, req
 		return nil, nil, err
 	}
 	for _, index := range own {
-		if IndexRetired(SQLite, index.name) && !slices.Contains(dropNames, index.name) {
+		if goesWithItsTable(index.name) && !slices.Contains(dropNames, index.name) {
 			dropNames = append(dropNames, index.name)
 		}
 	}

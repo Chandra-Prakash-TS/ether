@@ -31,6 +31,10 @@ type RetiredIndex struct {
 	// SQLite refuses a statement that names an index which is not there: nobody could go
 	// back. Or dropping it would hold the writer for too long. A later release drops it.
 	Stays Dialect
+	// Named is set for one that the previous release names in its statements: a table
+	// that SQLite's upgrade rebuilds gets it again. The others that stay go with the old
+	// table, which holds nobody up.
+	Named bool
 }
 
 // The retired names have a lock of their own: registration reads scripts
@@ -38,6 +42,8 @@ type RetiredIndex struct {
 var (
 	retiredIndexMu sync.RWMutex
 	retiredIndexes = map[Dialect]map[string]bool{SQLite: {}, Postgres: {}}
+	// namedIndexes are the retired ones that a rebuilt SQLite table gets again.
+	namedIndexes = map[string]bool{}
 )
 
 // RetireIndexes retires indexes and registers component's migration version
@@ -65,6 +71,9 @@ func RetireIndexes(component string, version int, indexes ...RetiredIndex) {
 			}
 			retiredIndexes[d][index.Name] = true
 			if index.Stays == d {
+				if d == SQLite && index.Named {
+					namedIndexes[index.Name] = true
+				}
 				continue
 			}
 			drops[d] = append(drops[d], index.Name)
@@ -95,6 +104,13 @@ func IndexRetired(d Dialect, name string) bool {
 	retiredIndexMu.RLock()
 	defer retiredIndexMu.RUnlock()
 	return retiredIndexes[d][name]
+}
+
+// goesWithItsTable reports whether a rebuilt SQLite table is left without the index.
+func goesWithItsTable(name string) bool {
+	retiredIndexMu.RLock()
+	defer retiredIndexMu.RUnlock()
+	return retiredIndexes[SQLite][name] && !namedIndexes[name]
 }
 
 var indexStatementStart = regexp.MustCompile(`(?i)\b(?:CREATE\s+(?:UNIQUE\s+)?|DROP\s+)INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+(?:NOT\s+)?EXISTS\s+)?"?([A-Za-z_][A-Za-z_0-9]*)"?`)

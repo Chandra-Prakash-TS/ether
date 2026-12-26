@@ -114,6 +114,15 @@ func (w progressWrite) given() bool {
 	return w.patch != nil || w.reading != nil || w.offline != nil
 }
 
+// played reports a write that comes from a play. An edit of the item has its length with
+// it, too, and is one only with a position.
+func (w progressWrite) played() bool {
+	if w.patch != nil {
+		return w.patch.Position != nil && *w.patch.Position > 0
+	}
+	return w.offset > 0 || w.duration > 0
+}
+
 func (w progressWrite) terminal() bool {
 	return w.manual() || w.completes() || w.stopped()
 }

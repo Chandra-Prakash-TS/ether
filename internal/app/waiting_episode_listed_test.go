@@ -13,12 +13,15 @@ import (
 	"github.com/braedonsaunders/ether/internal/plextv"
 )
 
-// An aired episode that nobody has a copy of stands in no app: not in its season, not in
-// its series, not behind a link. Only an owner who wants to see what is still to come has
-// it there, without anything to play. The setting counts at once, both ways.
-func TestAWaitingEpisodeIsListedOnlyWithWhatIsStillToCome(t *testing.T) {
+const waitingShow = 90211
+
+// waitingApp is a server with one series: a season with an old episode, one with a copy
+// and one that waits for a copy, and a season with only one that waits. Nobody else has
+// a copy of them.
+func waitingApp(t *testing.T) (a *App, viewer *core.User, ask func(app, method, path, body string) (int, string)) {
+	t.Helper()
 	ctx := t.Context()
-	a := setupTestAppConfigured(t, true, Options{}, func(c *config.Config) {
+	a = setupTestAppConfigured(t, true, Options{}, func(c *config.Config) {
 		c.Usenet.Providers = []config.UsenetProvider{{Enabled: true, Host: "127.0.0.1", Port: 1}}
 		c.Indexers = []config.Indexer{{ID: "feed", Name: "Feed", URL: "http://127.0.0.1:1", APIKey: "x", Enabled: true}}
 	})
@@ -29,7 +32,7 @@ func TestAWaitingEpisodeIsListedOnlyWithWhatIsStillToCome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const id = 90211
+	const id = waitingShow
 	day := time.Now().UTC().Truncate(24 * time.Hour)
 	show := core.Title{Key: core.ShowKey(id), Type: core.TypeShow, Title: "Copper Harbour", Year: 2025, Language: "en", IDs: core.IDs{TMDB: id}, Released: day.AddDate(-1, 0, 0), LeafCount: 4}
 	put := func(title core.Title) {
@@ -56,7 +59,16 @@ func TestAWaitingEpisodeIsListedOnlyWithWhatIsStillToCome(t *testing.T) {
 	a.availability.Observe(ctx, ready, core.Release{ID: "copy", Name: "Copper.Harbour.S01E02.1080p.WEB-DL.H.264-QUAY", Indexer: "Feed",
 		NZBURL: "https://example.invalid/x", Size: 2 << 30, Protocol: core.ProtocolUsenet, PubDate: time.Now().Add(-2 * time.Hour)})
 	a.publishLibrarySections()
-	ask := mountApps(t, a, viewer)
+	return a, viewer, mountApps(t, a, viewer)
+}
+
+// An aired episode that nobody has a copy of stands in no app: not in its season, not in
+// its series, not behind a link. Only an owner who wants to see what is still to come has
+// it there, without anything to play. The setting counts at once, both ways.
+func TestAWaitingEpisodeIsListedOnlyWithWhatIsStillToCome(t *testing.T) {
+	const id = waitingShow
+	a, _, ask := waitingApp(t)
+	show := core.Title{Key: core.ShowKey(id), Title: "Copper Harbour"}
 	guid := ids.RatingKeyGUID
 	series, season, waiting := guid(show.Key), guid(core.SeasonKey(id, 1)), guid(core.EpisodeKey(id, 1, 3))
 	const search = `{"mode":"typeahead","intent":"submitted","generation":1,"cursor":"","idempotencyKey":"waiting","query":"Copper Harbour"}`
@@ -158,4 +170,146 @@ func TestAWaitingEpisodeIsListedOnlyWithWhatIsStillToCome(t *testing.T) {
 	check("on", true)
 	set(false)
 	check("off again", false)
+}
+
+// Whoever marks a running season as watched marks what waits in it, too. That isn't a
+// play: the episode stays hidden, and nothing is counted that isn't there. The same with
+// the marks that 0.4.1 has stored.
+func TestAMarkAsWatchedShowsNoWaitingEpisode(t *testing.T) {
+	const id = waitingShow
+	guid := ids.RatingKeyGUID
+	show, season, waiting := core.ShowKey(id), core.SeasonKey(id, 1), core.EpisodeKey(id, 1, 3)
+	stored := func(t *testing.T, a *App, viewer *core.User, views int, position, length time.Duration) {
+		t.Helper()
+		now := time.Now().UnixNano()
+		if _, err := a.db.ExecContext(t.Context(), `INSERT INTO state_watch(user_id,rating_key,view_count,counted,view_offset_ns,duration_ns,last_viewed_at,watch_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+			viewer.ID, int64(waiting), views, views, int64(position), int64(length), now, now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	press := func(app, method, path, body string) func(*testing.T, *App, *core.User, func(app, method, path, body string) (int, string)) {
+		return func(t *testing.T, _ *App, _ *core.User, ask func(app, method, path, body string) (int, string)) {
+			t.Helper()
+			if code, answer := ask(app, method, path, body); code/100 != 2 {
+				t.Fatalf("%s %s %s: %d %.200s", app, method, path, code, answer)
+			}
+		}
+	}
+	// An app can send a position as an edit of the item, which it has seen while the owner
+	// listed what is still to come. A mark alone is refused there.
+	edited := func(app, body string) func(*testing.T, *App, *core.User, func(app, method, path, body string) (int, string)) {
+		return func(t *testing.T, a *App, viewer *core.User, ask func(app, method, path, body string) (int, string)) {
+			t.Helper()
+			set := func(on bool) {
+				if err := a.cfg.Update(func(c *config.Config) error { c.Catalog.ShowUpcomingEpisodes = on; return nil }); err != nil {
+					t.Fatal(err)
+				}
+			}
+			set(true)
+			press(app, "POST", "/UserItems/"+guid(waiting)+"/UserData", body)(t, a, viewer, ask)
+			set(false)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		do   func(*testing.T, *App, *core.User, func(app, method, path, body string) (int, string))
+		// keeps: they have really played it. played is how many of the season's episodes
+		// are watched then.
+		keeps  bool
+		played int
+		// waits: what is pressed can't be stored at once.
+		waits bool
+	}{
+		{"season in Plex", press("plex", "GET", "/:/scrobble?identifier=com.plexapp.plugins.library&key="+season.String(), ""), false, 2, true},
+		{"series in Plex", press("plex", "GET", "/:/scrobble?identifier=com.plexapp.plugins.library&key="+show.String(), ""), false, 2, true},
+		{"season in Jellyfin", press("jellyfin", "POST", "/UserPlayedItems/"+guid(season), ""), false, 2, true},
+		{"season in Emby", press("emby", "POST", "/UserPlayedItems/"+guid(season), ""), false, 2, true},
+		{"season in Silo", press("silo", "POST", "/api/v2/watched/"+guid(season), ""), false, 2, true},
+		{"season in Vela", func(t *testing.T, _ *App, _ *core.User, ask func(app, method, path, body string) (int, string)) {
+			_, found := ask("vela", "POST", "/vela/v0/search", `{"mode":"typeahead","intent":"submitted","generation":1,"cursor":"","idempotencyKey":"mark","query":"Copper Harbour"}`)
+			_, found = ask("vela", "GET", "/vela/v0/titles/"+idNamed(t, found, "Copper Harbour")+"/children", "")
+			press("vela", "POST", "/vela/v0/titles/"+idNamed(t, found, "Season 1")+"/watch", `{"played":true}`)(t, nil, nil, ask)
+		}, false, 2, false},
+		{"season in Plex, taken back", func(t *testing.T, a *App, viewer *core.User, ask func(app, method, path, body string) (int, string)) {
+			for _, what := range []string{"scrobble", "unscrobble"} {
+				press("plex", "GET", "/:/"+what+"?identifier=com.plexapp.plugins.library&key="+season.String(), "")(t, a, viewer, ask)
+			}
+		}, false, 0, true},
+		{"edited with a position", edited("jellyfin", `{"PlaybackPositionTicks":6000000000}`), true, 0, false},
+		{"the one alone", func(t *testing.T, a *App, viewer *core.User, _ func(app, method, path, body string) (int, string)) {
+			if err := a.state.Scrobble(t.Context(), viewer.ID, waiting); err != nil {
+				t.Fatal(err)
+			}
+		}, false, 0, true},
+		{"stored by 0.4.1", func(t *testing.T, a *App, viewer *core.User, _ func(app, method, path, body string) (int, string)) {
+			stored(t, a, viewer, 1, 0, 0)
+		}, false, 0, false},
+		{"watched to its end", func(t *testing.T, a *App, viewer *core.User, _ func(app, method, path, body string) (int, string)) {
+			stored(t, a, viewer, 1, 0, 45*time.Minute)
+		}, true, 1, false},
+		{"begun", func(t *testing.T, a *App, viewer *core.User, _ func(app, method, path, body string) (int, string)) {
+			stored(t, a, viewer, 0, 10*time.Minute, 45*time.Minute)
+		}, true, 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a, viewer, ask := waitingApp(t)
+			look := func(when string) {
+				t.Helper()
+				episodes := 2
+				if c.keeps {
+					episodes = 3
+				}
+				for app, path := range map[string]string{"plex": "/library/metadata/" + season.String() + "/children", "jellyfin": "/Shows/" + guid(show) + "/Episodes?SeasonId=" + guid(season),
+					"emby": "/Shows/" + guid(show) + "/Episodes?SeasonId=" + guid(season), "silo": "/api/v2/catalog/series/" + guid(show) + "/seasons/1/episodes"} {
+					if _, body := ask(app, "GET", path, ""); strings.Contains(body, "Reel Waiting") != c.keeps || !strings.Contains(body, "Reel Ready") {
+						t.Errorf("%s, %s: the waiting episode is listed: %t, want %t", when, app, !c.keeps, c.keeps)
+					}
+				}
+				var plex struct {
+					MediaContainer struct {
+						Metadata []struct{ LeafCount, ViewedLeafCount int }
+					}
+				}
+				_, body := ask("plex", "GET", "/library/metadata/"+season.String(), "")
+				if err := json.Unmarshal([]byte(body), &plex); err != nil || len(plex.MediaContainer.Metadata) != 1 {
+					t.Fatalf("%.200s: %v", body, err)
+				}
+				if got := plex.MediaContainer.Metadata[0]; got.LeafCount != episodes || got.ViewedLeafCount != c.played {
+					t.Errorf("%s, plex: %d of %d episodes watched, want %d of %d", when, got.ViewedLeafCount, got.LeafCount, c.played, episodes)
+				}
+				for _, app := range []string{"jellyfin", "emby"} {
+					var item struct {
+						UserData struct{ UnplayedItemCount int }
+					}
+					_, body := ask(app, "GET", "/Items/"+guid(season), "")
+					if err := json.Unmarshal([]byte(body), &item); err != nil {
+						t.Fatal(err)
+					}
+					if item.UserData.UnplayedItemCount != episodes-c.played {
+						t.Errorf("%s, %s: %d episodes unwatched, want %d of %d", when, app, item.UserData.UnplayedItemCount, episodes-c.played, episodes)
+					}
+				}
+			}
+			release := func() {}
+			if c.waits {
+				// Somebody else writes, so what is pressed waits.
+				tx, err := a.db.BeginTx(t.Context(), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.ExecContext(t.Context(), `INSERT INTO catalog_meta(k,v) VALUES('writer-held','1')`); err != nil {
+					t.Fatal(err)
+				}
+				release = func() { _ = tx.Rollback() }
+				defer release()
+			}
+			c.do(t, a, viewer, ask)
+			look("at once")
+			release()
+			if idle := a.state.WatchWritesIdle(); idle != nil {
+				<-idle
+			}
+			look("once it is stored")
+		})
+	}
 }

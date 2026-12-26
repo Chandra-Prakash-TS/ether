@@ -24,8 +24,10 @@ type begunEpisodes struct {
 }
 
 // begunWaiting are the waiting episodes that this viewer has begun or watched. They
-// stay where they were for them, and are shown to nobody else for it. A position counts
-// before it is stored: the other lists of the viewer know it by then, too.
+// stay where they were for them, and are shown to nobody else for it. A mark as watched
+// isn't a play: whoever marks a season marks what waits in it, too, and there is nothing
+// to play. A position counts before it is stored: the other lists of the viewer know it
+// by then, too.
 func (s *Service) begunWaiting(ctx context.Context, input discoverySnapshot) []core.RatingKey {
 	viewer := core.CatalogViewerID(ctx)
 	if viewer == 0 || !s.hasWatchState || !s.hasCatalogTitles || !s.hasGateTable || input.gatePolicy == "" ||
@@ -37,7 +39,7 @@ func (s *Service) begunWaiting(ctx context.Context, input discoverySnapshot) []c
 	s.begunMu.Unlock()
 	fresh := ok && input.now.Before(known.until)
 	if !fresh {
-		keys, err := s.waitingOf(ctx, input, `state_watch w JOIN catalog_titles e ON e.key=w.rating_key WHERE w.user_id=? AND w.last_viewed_at>? AND (w.view_offset_ns>0 OR w.view_count>0)`, `w.last_viewed_at DESC`,
+		keys, err := s.waitingOf(ctx, input, `state_watch w JOIN catalog_titles e ON e.key=w.rating_key WHERE w.user_id=? AND w.last_viewed_at>? AND `+store.WasPlayedSQL("w"), `w.last_viewed_at DESC`,
 			viewer, input.now.Add(-begunAge).UnixNano())
 		if err != nil {
 			return known.keys
@@ -45,8 +47,8 @@ func (s *Service) begunWaiting(ctx context.Context, input discoverySnapshot) []c
 		known = begunEpisodes{keys: keys, until: input.now.Add(begunTTL)}
 	}
 	var pending []core.RatingKey
-	if s.d.PendingWatch != nil {
-		pending = slices.DeleteFunc(s.d.PendingWatch(viewer), func(key core.RatingKey) bool {
+	if s.d.PendingPlays != nil {
+		pending = slices.DeleteFunc(s.d.PendingPlays(viewer), func(key core.RatingKey) bool {
 			return key.Kind() != core.KindEpisode || slices.Contains(known.keys, key) || slices.Contains(known.others, key)
 		})
 	}

@@ -31,7 +31,7 @@ func (c *Catalog) AiredEpisodeTallies(ctx context.Context, userID int64, shows [
 		return out, err
 	}
 	// What all viewers share counts every aired episode of the catalogue's own order. The
-	// viewer hasn't seen the waiting ones, so they are simply taken off.
+	// viewer hasn't played the waiting ones, so they are simply taken off, with their marks.
 	var held, named []core.RatingKey
 	waits := map[core.RatingKey]bool{}
 	for show, episodes := range waiting {
@@ -40,6 +40,9 @@ func (c *Catalog) AiredEpisodeTallies(ctx context.Context, userID int64, shows [
 			for _, episode := range episodes {
 				if season, ok := tally.Seasons[episode.season]; ok && episode.key < canonicalEpisodesEnd {
 					season.Aired--
+					if episode.marked {
+						season.Played--
+					}
 					tally.Total--
 					if tally.Seasons[episode.season] = season; season.Aired == 0 {
 						delete(tally.Seasons, episode.season)

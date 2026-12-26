@@ -337,9 +337,10 @@ func (s *Server) showSeasonLeafCounts(ctx context.Context, pr *Request, show fro
 		var count seasonLeafCount
 		for _, ep := range episodes {
 			switch {
+			case waiting[ep.Key]: // also when it is marked as watched
 			case states[ep.Key].ViewCount > 0:
 				count.played, count.aired = count.played+1, count.aired+1
-			case !waiting[ep.Key]:
+			default:
 				count.aired++
 			}
 		}

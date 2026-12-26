@@ -690,6 +690,12 @@ type WatchStatus struct {
 	UpdatedAt       time.Time        `json:"updatedAt"`
 }
 
+// WasPlayed reports a title that was really begun or watched. A mark as watched, by hand
+// or taken over from an account, has a view but no playing time.
+func (w WatchStatus) WasPlayed() bool {
+	return w.ViewOffset > 0 || w.ViewCount > 0 && w.Duration > 0
+}
+
 // ContinueCard is what a client saw on the Continue Watching or Next Up card
 // it asks to remove.
 type ContinueCard struct {

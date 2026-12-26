@@ -490,7 +490,7 @@ func (i *instance) countBegunWaiting(r *http.Request, viewer *frontend.Viewer, i
 	}
 	begun := 0
 	for _, key := range title.Waiting {
-		if state := counts.states[key]; state.ViewCount > 0 || state.ViewOffset > 0 {
+		if counts.states[key].WasPlayed() {
 			begun++
 		}
 	}

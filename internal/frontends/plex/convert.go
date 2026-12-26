@@ -3401,9 +3401,10 @@ func (s *Server) applyLeafCountsWith(ctx context.Context, pr *Request, items []m
 		viewed, leaves := 0, 0
 		for _, e := range eps {
 			switch {
+			case waiting[e.Key]: // also when it is marked as watched
 			case st[e.Key].ViewCount > 0:
 				viewed, leaves = viewed+1, leaves+1
-			case !waiting[e.Key]:
+			default:
 				leaves++
 			}
 		}

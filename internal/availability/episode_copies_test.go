@@ -572,12 +572,12 @@ func TestAWaitingEpisodeIsNotCountedAndABegunOneStays(t *testing.T) {
 	if got := begunNow(); got != 0 {
 		t.Errorf("viewer 4 has begun nothing and sees %d", got)
 	}
-	x.svc.d.PendingWatch = func(int64) []core.RatingKey { return []core.RatingKey{waiting, core.EpisodeKey(1, 2, 1)} }
+	x.svc.d.PendingPlays = func(int64) []core.RatingKey { return []core.RatingKey{waiting, core.EpisodeKey(1, 2, 1)} }
 	if got := begunNow(); got != 1 {
 		t.Errorf("viewer 4 has begun it a moment ago and sees %d", got)
 	}
 	begin(4, x.now)
-	x.svc.d.PendingWatch = nil
+	x.svc.d.PendingPlays = nil
 	if got := begunNow(); got != 1 {
 		t.Errorf("the position of viewer 4 is stored and they see %d", got)
 	}

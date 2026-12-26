@@ -77,8 +77,9 @@ type Deps struct {
 	PackFiles     func(context.Context, core.Release) (func(*core.ReleaseTarget) bool, bool)
 	// OpenFolders lists the libraries of own folders that every viewer may see.
 	OpenFolders func(context.Context) ([]core.LibraryID, error)
-	// PendingWatch lists the titles of a viewer whose last position isn't stored yet.
-	PendingWatch func(userID int64) []core.RatingKey
+	// PendingPlays lists the titles that a viewer has played and whose last position isn't
+	// stored yet.
+	PendingPlays func(userID int64) []core.RatingKey
 	// Search reads cached releases for season detail evidence.
 	Search           func(context.Context, core.SearchRequest) ([]core.Release, error)
 	Active           func() bool

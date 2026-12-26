@@ -1693,6 +1693,28 @@ func (s *State) PendingKeys(userID int64) []core.RatingKey {
 	return s.pending.userKeys(userID)
 }
 
+// PendingPlays are those of the PendingKeys that were played, not only marked.
+func (s *State) PendingPlays(userID int64) []core.RatingKey {
+	if s == nil || s.pending == nil {
+		return nil
+	}
+	s.pending.mu.Lock()
+	defer s.pending.mu.Unlock()
+	var keys []core.RatingKey
+	for k, w := range s.pending.entries {
+		if k.user != userID || k.own != "" {
+			continue
+		}
+		for action := &w.progress; action != nil; action = action.before {
+			if action.played() {
+				keys = append(keys, k.key)
+				break
+			}
+		}
+	}
+	return keys
+}
+
 // resumableStatus reports whether a merged watch status may appear in
 // Continue Watching under the same eligibility rule InProgress applies to
 // saved rows in SQL: at or past the owner's threshold, or (without one)

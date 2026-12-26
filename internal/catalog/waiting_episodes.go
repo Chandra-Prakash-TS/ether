@@ -16,6 +16,7 @@ type waitingEpisode struct {
 	season   int
 	released int64
 	begun    bool // by the viewer
+	marked   bool // as watched by the viewer, who hasn't played it
 }
 
 // waitingMemo keeps the waiting episodes for one request, whose rows ask for the same
@@ -27,7 +28,8 @@ type waitingMemo struct {
 
 // waitingEpisodes are the episodes of shows whose day has come and that no real copy
 // shows yet. They stand in their season and count nowhere. With a viewer, those that
-// the viewer has begun or watched are left out: whoever has seen one keeps it. All
+// the viewer has begun or watched are left out: whoever has seen one keeps it, and a
+// mark alone isn't that. All
 // shows are asked for in one statement.
 func (c *Catalog) waitingEpisodes(ctx context.Context, shows []core.RatingKey, userID, asOf int64) (map[core.RatingKey][]waitingEpisode, error) {
 	provider := c.consoleGateFilter.Load()
@@ -88,7 +90,7 @@ func (c *Catalog) readWaitingEpisodes(ctx context.Context, gate core.Filter, sho
 	}
 	args := append([]any{viewer, ratingKeyJSON(shows), gate.EpisodeGateCutoff, c.now().Unix()}, evidenceArgs...)
 	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), `SELECT e.show_key,e.season,e.key,e.released_ts,
- CASE WHEN EXISTS (SELECT 1 FROM state_watch w WHERE w.user_id=? AND w.rating_key=e.key AND (w.view_count>0 OR w.view_offset_ns>0) LIMIT 1 OFFSET 0) THEN 1 ELSE 0 END
+ COALESCE((SELECT CASE WHEN `+store.WasPlayedSQL("w")+` THEN 2 WHEN w.view_count>0 THEN 1 ELSE 0 END FROM state_watch w WHERE w.user_id=? AND w.rating_key=e.key),0)
  FROM (`+selected+`) wanted
  CROSS JOIN catalog_titles e`+c.indexedBy("catalog_episode_parent_airing")+`
  WHERE e.show_key=wanted.key AND e.type='episode' AND e.adult=0 AND e.release_known=1 AND e.manual_type=''
@@ -101,11 +103,12 @@ func (c *Catalog) readWaitingEpisodes(ctx context.Context, gate core.Filter, sho
 	for rows.Next() {
 		var show core.RatingKey
 		var episode waitingEpisode
-		var begun int
-		if err := rows.Scan(&show, &episode.season, &episode.key, &episode.released, &begun); err != nil {
+		var seen int
+		if err := rows.Scan(&show, &episode.season, &episode.key, &episode.released, &seen); err != nil {
 			return nil, err
 		}
-		if episode.begun = begun != 0; !c.HasPlaybackPin(episode.key) {
+		episode.begun, episode.marked = seen == 2, seen == 1
+		if !c.HasPlaybackPin(episode.key) {
 			out[show] = append(out[show], episode)
 		}
 	}

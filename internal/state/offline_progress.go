@@ -156,8 +156,8 @@ func (cur *row) applyPatch(w progressWrite, now time.Time) watchEffect {
 	case count != nil:
 		cur.counted = cur.ws.ViewCount > 0
 	}
-	if position != nil {
-		cur.ws.Duration = duration
+	if w.played() {
+		cur.ws.Duration = duration // a mark alone tells nothing of a play
 	}
 	if patch.LastPlayedAt != nil || patch.Position != nil || watched {
 		cur.ws.LastViewedAt = now

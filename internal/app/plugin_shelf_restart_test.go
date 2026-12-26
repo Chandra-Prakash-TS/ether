@@ -297,17 +297,20 @@ func TestPluginShelfRestartAcrossClientRoutes(t *testing.T) {
 		t.Fatal("admission completion did not wake pending pages")
 	}
 	// Plex shows the saved Home once more while the new one behind the first answer is still
-	// being built (TestSavedHomeIsShownAtOnceAndThenTheNewOne), so that one is let finish. If it
-	// had to do without the row, this opening begins another.
+	// being built (TestSavedHomeIsShownAtOnceAndThenTheNewOne), and again when that one had to
+	// do without the row, which on a slow machine takes longer than a Home waits for it. So it
+	// is opened until it has the new film. The test ends with its package if it never has.
 	idle := func() {
 		t.Helper()
 		if err := a.waitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
-	idle()
-	_, _, _ = call(a, checks[0])
-	idle()
+	for opened := false; !opened; {
+		idle()
+		_, body, _ := call(a, checks[0])
+		opened = strings.Contains(body, "New Shelf Film")
+	}
 	for _, c := range checks {
 		assert("after ready event", c, a, true)
 	}

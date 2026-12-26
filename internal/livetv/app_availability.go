@@ -183,7 +183,11 @@ func (s *Service) LiveHomeRevision(ctx context.Context, u *core.User) string {
 	snapshot := s.appAvailabilityFor(ctx, u)
 	ids, _ := s.favoriteHomeIDs(ctx, u)
 	sums := sha256.Sum256([]byte(strings.Join(ids, "\x00")))
-	return snapshot.liveRowsRevision + hex.EncodeToString(sums[:])
+	revision := snapshot.liveRowsRevision + hex.EncodeToString(sums[:])
+	if len(snapshot.liveRows[core.LiveHomeForYou]) == 0 {
+		revision += snapshot.homeRevision // the row shows what is on now
+	}
+	return revision
 }
 
 func (s *Service) appAvailabilityFor(ctx context.Context, u *core.User) appAvailability {

@@ -114,3 +114,31 @@ func TestAPageThatIsReadAgainWritesNothing(t *testing.T) {
 		t.Errorf("first seen %d, last seen %d to %d, want %d and %d: %v", firstSeen, oldest, newest, began.Unix(), x.now.Unix(), err)
 	}
 }
+
+// Somebody waits while a search's copies are noted. Those that are stored already are
+// read together, however many there are.
+func TestASearchReadsItsStoredCopiesTogether(t *testing.T) {
+	x := setup(t)
+	title := x.cat.titles[core.MovieKey(1)]
+	asked := func(rs []core.Release) int64 {
+		t.Helper()
+		ctx, stats := store.WithQueryStats(t.Context())
+		if err := x.s.RecordSearch(ctx, &title, rs); err != nil {
+			t.Fatal(err)
+		}
+		return stats.Queries()
+	}
+	var many []core.Release
+	for i := range 150 {
+		many = append(many, x.release(fmt.Sprint("copy", i)))
+	}
+	asked(many)
+	var stored int
+	if err := x.s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM availability_releases`).Scan(&stored); err != nil || stored != len(many) {
+		t.Fatalf("%d copies are stored, want %d: %v", stored, len(many), err)
+	}
+	few, all := asked(many[:10]), asked(many)
+	if all > few {
+		t.Errorf("10 stored copies take %d statements, 150 take %d", few, all)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -184,7 +185,9 @@ func applyPostgresIndexReplacements(ctx context.Context, tx *sql.Tx, m migration
 }
 
 // firstInOrder moves the migrations that are to be first (RegisterOnlineFirst)
-// to the front, each behind those of the components it was registered after.
+// to the front, each behind those of the components it was registered after, and
+// to the end what nobody misses until it is there (OnlineLast), if no other waits
+// for it.
 func firstInOrder(all []migration) []migration {
 	lead := make([]bool, len(all))
 	for i, m := range all {
@@ -197,10 +200,20 @@ func firstInOrder(all []migration) []migration {
 			lead[j] = lead[j] || before.component == m.component || closure[before.component]
 		}
 	}
+	last := make([]bool, len(all))
+	for i, m := range all {
+		last[i] = !lead[i] && onlinePlace(m.component) == OnlineLast && !slices.ContainsFunc(all, func(other migration) bool {
+			return onlinePlace(other.component) != OnlineLast && dependencyClosure(other.component)[m.component]
+		})
+	}
 	out := make([]migration, 0, len(all))
-	for _, first := range []bool{true, false} {
+	for _, part := range []func(int) bool{
+		func(i int) bool { return lead[i] },
+		func(i int) bool { return !lead[i] && !last[i] },
+		func(i int) bool { return last[i] },
+	} {
 		for i, m := range all {
-			if lead[i] == first {
+			if part(i) {
 				out = append(out, m)
 			}
 		}

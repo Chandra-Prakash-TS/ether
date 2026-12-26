@@ -169,6 +169,7 @@ END $$;
 
 func init() {
 	store.RegisterAfter(showAiredComponent, "catalog", "catalog_episode_parent_order")
+	store.RegisterOnlinePlace(showAiredComponent, store.OnlineNext)
 	store.Register(showAiredComponent, showAiredVersion, "")
 	chunk := func(pg bool) func(context.Context, *sql.Tx, string) (string, bool, error) {
 		return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {

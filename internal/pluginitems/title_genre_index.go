@@ -464,6 +464,7 @@ CREATE TABLE IF NOT EXISTS plugin_projected_text_facts (
 );
 CREATE TABLE IF NOT EXISTS plugin_projected_text_written (seq BIGINT PRIMARY KEY);
 `+projectedTextPostgresTrigger(true))
+	store.RegisterOnlinePlace(projectedTextBackfill, store.OnlineLate)
 	store.Register(projectedTextBackfill, 1, "")
 	store.RegisterAfterVersion(projectedTextBackfill, 1, "pluginitems", version)
 	store.RegisterPostgresChunks(projectedTextBackfill, 1, backfillProjectedTextChunk)

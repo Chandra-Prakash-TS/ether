@@ -63,6 +63,16 @@ func TestPluginPagesFollowTheSharesLabels(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// An owner's tag stands on the show C and on one episode of A.
+	for _, name := range []string{"C", "A-two"} {
+		item, _, err := a.pluginsRT.pluginitems.GetByExternal(ctx, id, "series", name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.db.ExecContext(ctx, `INSERT INTO catalog_owner_tags(key,tag) VALUES(?,'hidden')`, int64(item.Key)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	a.frontends.publishLibrarySections()
 	svc, view, device := a.frontends.designerExperience.Service, fmt.Sprint(library), core.Device{ID: "tv"}
 	plexID := int64(810)
@@ -72,6 +82,10 @@ func TestPluginPagesFollowTheSharesLabels(t *testing.T) {
 	}{
 		{"label=Family", []string{"A"}, []string{"A-season"}, []string{"A-one", "A-two"}},
 		{"label!=Family", []string{"B", "C"}, []string{"B-season", "C-season"}, []string{"B-one", "B-two", "C-one", "C-two"}},
+		{"label!=Hidden", []string{"A", "B"}, []string{"A-season", "B-season"}, []string{"A-one", "B-one", "B-two"}},
+		// Nothing has this label.
+		{"label=Nobody", nil, nil, nil},
+		{"label!=Nobody", []string{"A", "B", "C"}, []string{"A-season", "B-season", "C-season"}, []string{"A-one", "A-two", "B-one", "B-two", "C-one", "C-two"}},
 	} {
 		plexID++
 		if err := a.users.SyncFriends(ctx, []plextv.Friend{{PlexID: plexID, Username: fmt.Sprint("friend", plexID), Token: fmt.Sprint("token", plexID), AllLibs: true,

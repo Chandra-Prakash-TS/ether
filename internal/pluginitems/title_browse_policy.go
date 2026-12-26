@@ -216,11 +216,11 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 			}
 			group = append(group, release)
 		}
-		labelKey := key
+		topKey := ""
 		if typ == core.TypeSeason || typ == core.TypeEpisode {
-			labelKey = topItemKeySQL(key)
+			topKey = topItemKeySQL(key)
 		}
-		restrictions, bind := pluginSharePredicates(d, viewer, share, key, labelKey)
+		restrictions, bind := pluginSharePredicates(d, viewer, share, key, topKey)
 		group = append(group, restrictions...)
 		args = append(args, bind...)
 		groups = append(groups, "("+strings.Join(group, " AND ")+")")
@@ -288,7 +288,9 @@ func topItemKeySQL(key string) string {
 		LEFT JOIN plugin_items p4 ON p4.item_ref=p3.parent_ref WHERE p1.item_ref=i.parent_ref),` + key + ")"
 }
 
-func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePolicy, f core.Filter, key, labelKey string) ([]string, []any) {
+// pluginSharePredicates are the conditions of a share. topKey is the key of the item's
+// show, or empty where it has none.
+func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePolicy, f core.Filter, key, topKey string) ([]string, []any) {
 	var conds []string
 	var args []any
 	if f.MaxContentRating != "" {
@@ -327,12 +329,25 @@ func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePoli
 	// A plugin projection has no TMDB collection name. Plex labels can
 	// still resolve through owner tags and shared owner collections.
 	if viewer.UseOwnerTags {
-		ownerKey, labelled := "", []string{key}
-		if labelKey != key {
-			labelled = append(labelled, labelKey) // a tag counts on the title and on its show
-		}
-		if viewer.UseOwnerCollectionLabels {
-			ownerKey = labelKey
+		// A label counts on the title and on its show.
+		label := func(labels []string, collections bool, match func(ownerKey string, keys []string) (string, []any)) {
+			ownerKey, keys := key, []string{key}
+			if topKey != "" {
+				ownerKey, keys = "shown.top", append(keys, "shown.top")
+			}
+			if !collections {
+				ownerKey = ""
+			}
+			cond, bind := match(ownerKey, keys)
+			if topKey != "" {
+				// The way up to the show is read once for an item, and only where a
+				// plugin's title has the label at all.
+				used, usedArgs := sharefilter.LabelUsedSQL(d, core.PluginKeyOffset, labels, collections)
+				cond = "(SELECT " + cond + " FROM (SELECT CASE WHEN " + key + "<" + strconv.FormatInt(core.PluginKeyOffset, 10) + " OR " + used +
+					" THEN " + topKey + " ELSE 0 END AS top LIMIT 1 OFFSET 0) shown)"
+				bind = append(bind, usedArgs...)
+			}
+			conds, args = append(conds, cond), append(args, bind...)
 		}
 		for _, part := range []struct {
 			values []string
@@ -340,12 +355,11 @@ func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePoli
 		}{
 			{f.IncludeCollectionNames, false}, {f.ExcludeCollectionNames, true},
 		} {
-			if len(part.values) == 0 {
-				continue
+			if len(part.values) > 0 {
+				label(part.values, viewer.UseOwnerCollectionLabels, func(ownerKey string, keys []string) (string, []any) {
+					return sharefilter.CollectionLabelPredicateSQL(d, "''", ownerKey, part.values, part.deny, keys...)
+				})
 			}
-			match, bind := sharefilter.CollectionLabelPredicateSQL(d, "''", ownerKey, part.values, part.deny, labelled...)
-			conds = append(conds, match)
-			args = append(args, bind...)
 		}
 		for _, part := range []struct {
 			values []string
@@ -353,15 +367,15 @@ func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePoli
 		}{
 			{f.RequireViewerTags, false}, {f.ExcludeTags, true},
 		} {
-			if len(part.values) == 0 {
-				continue
+			if len(part.values) > 0 {
+				label(part.values, false, func(_ string, keys []string) (string, []any) {
+					match, bind := sharefilter.OwnerTagMatchSQL(keys, part.values)
+					if part.deny {
+						match = "NOT " + match
+					}
+					return match, bind
+				})
 			}
-			match, bind := sharefilter.OwnerTagMatchSQL(labelled, part.values)
-			if part.deny {
-				match = "NOT " + match
-			}
-			conds = append(conds, match)
-			args = append(args, bind...)
 		}
 	} else if len(f.RequireViewerTags)+len(f.ExcludeTags)+len(f.IncludeCollectionNames) > 0 {
 		conds = append(conds, "0=1")

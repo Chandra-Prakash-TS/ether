@@ -216,7 +216,11 @@ func (p TitleRankPolicy) predicate(d store.Dialect, key, popularity, duration st
 			}
 			group = append(group, release)
 		}
-		restrictions, bind := pluginSharePredicates(d, viewer, share, key)
+		labelKey := key
+		if typ == core.TypeSeason || typ == core.TypeEpisode {
+			labelKey = topItemKeySQL(key)
+		}
+		restrictions, bind := pluginSharePredicates(d, viewer, share, key, labelKey)
 		group = append(group, restrictions...)
 		args = append(args, bind...)
 		groups = append(groups, "("+strings.Join(group, " AND ")+")")
@@ -275,7 +279,16 @@ func (p TitleRankPolicy) pluginSeasonPosition(typ core.MediaType) (string, []any
 	return position, args
 }
 
-func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePolicy, f core.Filter, key string) ([]string, []any) {
+// topItemKeySQL is the key of the topmost stored item above i, as projected titles have
+// it for their show, or key without one. The share's labels follow the show.
+func topItemKeySQL(key string) string {
+	return "COALESCE((SELECT COALESCE(" + pluginRatingKeySQL("p4.seq") + "," + pluginRatingKeySQL("p3.seq") + "," +
+		pluginRatingKeySQL("p2.seq") + "," + pluginRatingKeySQL("p1.seq") + `) FROM plugin_items p1
+		LEFT JOIN plugin_items p2 ON p2.item_ref=p1.parent_ref LEFT JOIN plugin_items p3 ON p3.item_ref=p2.parent_ref
+		LEFT JOIN plugin_items p4 ON p4.item_ref=p3.parent_ref WHERE p1.item_ref=i.parent_ref),` + key + ")"
+}
+
+func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePolicy, f core.Filter, key, labelKey string) ([]string, []any) {
 	var conds []string
 	var args []any
 	if f.MaxContentRating != "" {
@@ -312,7 +325,7 @@ func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePoli
 	if viewer.UseOwnerTags {
 		ownerKey := ""
 		if viewer.UseOwnerCollectionLabels {
-			ownerKey = key
+			ownerKey = labelKey
 		}
 		for _, part := range []struct {
 			values []string

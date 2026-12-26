@@ -582,18 +582,19 @@ func (s *Service) writeSpecUpdateOn(ctx context.Context, tx *sql.Tx, id int64, s
 	if err != nil {
 		return err
 	}
-	var previousJSON string
-	var owner, builtin int
+	var previousJSON, browseType string
+	var owner, builtin, browseMode int
 	dialect := store.DialectOf(s.db)
-	previousQuery := "SELECT spec_json,owner_user_id,builtin FROM collections_specs WHERE id=?"
+	previousQuery := "SELECT spec_json,owner_user_id,builtin,browse_type,browse_mode FROM collections_specs WHERE id=?"
 	if dialect == store.Postgres {
 		previousQuery += " FOR UPDATE"
 	}
-	if err := tx.QueryRowContext(ctx, previousQuery, id).Scan(&previousJSON, &owner, &builtin); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := tx.QueryRowContext(ctx, previousQuery, id).Scan(&previousJSON, &owner, &builtin, &browseType, &browseMode); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	q := `UPDATE collections_specs SET ` + specDocumentColumns + `,updated_at=?`
-	args := append(specDocumentArgs(js), s.now().Unix())
+	columns, args := specDocumentChange(js, browseType, browseMode)
+	q := `UPDATE collections_specs SET ` + columns + `,updated_at=?`
+	args = append(args, s.now().Unix())
 	if keepBuild && expected == nil {
 		// What is stored may be another save's by now, and its list with it.
 		var was core.CollectionSpec
@@ -788,11 +789,17 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 		return time.Time{}, nil, err
 	}
 	defer finish()
-	q := `UPDATE collections_specs SET build_hash=build_hash`
+	// This takes the row, and nothing follows a column that stays as it is.
+	q := `UPDATE collections_specs SET change_spec=change_spec`
 	var args []any
 	if resolved != expected {
-		q = `UPDATE collections_specs SET ` + specDocumentColumns
-		args = specDocumentArgs(resolved)
+		var browseType string
+		var browseMode int
+		if err := tx.QueryRowContext(ctx, `SELECT browse_type,browse_mode FROM collections_specs WHERE id=?`, id).Scan(&browseType, &browseMode); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return time.Time{}, nil, err
+		}
+		columns, documentArgs := specDocumentChange(resolved, browseType, browseMode)
+		q, args = `UPDATE collections_specs SET `+columns, documentArgs
 	}
 	q += ` WHERE id=? AND spec_json=?`
 	if incomplete || partial {

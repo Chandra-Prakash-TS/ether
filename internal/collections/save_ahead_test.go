@@ -117,3 +117,58 @@ func TestALongListIsReadBeforeItIsWritten(t *testing.T) {
 		}
 	}
 }
+
+// Another name or description says nothing about the titles. Saving it must not read them:
+// with a list of all films that took a minute on a slow disk, and the change was lost.
+func TestADescriptionReadsNoTitleOfItsList(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	s := &Service{db: db, now: time.Now}
+	spec := core.CollectionSpec{Name: "All films", MediaType: MediaMovie, Refresh: RefreshDaily, BrowseInApps: true,
+		Sources: []core.CollectionSource{{Kind: "titles", Keys: []string{core.MovieKey(1).String()}}}}
+	row, err := s.insertRow(ctx, spec, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const films = 500
+	var keys []core.RatingKey
+	for n := range films {
+		keys = append(keys, core.MovieKey(int64(n+1)))
+		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_titles(key,type,title,sort_title,browsable,released_ts) VALUES(?,'movie','Film','film',1,?)`,
+			int64(keys[n]), 1000+n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.saveBuild(ctx, row.id, row.rawSpec, row.rawSpec, keys, nil, films, nil, "first", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	earliest := func() (at sql.NullInt64) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, `SELECT release_at FROM collections_release_projection WHERE id=?`, row.id).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	if at := earliest(); at.Int64 != 1000 {
+		t.Fatalf("the first film of the list is of %v", at)
+	}
+	// Whoever works the date out anew finds this one.
+	if _, err := db.ExecContext(ctx, `UPDATE collections_release_projection SET release_at=7 WHERE id=?`, row.id); err != nil {
+		t.Fatal(err)
+	}
+	spec.Description = "Every one of them"
+	if err := s.updateRow(ctx, row.id, spec, true); err != nil {
+		t.Fatal(err)
+	}
+	if at := earliest(); at.Int64 != 7 {
+		t.Errorf("a description had the titles of the list read (%v)", at)
+	}
+	// Another kind of list or one that is hidden does.
+	spec.BrowseInApps = false
+	if err := s.updateRow(ctx, row.id, spec, true); err != nil {
+		t.Fatal(err)
+	}
+	if at := earliest(); at.Valid {
+		t.Errorf("a hidden list has the date %v", at)
+	}
+}

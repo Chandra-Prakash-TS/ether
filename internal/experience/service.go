@@ -3182,7 +3182,10 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		if scope.IsPluginBacked() {
 			sub := s.sanitizePluginLibraryQuery(ctx, scope, q)
 			if indexed {
-				return s.searchStoredPage(ctx, v, query, sub.Types, scope, sub, unified)
+				page, confident, err := s.searchStoredPage(ctx, v, query, sub.Types, scope, sub, unified)
+				if !s.searchedLive(ctx, err) {
+					return page, confident, err
+				}
 			}
 			return s.searchPluginLibraryPage(ctx, v, scope, query, sub)
 		}
@@ -3268,7 +3271,10 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		types = filtered
 	}
 	if indexed {
-		return s.searchStoredPage(ctx, v, query, types, scope, q, unified)
+		page, confident, err := s.searchStoredPage(ctx, v, query, types, scope, q, unified)
+		if !s.searchedLive(ctx, err) {
+			return page, confident, err
+		}
 	}
 	// Until the stored search is ready, every page ranks its candidates again,
 	// and more candidates can put other titles first. All pages cut the same

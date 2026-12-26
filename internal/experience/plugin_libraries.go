@@ -1677,15 +1677,18 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			return core.Page{}, err
 		}
 		if indexed {
-			q.Filter.Query = ""
-			q.SearchView = strconv.FormatInt(int64(lib.ID), 10)
-			if q.Limit <= 0 {
-				q.Limit = 200
+			stored := q
+			stored.Filter.Query = ""
+			stored.SearchView = strconv.FormatInt(int64(lib.ID), 10)
+			if stored.Limit <= 0 {
+				stored.Limit = 200
 			}
 			page, _, err := s.searchJoiningLive(ctx, func(ctx context.Context) (frontend.SearchPage, bool, error) {
-				return s.searchStoredPage(ctx, v, query, q.Types, lib, q, true)
+				return s.searchStoredPage(ctx, v, query, stored.Types, lib, stored, true)
 			})
-			return page.Page, err
+			if !s.searchedLive(ctx, err) {
+				return page.Page, err
+			}
 		}
 		if exactTotal {
 			reader, ok := s.d.PluginLibraries.(interface {

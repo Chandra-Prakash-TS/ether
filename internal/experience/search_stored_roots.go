@@ -2,6 +2,7 @@ package experience
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"time"
@@ -37,6 +38,17 @@ func (s *Service) storedSearch(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	return s.d.StoredSearchReady(ctx)
+}
+
+// searchedLive reports that err comes from an update that hasn't been through all stored
+// items of the plugins' libraries yet, for hours on a slow disk. The stored index can't
+// rank them until then, and the search is answered the way the previous release answered it.
+func (s *Service) searchedLive(ctx context.Context, err error) bool {
+	if !errors.Is(err, core.ErrLibraryPageUnavailable) {
+		return false
+	}
+	p, ok := s.d.PluginLibraries.(interface{ TitleProjectionReady(context.Context) bool })
+	return ok && !p.TitleProjectionReady(ctx)
 }
 
 // Plex keeps its existing hub and descriptive-result presentation. Its

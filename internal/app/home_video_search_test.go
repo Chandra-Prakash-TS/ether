@@ -26,7 +26,6 @@ func TestHomeVideoLibrarySearchDuringStoredLexiconFill(t *testing.T) {
 	})
 	a.catalog.SetTMDB(searchDown{})
 	if store.DialectOf(a.db) == store.Postgres {
-		a.catalog.RunPostgresStoredLexicon(ctx)
 	}
 	if err := store.FinishOnlineUpgrade(ctx, a.db); err != nil {
 		t.Fatal(err)

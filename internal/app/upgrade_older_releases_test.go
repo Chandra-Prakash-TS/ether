@@ -191,7 +191,6 @@ func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
 		// The oldest and the newest: their upgrades have every step between.
 		{name: "v0.2.48", release: "v0.2.48", step: 5},
 		{name: "v0.4.1", release: "v0.4.1", step: 3},
-		{name: "search begun by an earlier beta", release: "v0.4.1", step: 5, left: searchBegunByBeta},
 		{name: "tier migration paused while it copies", release: "v0.4.1", step: 11, left: func(t *testing.T, dir string, _ *sql.DB) { pauseTierMigration(t, dir, false) }},
 		{name: "tier migration paused after the exchange", release: "v0.4.1", step: 11, left: func(t *testing.T, dir string, _ *sql.DB) { pauseTierMigration(t, dir, true) }},
 		{name: "table rebuild given up by an earlier beta", release: "v0.4.1", step: 11, left: abandonTableSwap},
@@ -269,44 +268,6 @@ func TestUpgradeFromOlderReleasesStoppedAnywhereMatchesOffline(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// searchBegunByBeta leaves the database in dir as a beta did that was stopped
-// after the first batch of its own fill of stored search: with 256 titles
-// stored, both cursors at the last of them, and the rest owed. One of the 256
-// is the title saveDuringUpgrade adds: a fill that starts over comes to the
-// very same cursor.
-func searchBegunByBeta(t *testing.T, dir string, _ *sql.DB) {
-	t.Helper()
-	ctx := t.Context()
-	db := openAsServer(t, dir)
-	defer db.Close()
-	// This fixture represents work after the server finishes its safety copy.
-	// Without a reflink, that copy also keeps checkpoints fenced until done.
-	if err := store.FinishUpgradeSnapshot(ctx, db); err != nil {
-		t.Fatal(err)
-	}
-	if err := catalog.BackfillSQLiteStoredSearch(ctx, db, nil); err != nil {
-		t.Fatal(err)
-	}
-	const last = `(SELECT MAX(key) FROM (SELECT key FROM catalog_titles ORDER BY key LIMIT 255))`
-	for _, statement := range []string{
-		`DELETE FROM catalog_search_postings WHERE key>` + last,
-		`DELETE FROM catalog_search_lexemes WHERE key>` + last,
-		`UPDATE catalog_search_lexicon_progress SET last_key=` + last + `,pending=1`,
-		`UPDATE schema_migration_progress SET cursor=CAST(` + last + ` AS TEXT) WHERE component='catalog_stored_search_lexicon' AND version=1`,
-	} {
-		res, err := db.ExecContext(ctx, statement)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			t.Fatalf("%q changed nothing", statement)
-		}
-	}
-	if err := store.CheckpointFull(ctx, db); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -862,22 +823,18 @@ func assertSameBackfilledRows(t *testing.T, online, offline *sql.DB) {
 	t.Helper()
 	onlineRows, offlineRows := tableContents(t, online), tableContents(t, offline)
 	tables := map[string]bool{
-		"catalog_genres":                   true,
-		"catalog_studios":                  true,
-		"catalog_countries":                true,
-		"catalog_keywords":                 true,
-		"catalog_credits":                  true,
-		"catalog_genre_pairs":              true,
-		"catalog_person_names":             true,
-		"catalog_studio_names":             false,
-		"catalog_search_postings":          true,
-		"catalog_search_frequency":         true,
-		"catalog_search_spellings":         false,
-		"catalog_search_franchise_members": false,
-		"catalog_facet_ids":                false,
-		"catalog_browse_tally":             false,
-		"catalog_facet_tally":              false,
-		"catalog_stats_tally":              false,
+		"catalog_genres":       true,
+		"catalog_studios":      true,
+		"catalog_countries":    true,
+		"catalog_keywords":     true,
+		"catalog_credits":      true,
+		"catalog_genre_pairs":  true,
+		"catalog_person_names": true,
+		"catalog_studio_names": false,
+		"catalog_facet_ids":    false,
+		"catalog_browse_tally": false,
+		"catalog_facet_tally":  false,
+		"catalog_stats_tally":  false,
 	}
 	for _, table := range sortedKeys(tables) {
 		if tables[table] && offlineRows[table] == "" {

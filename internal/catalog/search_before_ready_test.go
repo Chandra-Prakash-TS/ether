@@ -22,7 +22,6 @@ func TestWatchedSequelStaysBehindTheTypedFilmUntilTheStoredSearchIsReady(t *test
 	}
 	c.searchIx.ix.Store(nil)
 	waitSearchIndex(t, c, ctx)
-	c.RunPostgresStoredLexicon(ctx)
 
 	reloaded := core.MovieKey(3)
 	for _, level := range []int{0, core.AffinityServer, core.AffinityViewer} {

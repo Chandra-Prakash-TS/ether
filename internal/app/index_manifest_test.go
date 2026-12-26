@@ -245,7 +245,6 @@ func TestIndexesAfterStartWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cat.Close()
-	cat.RunPostgresStoredLexicon(ctx)
 
 	check := func(stage string) {
 		t.Helper()

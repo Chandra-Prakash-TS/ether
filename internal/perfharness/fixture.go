@@ -157,7 +157,6 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live, pos
 	restore, reindex := func() error { return nil }, func() error { return nil }
 	if !live {
 		g.seenEmbyFacets = make(map[string]bool)
-		g.recordSearchWrites = true
 		var err error
 		if restore, err = suspendSelectedTriggers(ctx, db, "tbl_name", fixtureTriggerTables, keepFixtureTrigger); err != nil {
 			return err
@@ -190,10 +189,6 @@ func generate(ctx context.Context, db *sql.DB, s Scale, now time.Time, live, pos
 		if err := restore(); err != nil {
 			return err
 		}
-		if err := catalog.BackfillSQLiteStoredSearch(ctx, db, g.searchWrites); err != nil {
-			return fmt.Errorf("stored search index: %w", err)
-		}
-		g.recordSearchWrites, g.searchWrites = false, nil
 	}
 	if err := g.hiddenShows(); err != nil {
 		return fmt.Errorf("hidden shows: %w", err)
@@ -420,9 +415,6 @@ type generator struct {
 
 	seenEmbyFacets map[string]bool // set only when the catalogue triggers are suspended
 	embyFacetRefs  []string
-	// Set while the search triggers are suspended.
-	recordSearchWrites bool
-	searchWrites       []catalog.StoredSearchWrite
 
 	creditRNG     *rand.Rand
 	sharedCredits int
@@ -511,9 +503,6 @@ func (g *generator) write(b *pendingInsert) error {
 	if g.seenEmbyFacets != nil {
 		g.recordEmbyFacets(b)
 	}
-	if g.recordSearchWrites {
-		g.recordSearchWrite(b)
-	}
 	b.args, b.rows = b.args[:0], 0
 	return nil
 }
@@ -548,25 +537,6 @@ func (g *generator) recordEmbyFacets(b *pendingInsert) {
 			g.seenEmbyFacets[ref] = true
 			g.embyFacetRefs = append(g.embyFacetRefs, ref)
 		}
-	}
-}
-
-// The live search triggers number a title's names as its rows are
-// written; record that order for the bulk backfill.
-func (g *generator) recordSearchWrite(b *pendingInsert) {
-	alternate := b.table == "catalog_alt_titles"
-	if b.table != "catalog_titles" && !alternate {
-		return
-	}
-	cols := strings.Split(b.cols, ",")
-	keyCol, titleCol := slices.Index(cols, "key"), slices.Index(cols, "title")
-	for row := 0; row < b.rows; row++ {
-		vals := b.args[row*b.width : (row+1)*b.width]
-		w := catalog.StoredSearchWrite{Key: core.RatingKey(vals[keyCol].(int64)), Alternate: alternate}
-		if alternate {
-			w.Title = vals[titleCol].(string)
-		}
-		g.searchWrites = append(g.searchWrites, w)
 	}
 }
 

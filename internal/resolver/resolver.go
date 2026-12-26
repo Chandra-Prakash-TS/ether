@@ -615,6 +615,7 @@ type Service struct {
 	bgClosed                 bool
 	bookkeeping              []bookkeepingJob
 	bookkeepingSize          int
+	bookkeepingLimit         int          // 0 = defaultBookkeepingLimit
 	historyDropped           atomic.Int64 // history writes lost since the last written row
 	bookkeepingRunning       bool
 	bookkeepingIdle          chan struct{}

@@ -1,12 +1,20 @@
 package resolver
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+)
+
+const (
+	// bookkeepingSearches bounds the stored searches that wait for the writer,
+	// and defaultBookkeepingLimit all that waits.
+	bookkeepingSearches     = 256
+	defaultBookkeepingLimit = 8192
 )
 
 type requestBookkeepingKey struct{}
@@ -79,13 +87,15 @@ func (j bookkeepingJob) backgroundOnly() bool {
 func (j bookkeepingJob) withoutSearch() bookkeepingJob {
 	j.history = slices.Clone(j.history)
 	for i := range j.history {
-		j.history[i].skipSearch = true
+		// The history row shows these few candidates; the others go now, not
+		// only when the row is written.
+		j.history[i].trace, j.history[i].skipSearch = compactTrace(j.history[i].trace), true
 	}
 	return j
 }
 
 // Client admission must not wait for optional evidence/history writes behind
-// the catalog's SQLite writer. Keep a bounded queue and one lazy worker; idle
+// the catalog's SQLite writer. Keep a queue and one lazy worker; idle
 // resolvers have no worker. Memory state is updated before enqueuing persistence.
 func (s *Service) persistBookkeeping(ctx context.Context, write func(context.Context)) {
 	s.persistWrite(ctx, func(ctx context.Context) error {
@@ -128,35 +138,43 @@ func (s *Service) queueBookkeeping(job bookkeepingJob) {
 		s.bgMu.Unlock()
 		return
 	}
-	const limit = 256
 	units := job.units()
-	for s.bookkeepingSize+units > limit && len(s.bookkeeping) > 0 {
-		// Prefer to replace old diagnostics before a selected release.
-		// A kept write is never replaced.
-		index := slices.IndexFunc(s.bookkeeping, func(pending bookkeepingJob) bool { return !pending.keep })
-		if index < 0 {
-			break
+	if len(job.history) != 0 {
+		searches := units
+		for _, pending := range s.bookkeeping {
+			if len(pending.history) != 0 {
+				searches += pending.units()
+			}
 		}
-		if !job.choice {
-			index = slices.IndexFunc(s.bookkeeping, func(pending bookkeepingJob) bool { return !pending.choice && !pending.keep })
-			// What full search history adds never displaces a selected
-			// release: a background row is dropped, a stored search is shed
-			// down to the history row older versions wrote. Other writes keep
-			// replacing the oldest selected release, as before.
-			switch {
-			case index >= 0:
-			case job.backgroundOnly():
+		// Only the stored searches are large. When many of them wait, a history
+		// row goes on without its search. That of a search nobody waited for is
+		// left out: the title's next one replaces it anyway.
+		if searches > bookkeepingSearches {
+			if job.backgroundOnly() {
 				s.historyDropped.Add(int64(len(job.history)))
 				s.bgMu.Unlock()
-				s.log.Warn("resolver bookkeeping queue full of selected releases; dropped a background search", "capacity", limit)
+				s.log.Warn("resolver bookkeeping is behind; left out a background search", "waiting", len(s.bookkeeping))
 				return
-			case units > max(1, len(job.history)):
-				job = job.withoutSearch()
-				units = job.units()
-				continue
-			default:
-				index = slices.IndexFunc(s.bookkeeping, func(pending bookkeepingJob) bool { return !pending.keep })
 			}
+			job = job.withoutSearch()
+			units = job.units()
+		}
+	}
+	limit := cmp.Or(s.bookkeepingLimit, defaultBookkeepingLimit)
+	for s.bookkeepingSize+units > limit && len(s.bookkeeping) > 0 {
+		// Every write waits for its turn: a verdict, a mark or a history row
+		// that is not stored is missing after a restart. Only a database that is
+		// away for hours gets here. Prefer to replace old diagnostics before a
+		// selected release. A kept write is never replaced.
+		index := -1
+		if !job.choice {
+			index = slices.IndexFunc(s.bookkeeping, func(pending bookkeepingJob) bool { return !pending.choice && !pending.keep })
+		}
+		if index < 0 {
+			index = slices.IndexFunc(s.bookkeeping, func(pending bookkeepingJob) bool { return !pending.keep })
+		}
+		if index < 0 {
+			break
 		}
 		s.bookkeepingSize -= s.bookkeeping[index].units()
 		s.historyDropped.Add(int64(len(s.bookkeeping[index].history)))

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,6 +171,25 @@ func TestReportSaysTheSameWhileItsTotalsAreFilled(t *testing.T) {
 	}
 }
 
+// betaInsertTrigger is the trigger of r for new plays as the betas made it: it counts
+// every play.
+func (f *reportFixture) betaInsertTrigger(r reportRollup) string {
+	f.t.Helper()
+	name := r.name + "_insert"
+	query, covered := `SELECT sql FROM sqlite_schema WHERE name=?`, " WHEN "+reportCovered("NEW.id")
+	if store.DialectOf(f.db) == store.Postgres {
+		query, covered = `SELECT pg_get_functiondef(CAST(? AS regproc))||';CREATE TRIGGER `+name+` AFTER INSERT ON stats_plays REFERENCING NEW TABLE AS added FOR EACH STATEMENT EXECUTE FUNCTION `+name+`();'`, " WHERE "+reportCovered("added.id")
+	}
+	var trigger string
+	if err := f.db.QueryRowContext(f.t.Context(), query, name).Scan(&trigger); err != nil {
+		f.t.Fatal(err)
+	}
+	if !strings.Contains(trigger, covered) {
+		f.t.Fatalf("%s doesn't keep to the line: %s", name, trigger)
+	}
+	return strings.Replace(trigger, covered, "", 1)
+}
+
 // A start that ends between the tables and their triggers begins the fill only when the
 // next one has made them. The betas' triggers, which know nothing of the fill, go.
 func TestReportFillWaitsForItsTriggers(t *testing.T) {
@@ -177,6 +197,10 @@ func TestReportFillWaitsForItsTriggers(t *testing.T) {
 	for name, beta := range map[string]bool{"no triggers yet": false, "the betas' triggers": true} {
 		t.Run(name, func(t *testing.T) {
 			f := newReportFixture(t, 300)
+			old := ""
+			if beta {
+				old = f.betaInsertTrigger(reportViewers)
+			}
 			for _, r := range reportRollups {
 				for _, op := range []string{"insert", "update", "delete"} {
 					drop := `DROP TRIGGER ` + r.name + `_` + op
@@ -190,6 +214,7 @@ func TestReportFillWaitsForItsTriggers(t *testing.T) {
 			if beta {
 				// Their tables are full, and there is no line.
 				f.exec(`DROP TABLE stats_report_fill`)
+				f.exec(old)
 			} else {
 				f.unfilled()
 				f.exec(`INSERT INTO schema_migration_progress(component,version,cursor) VALUES(?,1,'pending')`, reportBackfill)
@@ -197,6 +222,7 @@ func TestReportFillWaitsForItsTriggers(t *testing.T) {
 			if err := store.Migrate(ctx, f.db); err != nil {
 				t.Fatal(err)
 			}
+			f.betaInsertTrigger(reportViewers) // fails if the one that is there now is still theirs
 			f.insert(f.db, "play-00001", 400)
 			f.exec(`UPDATE stats_plays SET watched_ms=watched_ms+60000,ended=started+7200 WHERE id='play-00100'`)
 			f.exec(`DELETE FROM stats_plays WHERE id='play-00200'`)

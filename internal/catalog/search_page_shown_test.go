@@ -330,7 +330,9 @@ func TestPageKnowsTheOtherNamesOfItsTitles(t *testing.T) {
 		if err != nil || len(page.Items) != 1 || page.Items[0].SearchExactName != "quiet harbour" {
 			t.Fatalf("%d: %+v, %v", tc.film, page.Items, err)
 		}
-		asked := slices.ContainsFunc(stats.Statements(), func(q store.StatementStat) bool { return strings.Contains(q.SQL, "SELECT key,title FROM catalog_alt_titles") })
+		asked := slices.ContainsFunc(stats.Statements(), func(q store.StatementStat) bool {
+			return strings.Contains(q.SQL, "SELECT key,title FROM catalog_alt_titles")
+		})
 		if asked != tc.asks {
 			t.Errorf("%d: the names were read from the database: %v", tc.film, asked)
 		}

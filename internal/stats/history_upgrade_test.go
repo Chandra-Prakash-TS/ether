@@ -61,7 +61,7 @@ func TestHistoryRepairsBetaPartialIndexes(t *testing.T) {
 	// A fresh beta.1 install stored this predicate under the same index names
 	// and migration IDs that v0.4.1 used for the older predicate.
 	const betaPredicate = `(attempt_ms IS NULL AND ((pictured=1 OR bytes>0) OR (watched_ms>0 OR completed=1) OR ((start_failed=1 AND pictured=0 AND NOT (substr(client_protocol,1,7)='plugin:' AND bytes>0)) OR (ended<>0 AND played=1 AND channel_id='' AND origin<>'Catch-up' AND watched_ms=0 AND completed=0 AND NOT (substr(client_protocol,1,7)='plugin:' AND bytes>0))) OR error<>''))`
-	exec(`DELETE FROM schema_migrations WHERE component='stats' AND version=39`)
+	exec(`DELETE FROM schema_migrations WHERE component='stats' AND version=39 OR component='stats_history_indexes'`)
 	names := []string{"stats_history_totals_by_start", "stats_history_totals_by_viewer"}
 	for _, dim := range historyDimensions {
 		names = append(names, "stats_history_search_"+dim.name)
@@ -104,6 +104,27 @@ func TestHistoryRepairsBetaPartialIndexes(t *testing.T) {
 	if err := store.Migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
+	// Those of v0.4.1 are right and stay as they are.
+	built := map[string]int64{}
+	page := func(name string) (root int64) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, `SELECT rootpage FROM sqlite_schema WHERE name=?`, name).Scan(&root); err != nil {
+			t.Fatal(err)
+		}
+		return root
+	}
+	for _, name := range names {
+		built[name] = page(name)
+	}
+	exec(`DELETE FROM schema_migrations WHERE component='stats' AND version=39 OR component='stats_history_indexes'`)
+	if err := store.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if page(name) != built[name] {
+			t.Errorf("%s was built again", name)
+		}
+	}
 	for _, name := range names {
 		if !strings.HasSuffix(indexSQL(name), " WHERE "+historyRecorded) {
 			t.Errorf("%s still has the wrong predicate after migration 39", name)
@@ -139,11 +160,11 @@ func TestHistoryRepairsBetaPartialIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer writer.Rollback()
-	var page historyPage
-	read("/history?days=30&user=&tz=-300&include=totals", &page)
-	if len(page.Rows) != 499 || page.Rows[0].ID != "play-3638" ||
-		page.Totals != (historyTotals{Plays: 3639, UniqueViewers: 3, WatchedMS: 3639000}) {
-		t.Fatalf("page has %d rows and totals %+v", len(page.Rows), page.Totals)
+	var all historyPage
+	read("/history?days=30&user=&tz=-300&include=totals", &all)
+	if len(all.Rows) != 499 || all.Rows[0].ID != "play-3638" ||
+		all.Totals != (historyTotals{Plays: 3639, UniqueViewers: 3, WatchedMS: 3639000}) {
+		t.Fatalf("page has %d rows and totals %+v", len(all.Rows), all.Totals)
 	}
 	var filtered historyPage
 	read("/history?days=30&user=2&tz=-300&include=totals", &filtered)
@@ -159,6 +180,25 @@ func TestHistoryRepairsBetaPartialIndexes(t *testing.T) {
 	read("/history?include=year-range", &span)
 	if span.OldestYear != 2026 || span.CurrentYear != 2026 {
 		t.Fatalf("year range = %+v", span)
+	}
+
+	// While one of the indexes is being built the history says the same.
+	_ = writer.Rollback()
+	for _, name := range names {
+		exec(`DROP INDEX ` + name)
+	}
+	svc.historyIndexesThere.Store(false)
+	for path, want := range map[string]historyPage{
+		"/history?days=30&user=&tz=-300&include=totals": all, "/history?days=30&user=2&tz=-300&include=totals": filtered, "/history?days=30&q=plex&include=totals": searched,
+	} {
+		var got historyPage
+		if read(path, &got); len(got.Rows) != len(want.Rows) || got.Rows[0].ID != want.Rows[0].ID || got.Totals != want.Totals {
+			t.Errorf("%s without the indexes: %d rows, totals %+v, want %d, %+v", path, len(got.Rows), got.Totals, len(want.Rows), want.Totals)
+		}
+	}
+	var again historyYearRange
+	if read("/history?include=year-range", &again); again != span {
+		t.Errorf("year range without the indexes = %+v", again)
 	}
 }
 

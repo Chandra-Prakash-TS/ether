@@ -58,6 +58,12 @@ type CachedTitleReader interface {
 	CachedGet(context.Context, RatingKey) (*Title, error)
 }
 
+// JudgedTitleReader reads stored titles with only what decides whether somebody may see
+// them.
+type JudgedTitleReader interface {
+	JudgedTitles(context.Context, []RatingKey) (map[RatingKey]Title, error)
+}
+
 // CachedTitleBatchReader reads mirrored titles in bulk without provider refresh.
 type CachedTitleBatchReader interface {
 	CachedGetMany(context.Context, []RatingKey) (map[RatingKey]Title, error)

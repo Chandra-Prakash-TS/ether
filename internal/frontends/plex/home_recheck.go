@@ -238,11 +238,7 @@ func (s *Server) availableHomeTitles(ctx context.Context, u *frontend.User, keys
 	if err != nil || len(stored) == 0 {
 		return available, err
 	}
-	reader, ok := s.catalog().(frontend.CachedTitleBatchReader)
-	if !ok {
-		return nil, frontend.ErrNotAvailable
-	}
-	rows, err := reader.CachedGetMany(ctx, stored)
+	rows, err := s.judgedTitles(ctx, stored)
 	if err != nil {
 		return nil, err
 	}
@@ -254,6 +250,17 @@ func (s *Server) availableHomeTitles(ctx context.Context, u *frontend.User, keys
 		available[key] = playable[title.Key]
 	}
 	return available, ctx.Err()
+}
+
+// judgedTitles reads titles for a check of what somebody may see or play now.
+func (s *Server) judgedTitles(ctx context.Context, keys []frontend.RatingKey) (map[frontend.RatingKey]frontend.Title, error) {
+	switch reader := s.catalog().(type) {
+	case frontend.JudgedTitleReader:
+		return reader.JudgedTitles(ctx, keys)
+	case frontend.CachedTitleBatchReader:
+		return reader.CachedGetMany(ctx, keys)
+	}
+	return nil, frontend.ErrNotAvailable
 }
 
 // withoutShowCounts leaves the episodes of a series uncounted in the titles read with
@@ -675,11 +682,7 @@ func (s *Server) allowedHomeTitles(ctx context.Context, pr *Request, keys []fron
 		return nil, err
 	}
 	if len(stored) > 0 {
-		reader, ok := s.catalog().(frontend.CachedTitleBatchReader)
-		if !ok {
-			return nil, frontend.ErrNotAvailable
-		}
-		rows, err := reader.CachedGetMany(ctx, stored)
+		rows, err := s.judgedTitles(ctx, stored)
 		if err != nil {
 			return nil, err
 		}

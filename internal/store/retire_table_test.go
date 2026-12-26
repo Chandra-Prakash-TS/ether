@@ -85,6 +85,21 @@ INSERT INTO schema_migrations VALUES('of_a_beta',1),('of_a_beta',2),('retire_tes
 			t.Errorf("%d rows went in %d turns", 3*rows, turns)
 		}
 	}
+	// There and back again before the first rows are deleted: each time it goes at once.
+	for range 3 {
+		exec(build)
+		exec(`INSERT INTO its_source(name) VALUES('one')`)
+		if _, err := r.turn(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		exec(`DELETE FROM schema_migrations WHERE component='retire_test_kept'`)
+	}
+	if err := DrainOnlineWork(context.WithoutCancel(ctx), db); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(`SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE '%of\_a\_beta%' ESCAPE '\'`); n != 0 {
+		t.Errorf("%d parts of the last three times are left", n)
+	}
 	var ok string
 	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&ok); err != nil || ok != "ok" {
 		t.Fatal(ok, err)

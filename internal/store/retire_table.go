@@ -178,18 +178,7 @@ func resumeRetired(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-// turn takes it out, once what was left of the last time is gone: somebody may go back and
-// come again while the old rows are still being deleted.
 func (r Retired) turn(ctx context.Context, db *sql.DB) (bool, error) {
-	for _, table := range r.Tables {
-		w := newTableSwap(table)
-		if left, err := sqliteTableExists(ctx, db, w.retired); err != nil {
-			return false, err
-		} else if left {
-			_, err := w.retireUnit(ctx, db)
-			return false, err
-		}
-	}
 	if _, err := runOnlineStep(ctx, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
 		return true, r.takeAway(ctx, tx)
 	}); err != nil {
@@ -221,15 +210,27 @@ func (r Retired) takeAway(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// retireSQLiteTable gives table and its indexes names that nobody asks for. What is left of
+// the last time may still have the first of them: somebody went back and came again while
+// the old rows were being deleted.
 func retireSQLiteTable(ctx context.Context, tx *sql.Tx, table string) error {
 	if exists, err := sqliteTableExists(ctx, tx, table); err != nil || !exists {
 		return err
 	}
-	retired := newTableSwap(table).retired
+	number := ""
+	for n := 2; ; n++ {
+		if taken, err := sqliteTableExists(ctx, tx, newTableSwap(table+number).retired); err != nil {
+			return err
+		} else if !taken {
+			break
+		}
+		number = fmt.Sprintf("_%d", n)
+	}
+	retired := newTableSwap(table + number).retired
 	if _, err := tx.ExecContext(ctx, `ALTER TABLE `+quoteIdent(table)+` RENAME TO `+quoteIdent(retired)); err != nil {
 		return err
 	}
-	return freeIndexNames(ctx, tx, retired)
+	return numberIndexNames(ctx, tx, retired, number)
 }
 
 // takeRetiredSQLite is called before the steps of an upgrade. Without a server, which
@@ -249,12 +250,6 @@ func takeRetiredSQLite(ctx context.Context, db *sql.DB, served bool) error {
 			defer tx.Rollback()
 			if _, err := tx.ExecContext(ctx, createMigrationProgress); err != nil {
 				return err
-			}
-			for _, table := range r.Tables {
-				// What is left of the last time.
-				if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS `+quoteIdent(newTableSwap(table).retired)); err != nil {
-					return err
-				}
 			}
 			if served {
 				err = r.takeAway(ctx, tx)

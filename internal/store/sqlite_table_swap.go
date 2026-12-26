@@ -1362,6 +1362,12 @@ func legacyAlterTable(ctx context.Context, tx *sql.Tx) (restore func() error, er
 // other wants. The indexes a copy adds have their final names, and a migration
 // takes the name for the index. Nothing is read or built for it.
 func freeIndexNames(ctx context.Context, tx *sql.Tx, table string) error {
+	return numberIndexNames(ctx, tx, table, "")
+}
+
+// numberIndexNames is freeIndexNames where a table that was on its way out before may
+// still have the names without number.
+func numberIndexNames(ctx context.Context, tx *sql.Tx, table, number string) error {
 	indexes, err := ownIndexes(ctx, tx, table)
 	if err != nil {
 		return err
@@ -1371,7 +1377,7 @@ func freeIndexNames(ctx context.Context, tx *sql.Tx, table string) error {
 		if strings.HasSuffix(index.name, swapIndexSuffix) || strings.HasSuffix(index.name, retiredIndexSuffix) {
 			continue
 		}
-		name := index.name + swapIndexSuffix
+		name := index.name + number + swapIndexSuffix
 		statement, err := renameIndexSQL(index.sql, name, "")
 		if err != nil {
 			return err

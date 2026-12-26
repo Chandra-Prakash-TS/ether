@@ -118,6 +118,17 @@ func rankDelete(side, src string) string {
 	return `DELETE FROM catalog_rank_` + side + ` WHERE key=` + src + `.key AND EXISTS (SELECT 1 FROM catalog_meta WHERE k='rank_side' AND v='` + side + `');`
 }
 
+// rankCatchUp applies the keys that changed during a rebuild to the copy t. Once t is
+// live its triggers write it too, also between the first two statements: what they
+// wrote is the newer.
+func rankCatchUp(t string) []string {
+	return []string{
+		`DELETE FROM ` + t + ` WHERE key IN (SELECT key FROM catalog_rank_pending)`,
+		`INSERT INTO ` + t + `(` + rankColumns + `) ` + rankFill + ` AND key IN (SELECT key FROM catalog_rank_pending) ON CONFLICT(key) DO NOTHING`,
+		`DELETE FROM catalog_rank_pending`,
+	}
+}
+
 // rankPending records src's key while a copy is being rebuilt.
 func rankPending(src string) string {
 	return `INSERT INTO catalog_rank_pending(key) SELECT ` + src + `.key WHERE EXISTS (SELECT 1 FROM catalog_meta WHERE k='rank_building' AND v<>'') ON CONFLICT(key) DO NOTHING;`
@@ -432,11 +443,7 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 	// transaction. On PostgreSQL a writer whose statement began before
 	// this commits may still record a key; the passes after it apply
 	// those to the now-live copy (which the triggers already write).
-	catchUp := []string{
-		`DELETE FROM ` + t + ` WHERE key IN (SELECT key FROM catalog_rank_pending)`,
-		`INSERT INTO ` + t + `(` + rankColumns + `) ` + rankFill + ` AND key IN (SELECT key FROM catalog_rank_pending)`,
-		`DELETE FROM catalog_rank_pending`,
-	}
+	catchUp := rankCatchUp(t)
 	// Much can have changed while the build waited for a quiet moment. All but the
 	// last of it is applied in short transactions before the swap.
 	rankPendingPart := fmt.Sprintf(`(SELECT key FROM catalog_rank_pending ORDER BY key LIMIT %d)`, rankPendingRows)

@@ -182,6 +182,37 @@ func TestConversionEndsWhenItsSourceDoesNotComeBack(t *testing.T) {
 	}
 }
 
+// The length of the film isn't known and the playlist grows. It never lists the missing
+// piece: a player that has asked for the last one asks for the list again.
+func TestAGrowingListTellsThatItsSourceDoesNotComeBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newTestManager(t, newFakeRunner(), config.Transcode{})
+		m.opts.maxAhead = time.Minute
+		lease := &refusedLease{missed: make(chan struct{}, 2)}
+		lease.gone.Store(true)
+		p := &fakeProc{done: make(chan struct{}), kill: make(chan struct{}), err: errors.New("exit status 1")}
+		close(p.done)
+		r := &run{proc: p, inputWait: lease, produced: 40, maxDone: 39}
+		s := &Session{m: m, log: slog.Default(), cur: r, endSeg: -1, resumeAt: -1, segDur: 4 * time.Second, inflight: map[int]int{}, lastReq: 37, changed: make(chan struct{}),
+			proto: core.ProtocolHLS, done: []map[int]bool{{}}}
+		for n := range 40 {
+			s.done[0][n] = true
+		}
+		s.finish(r)
+		if !s.inputFailed {
+			t.Fatal("the conversion has not ended")
+		}
+		for _, c := range []struct{ at, told int }{{37, 0}, {39, 1}, {39, 1}} {
+			s.lastReq = c.at
+			s.ServePlaylist(httptest.NewRecorder(), httptest.NewRequest("GET", "/index.m3u8", nil))
+			synctest.Wait()
+			if len(lease.missed) != c.told {
+				t.Fatalf("told %d times with the player at %d, want %d", len(lease.missed), c.at, c.told)
+			}
+		}
+	})
+}
+
 // The rest was put off, the player arrives, and the server is still away: the new encoder
 // ends without a piece.
 func TestQualitiesAreNotBlamedForAServerThatIsAway(t *testing.T) {

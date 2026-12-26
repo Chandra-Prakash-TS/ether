@@ -194,10 +194,10 @@ const goneRest = 3 * time.Second
 // card or the title, and a new run would get no more. A player that is only near has some
 // pieces left. When it leaves before the gap, it has missed nothing.
 func (s *Session) endGoneLocked(r *run) {
-	s.failErr, s.inputFailed, s.goneInput = errInputExhausted, true, r.inputWait
-	asked := s.lastReq >= r.next()
+	s.failErr, s.inputFailed, s.goneInput, s.goneAt = errInputExhausted, true, r.inputWait, r.next()
+	asked := s.lastReq >= s.goneAt
 	for n := range s.inflight {
-		asked = asked || n >= r.next()
+		asked = asked || n >= s.goneAt
 	}
 	if asked {
 		s.missedGoneLocked()
@@ -211,6 +211,15 @@ func (s *Session) missedGoneLocked() {
 	if lease := s.goneInput; lease != nil {
 		s.goneInput = nil
 		go inputMissed(lease) // it asks playback, which has locks of its own
+	}
+}
+
+// askedForMoreLocked notes a request for the playlist. One that still grows never lists the
+// missing piece, so a player that has asked for the last one asks for the list again instead.
+func (s *Session) askedForMoreLocked() {
+	grows := s.total == 0 || s.measuredMKV && !s.measuredMKVFull && !s.measuredMKVEOF
+	if s.goneInput != nil && grows && s.lastReq >= s.goneAt-1 {
+		s.missedGoneLocked()
 	}
 }
 

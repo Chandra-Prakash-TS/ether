@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -202,8 +203,15 @@ func TestStopThatRunsOutOfTimeDropsNothing(t *testing.T) {
 }
 
 // Beside a removal from Continue Watching that waits for the writer, everything else
-// the viewer saves is taken. It was refused for as long as the removal waited.
+// the viewer saves is taken. It was refused for as long as the removal waited. One from
+// the viewer's account waits; one that the viewer asks for is taken into the queue itself.
 func TestRemovalFromContinueRefusesNoOtherSave(t *testing.T) {
+	for _, account := range []bool{true, false} {
+		t.Run(fmt.Sprint("from the account ", account), func(t *testing.T) { testRemovalRefusesNoOtherSave(t, account) })
+	}
+}
+
+func testRemovalRefusesNoOtherSave(t *testing.T, account bool) {
 	ctx := t.Context()
 	s, db := pendingFixture(t)
 	defer s.Close(context.WithoutCancel(ctx))
@@ -211,28 +219,40 @@ func TestRemovalFromContinueRefusesNoOtherSave(t *testing.T) {
 	if err := s.HideContinue(ctx, 1, back); err != nil {
 		t.Fatal(err)
 	}
-	sync, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sync.Rollback()
 	watch := func(film core.RatingKey, minutes int) {
 		t.Helper()
 		if err := s.Progress(ctx, 1, film, time.Duration(minutes)*time.Minute, time.Hour, "stopped"); err != nil {
 			t.Error(err)
 		}
 	}
+	// What a title removed and then watched on is while nothing waits.
+	free := core.MovieKey(6)
+	watch(free, 20)
+	if err := s.HideContinue(ctx, 1, free); err != nil {
+		t.Fatal(err)
+	}
+	watch(free, 40)
+	sync, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sync.Rollback()
 	watch(removed, 20) // before it
 	if err := s.RestoreContinue(ctx, 1, back); err != nil {
 		t.Fatal(err)
 	}
-	// Watched on while its removal waits: then it stays.
+	// Watched on while its removal waits: then it stays. One that was taken into the queue
+	// before counts as given before, as with a free writer.
 	watchedOn := core.MovieKey(5)
 	done := make(chan error, 3)
 	for _, film := range []core.RatingKey{removed, back, watchedOn} {
-		go func() { done <- s.HideContinue(ctx, 1, film) }()
+		if account {
+			go func() { done <- s.HideContinueAccount(ctx, 1, film) }()
+		} else if err := s.HideContinue(ctx, 1, film); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for asked := 0; asked < 3; {
+	for asked := 0; account && asked < 3; {
 		time.Sleep(time.Millisecond)
 		s.pending.mu.Lock()
 		asked = len(s.pending.turns)
@@ -255,6 +275,9 @@ func TestRemovalFromContinueRefusesNoOtherSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
+		if !account {
+			break
+		}
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
@@ -262,8 +285,8 @@ func TestRemovalFromContinueRefusesNoOtherSave(t *testing.T) {
 	if idle := s.WatchWritesIdle(); idle != nil {
 		<-idle
 	}
-	hidden, err := s.ContinueHidden(ctx, 1, []core.RatingKey{removed, other, back, watchedOn})
-	if err != nil || !hidden[removed] || !hidden[back] || hidden[other] || hidden[watchedOn] {
+	hidden, err := s.ContinueHidden(ctx, 1, []core.RatingKey{removed, other, back, watchedOn, free})
+	if err != nil || !hidden[removed] || !hidden[back] || hidden[other] || hidden[watchedOn] != (!account && hidden[free]) {
 		t.Errorf("removed: %v, %v", hidden, err)
 	}
 	status, err := s.GetMany(ctx, 1, []core.RatingKey{removed, other, core.MovieKey(4)})

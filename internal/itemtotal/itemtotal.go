@@ -109,6 +109,10 @@ func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count f
 				return 0, err
 			}
 			defer leave()
+			// The count before this one can have ended since the page looked.
+			if last, ok := k.get(key); ok && !last.failed && state != "" && last.state == state {
+				return last.total, nil
+			}
 			begun := time.Now()
 			total, err := count(ctx)
 			now := keptTotal{total: total, state: state, counted: time.Now(), took: time.Since(begun)}

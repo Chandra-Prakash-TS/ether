@@ -56,6 +56,25 @@ func TestOneCountServesEverybody(t *testing.T) {
 	}
 }
 
+// A page that finds no number just before the count of another page ends takes that one.
+func TestACountThatJustEndedServes(t *testing.T) {
+	k := Kept{Patience: time.Hour}
+	ctx := core.WithPlaceBack(t.Context(), func() {
+		// It has looked, and has not asked yet.
+		k.mu.Lock()
+		k.totals.Add("list", keptTotal{total: 7000, state: "one", counted: time.Now()})
+		k.mu.Unlock()
+	})
+	k.get("list") // makes the store
+	total, current, ok := k.Exact(ctx, "list", "one", true, func(context.Context) (int, error) {
+		t.Error("counted again")
+		return 7000, nil
+	})
+	if total != 7000 || !current || !ok {
+		t.Errorf("%d (current %t, there %t), want 7000", total, current, ok)
+	}
+}
+
 // The owner's first page in Infuse would tell the size of the whole library without the
 // number, so it waits longer than others, but never so long that the request ends first.
 func TestTheOwnersFirstPageWaitsLonger(t *testing.T) {

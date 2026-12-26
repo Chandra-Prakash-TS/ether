@@ -329,7 +329,7 @@ func (l *savedListingRuntime) leaveOut(ctx context.Context, viewer *core.User, r
 	var cards []core.RatingKey
 	for _, row := range rows {
 		for _, ref := range row.Entries {
-			question := judged{ref.Kind, ref.ID, ref.Watchlist || ref.DetailCollectionMember}
+			question := judged{ref.Kind, ref.ID, ref.Watchlist}
 			if _, known := verdicts[question]; known {
 				continue
 			}
@@ -365,7 +365,7 @@ func (l *savedListingRuntime) leaveOut(ctx context.Context, viewer *core.User, r
 	for i := range rows {
 		kept := rows[i].Entries[:0]
 		for _, ref := range rows[i].Entries {
-			listed := ref.Watchlist || ref.DetailCollectionMember
+			listed := ref.Watchlist
 			question := judged{ref.Kind, ref.ID, listed}
 			holds, known := verdicts[question]
 			if !known {

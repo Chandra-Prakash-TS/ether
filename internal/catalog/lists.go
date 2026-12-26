@@ -1872,7 +1872,7 @@ func (c *Catalog) collection(ctx context.Context, tmdbCollection int64) (string,
 		if name == "" {
 			name = items[0].CollectionName
 		}
-		return name, c.releasedTitles(ctx, items), nil
+		return name, c.seriesTitles(ctx, items), nil
 	}
 	if c.TMDBConfigured() {
 		if !core.LocalResponse(ctx) {
@@ -1924,7 +1924,7 @@ func (c *Catalog) fetchCollection(ctx context.Context, tmdbCollection int64, bac
 		_ = c.hydrate(ctx, fmt.Sprintf("collection-refresh:%d", tmdbCollection), 0, save)
 	}
 	out := c.reloadSummaries(ctx, items)
-	return d.Name, c.releasedTitles(ctx, out), nil
+	return d.Name, c.seriesTitles(ctx, out), nil
 }
 
 func isNotFound(err error) bool {

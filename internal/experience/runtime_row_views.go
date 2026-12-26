@@ -188,7 +188,7 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 			want := map[core.RatingKey][]core.RatingKey{}
 			asked := map[core.RatingKey]int{} // the row whose titles are asked for
 			for i, snap := range snaps {
-				if snap.Row.Collection == 0 || snap.Placement == frontend.PlacementDetail && core.IsDetailCollectionRow(snap.Row.ID) {
+				if snap.Row.Collection == 0 {
 					continue
 				}
 				if _, seen := want[snap.Row.Collection]; seen {
@@ -290,7 +290,7 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 			for _, row := range result {
 				s := RowViewSnapshot{Row: row, Situation: situation, Placement: request.Placement, ViewID: request.ViewID, Tab: request.Tab, Item: request.Item, Revision: after, Truncated: row.More || len(row.Entries) >= 50}
 				for _, entry := range row.Entries {
-					s.Entries = append(s.Entries, core.NeutralEntryRef{Kind: string(entry.Kind), ID: RowEntryIdentity(entry), Badge: entry.Badge, Watchlist: entry.Watchlist, DetailCollectionMember: entry.DetailCollectionMember})
+					s.Entries = append(s.Entries, core.NeutralEntryRef{Kind: string(entry.Kind), ID: RowEntryIdentity(entry), Badge: entry.Badge, Watchlist: entry.Watchlist})
 				}
 				out = append(out, s)
 			}
@@ -353,9 +353,6 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 				if d.Collections == nil {
 					return false
 				}
-				if s.Placement == frontend.PlacementDetail && core.IsDetailCollectionRow(s.Row.ID) {
-					ctx = core.WithDetailCollectionPolicy(ctx)
-				}
 				if checker, ok := d.Collections.(RowViewCollectionChecker); ok {
 					want, valid := rowViewMemberKeys(s.Entries)
 					if !valid {
@@ -396,11 +393,8 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 				if err != nil {
 					return frontend.RowEntry{}, core.ErrNotFound
 				}
-				if ref.DetailCollectionMember {
-					ctx = core.WithDetailCollectionPolicy(ctx)
-				}
 				t, err := getCached(ctx, u, key)
-				if err != nil || t == nil || t.Key != key || !cacheVisibility.RowTitle(ctx, u, t, ref.Watchlist || ref.DetailCollectionMember) {
+				if err != nil || t == nil || t.Key != key || !cacheVisibility.RowTitle(ctx, u, t, ref.Watchlist) {
 					return frontend.RowEntry{}, core.ErrNotFound
 				}
 				return frontend.RowEntry{Kind: frontend.RowEntryTitle, Title: t}, nil
@@ -519,55 +513,23 @@ func NewRuntimeRowViews(d RuntimeRowViews) (*RowViewService, error) {
 				}
 			}
 		}
-		resolveBatch := func(ctx context.Context, refs []core.NeutralEntryRef, vis Visibility) ([]frontend.RowEntry, error) {
-			return RowViewResolveBatchTitles(ctx, u, device, p, refs, resolveOne, d.CachedGetMany, getCached, vis, func(ctx context.Context, viewer *core.User) ([]frontend.RowEntry, error) {
-				if d.Live == nil {
-					return nil, core.ErrNotFound
-				}
-				live, err := snapshotLiveEntries(ctx, viewer, d.Live, refs)
-				if errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrNotAvailable) {
-					return nil, nil
-				}
-				return live, err
-			})
-		}
-		var standard, collection []core.NeutralEntryRef
-		for _, ref := range refs {
-			if ref.DetailCollectionMember {
-				collection = append(collection, ref)
-			} else {
-				standard = append(standard, ref)
+		entries, err := RowViewResolveBatchTitles(ctx, u, device, p, refs, resolveOne, d.CachedGetMany, getCached, resolutionVisibility, func(ctx context.Context, viewer *core.User) ([]frontend.RowEntry, error) {
+			if d.Live == nil {
+				return nil, core.ErrNotFound
 			}
-		}
-		entries, err := resolveBatch(ctx, standard, resolutionVisibility)
+			live, err := snapshotLiveEntries(ctx, viewer, d.Live, refs)
+			if errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrNotAvailable) {
+				return nil, nil
+			}
+			return live, err
+		})
 		if err != nil {
 			return nil, err
-		}
-		if len(collection) > 0 {
-			vis := resolutionVisibility
-			vis.FilterAvailable = nil
-			members, err := resolveBatch(core.WithDetailCollectionPolicy(ctx), collection, vis)
-			if err != nil {
-				return nil, err
-			}
-			combined := make([]frontend.RowEntry, 0, len(refs))
-			for _, ref := range refs {
-				if ref.DetailCollectionMember {
-					entry := members[0]
-					entry.DetailCollectionMember = true
-					combined = append(combined, entry)
-					members = members[1:]
-				} else {
-					combined = append(combined, entries[0])
-					entries = entries[1:]
-				}
-			}
-			entries = combined
 		}
 		if current && d.CurrentAvailable != nil {
 			titles := append([]core.Title(nil), preflight.titles...)
 			for i, entry := range entries {
-				if entry.Title != nil && !refs[i].Watchlist && !refs[i].DetailCollectionMember {
+				if entry.Title != nil && !refs[i].Watchlist {
 					titles = append(titles, *entry.Title)
 				}
 			}

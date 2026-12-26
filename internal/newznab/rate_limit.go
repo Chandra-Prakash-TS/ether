@@ -214,7 +214,7 @@ WHERE excluded.retry_at_ns > newznab_account_cooldowns.retry_at_ns`, account.id,
 	}
 	if started {
 		c.log.Warn("indexer asked Ether to slow down",
-			"indexer", c.Config().Name, "indexer_id", c.indexerID(), "retry_at", until)
+			"indexer", logredact.IndexerRef(c.indexerID()), "retry_at", until)
 		c.emitRateLimited(until, cause)
 	}
 	if current {

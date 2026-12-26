@@ -1876,8 +1876,8 @@ func recordHTTPStatus(ctx context.Context, status int) {
 // "joined in-flight request", "reused fresh result" or "own request".
 func (c *Client) flightLog(kind string) func(string, ...any) {
 	return func(msg string, attrs ...any) {
-		// A fingerprint tells sources apart without naming them.
-		c.logger().Info("indexer "+kind+" "+msg, append([]any{"indexer", logredact.Fingerprint(c.indexerID())}, attrs...)...)
+		// A reference tells sources apart without naming them.
+		c.logger().Info("indexer "+kind+" "+msg, append([]any{"indexer", logredact.IndexerRef(c.indexerID())}, attrs...)...)
 	}
 }
 

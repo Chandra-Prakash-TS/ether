@@ -541,6 +541,6 @@ func (c *Client) noteBackgroundEnd(day, work string, used, limit int) {
 	c.budgetEventMu.Unlock()
 	if !told {
 		c.logger().Warn("an indexer had its requests for the day from work nobody waits for; it is asked again tomorrow, and playback goes on",
-			"indexer", logredact.Fingerprint(c.indexerID()), "work", work, "used", used, "limit", limit)
+			"indexer", logredact.IndexerRef(c.indexerID()), "work", work, "used", used, "limit", limit)
 	}
 }

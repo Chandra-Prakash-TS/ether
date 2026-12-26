@@ -789,7 +789,7 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 				if benign(err) {
 					continue // A paused indexer must not starve other feeds.
 				}
-				s.log.Warn("release feed sync failed", "source", logredact.IndexerRef(w.f.ID), "error", err)
+				s.log.Warn("release feed sync failed", "source", logredact.IndexerRef(w.f.ID), "reason", safeReason(err))
 			}
 		}
 	}

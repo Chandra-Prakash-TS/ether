@@ -28,6 +28,7 @@ type episodeServer struct {
 	asked int            // feed pages
 	// newestOnly answers every page with the newest one.
 	newestOnly bool
+	down       error // what its feed answers instead
 	answer     map[string]error
 	checks     int
 	// unfed servers have a source that can only be searched.
@@ -42,6 +43,9 @@ func (x *episodeServer) FeedSources() []core.ReleaseFeed {
 
 func (x *episodeServer) Recent(_ context.Context, _ string, offset, limit int) ([]core.Release, error) {
 	x.asked++
+	if x.down != nil {
+		return nil, x.down
+	}
 	if x.newestOnly {
 		offset = 0
 	}

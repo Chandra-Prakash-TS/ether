@@ -28,6 +28,9 @@ const (
 	// missedFilmsPerDay bounds the films searched for within 24 hours. On a large library
 	// 34 to 95 come home in two weeks, and most of them show without a search.
 	missedFilmsPerDay = 40
+	// missedFilmsHour is how many of the hour's searches may be used when a film takes
+	// one. The rest is kept for an episode that is due later in the hour.
+	missedFilmsHour = 15
 	// missedFilmsMax bounds the films read at once, the newest first.
 	missedFilmsMax = 500
 )

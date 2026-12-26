@@ -3,7 +3,6 @@ package availability
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
@@ -266,17 +265,72 @@ func TestAFilmsSearchIsNoFollowedSeason(t *testing.T) {
 	}
 }
 
-// Nobody's log names an indexer when a feed's gap ends.
-func TestAGivenUpGapDoesntNameItsIndexer(t *testing.T) {
+// An episode that is due after the films have begun doesn't wait for the next hour.
+func TestFilmsLeaveSearchesOfTheHourForEpisodes(t *testing.T) {
+	x := newEpisodeServer(t, time.Date(2026, 12, 11, 23, 0, 0, 0, time.UTC))
+	x.limit = 10000
+	x.skipping(nil)
+	for id := int64(1); id <= 60; id++ {
+		x.film(id, "Film "+seriesName(id), "2026-10-25", "2026-12-08")
+	}
+	x.series(500, "Copper Field", "2026-12-11")
+	x.post("Unheard.Quarry.S01E01.1080p.WEB.H264-QUAY")
+	x.until("2026-12-12 00:00")
+	x.flood()
+	due := time.Time{}
+	for x.now.Before(x.at("2026-12-12 09:00")) && due.IsZero() {
+		x.until(x.now.Add(10 * time.Minute).Format("2006-01-02 15:04"))
+		made, err := x.svc.dueSearchesMade(t.Context(), x.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hour := 0
+		for key, at := range made {
+			if at.After(x.now.Add(-time.Hour)) {
+				hour++
+			}
+			if key.Kind() == core.KindSeason {
+				due = at
+			}
+		}
+		if hour > 15 && due.IsZero() {
+			t.Fatalf("at %s films have used %d searches of the hour, want at most 15", x.now.Format("15:04"), hour)
+		}
+	}
+	if day := x.at("2026-12-12 05:00"); due.Before(day) || due.After(day.Add(10*time.Minute)) {
+		t.Errorf("the episode was searched for at %s, want as soon as its day was over at 05:00", due.UTC().Format("15:04"))
+	}
+	if n := len(x.filmSearches()); n < 30 {
+		t.Errorf("only %d films were searched for", n)
+	}
+}
+
+// Nobody's log names an indexer: not when a feed's gap ends, and not when a feed or a
+// search fails with an error that names it.
+func TestTheLogDoesntNameAnIndexer(t *testing.T) {
 	x := newEpisodeServer(t, time.Date(2026, 12, 11, 4, 0, 0, 0, time.UTC))
 	var out strings.Builder
 	x.svc.log = slog.New(slog.NewTextHandler(&out, nil))
-	x.skipping(nil)
+	named := errors.New(`indexer "Feed": no such user`)
+	var answer error
+	searched := 0
+	x.skipping(func() error { searched++; return answer })
+	x.film(1, "Harbor Lights", "2026-10-25", "2026-12-08")
+	x.series(1, "Copper Field", "2026-12-10")
 	x.post("Unheard.Quarry.S01E01.1080p.WEB.H264-QUAY")
 	x.until("2026-12-11 05:00")
 	x.flood()
-	x.until("2026-12-11 08:00")
-	if log := out.String(); !strings.Contains(log, "gap in a release feed given up") || strings.Contains(log, fmt.Sprint("source=", x.FeedSources()[0].Name)) {
-		t.Errorf("log: %s", log)
+	answer = named
+	x.until("2026-12-11 10:00")
+	x.down = named
+	x.until("2026-12-11 12:00")
+	log := out.String()
+	for _, line := range []string{"gap in a release feed given up", "release feed sync failed"} {
+		if !strings.Contains(log, line) {
+			t.Errorf("the log lacks %q", line)
+		}
+	}
+	if searched == 0 || strings.Contains(log, "Feed") || strings.Contains(log, "no such user") {
+		t.Errorf("%d searches, log: %s", searched, log)
 	}
 }

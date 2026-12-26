@@ -505,7 +505,7 @@ func (s *Service) dueSearchesMade(ctx context.Context, now time.Time) (map[core.
 	return out, rows.Err()
 }
 
-// claimDueSearch takes one of the hour's searches for a season.
+// claimDueSearch takes one of the hour's searches for a season or a film.
 func (s *Service) claimDueSearch(ctx context.Context, season core.RatingKey, now time.Time) (bool, error) {
 	made, err := s.dueSearchesMade(ctx, now)
 	if err != nil {
@@ -517,7 +517,7 @@ func (s *Service) claimDueSearch(ctx context.Context, season core.RatingKey, now
 			hour++
 		}
 	}
-	if hour >= seasonRevealHourlyMax {
+	if hour >= seasonRevealHourlyMax || season.Kind() == core.KindMovie && hour >= missedFilmsHour {
 		return false, nil
 	}
 	return true, s.noteDueSearch(ctx, season, now)

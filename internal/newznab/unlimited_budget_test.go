@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -163,6 +164,9 @@ func TestWhatNobodyWaitsForHasAnEndEveryDay(t *testing.T) {
 		}
 		if got := strings.Count(log.String(), "requests for the day"); got != len(backgroundWork) {
 			t.Errorf("day %d: said %d times, want once for each kind of work: %s", day+1, got, log.String())
+		}
+		if got := strings.Count(log.String(), "indexer="+logredact.IndexerRef(c.indexerID())); got != len(backgroundWork) {
+			t.Errorf("day %d: the indexer's reference stands in %d lines, want %d: %s", day+1, got, len(backgroundWork), log.String())
 		}
 		for _, purpose := range []string{core.IndexerPurposePlayback, core.IndexerPurposeDetail, core.IndexerPurposeConsole, core.IndexerPurposeRescue} {
 			if err := c.reserve(core.WithIndexerPurpose(t.Context(), purpose), "hit"); err != nil {

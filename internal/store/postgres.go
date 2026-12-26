@@ -458,6 +458,9 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 			return tx, release, nil
 		}
 		if err := tx.Rollback(); err != nil {
+			if ctx.Err() != nil {
+				err = ctx.Err() // the end of ctx has rolled it back already
+			}
 			return nil, nil, err
 		}
 		if since.IsZero() {

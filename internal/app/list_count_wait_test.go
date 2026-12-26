@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -21,8 +22,10 @@ import (
 // keeps no place that somebody else needs, nor one that the owner's next list needs.
 func TestAPageThatWaitsForItsNumberKeepsNobodyWaiting(t *testing.T) {
 	for name, serve := range map[string]func(*testing.T, http.Handler) http.Handler{
-		"PostgreSQL": func(_ *testing.T, page http.Handler) http.Handler {
-			return catalogueDeadline("jellyfin", page, semaphore.NewWeighted(store.PostgresCatalogueCapacity), nil, nil, nil,
+		"PostgreSQL, one place busy": func(_ *testing.T, page http.Handler) http.Handler {
+			places := semaphore.NewWeighted(store.PostgresCatalogueCapacity)
+			places.TryAcquire(1)
+			return catalogueDeadline("jellyfin", page, places, nil, nil, nil,
 				semaphore.NewWeighted(store.PostgresCatalogueCapacity-1))
 		},
 		"SQLite, two places": func(t *testing.T, page http.Handler) http.Handler {
@@ -71,6 +74,59 @@ func TestAPageThatWaitsForItsNumberKeepsNobodyWaiting(t *testing.T) {
 				}
 				asked.Wait()
 				time.Sleep(5 * time.Minute) // until the counts have ended
+			})
+		})
+	}
+}
+
+// Only the wait for a list's number gives the place back. A Home that waits for something
+// else, or asks whether it has to, still reads in its place afterwards.
+func TestHomesReadInTheirPlaces(t *testing.T) {
+	old := smallCatalogueHost
+	defer func() { smallCatalogueHost = old }()
+	smallCatalogueHost = func() bool { return true }
+	for name, homes := range map[string]struct {
+		surface, path string
+		places        *semaphore.Weighted
+		most          int
+	}{
+		"a small machine": {"jellyfin", "/jellyfin/UserViews", nil, 3},
+		"PostgreSQL":      {"vela", "/vela/v0/bootstrap", semaphore.NewWeighted(store.PostgresCatalogueCapacity), store.PostgresCatalogueCapacity},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var reading, most int
+				var mu sync.Mutex
+				count := func(n int) {
+					mu.Lock()
+					defer mu.Unlock()
+					reading += n
+					most = max(most, reading)
+				}
+				page := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+					_ = core.DuringPublicationWait(r.Context(), func() error { return nil })
+					count(1)
+					defer count(-1)
+					time.Sleep(time.Second)
+				})
+				h := catalogueDeadline(homes.surface, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					viewer, _ := strconv.ParseInt(r.URL.Query().Get("viewer"), 10, 64)
+					frontend.ServeCatalogueViewer(w, r, viewer, page)
+				}), homes.places, nil, nil, nil)
+				var asked sync.WaitGroup
+				for viewer := range 5 {
+					asked.Go(func() {
+						rec := httptest.NewRecorder()
+						h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, homes.path+"?viewer="+strconv.Itoa(viewer+1), nil))
+						if rec.Code != http.StatusOK {
+							t.Errorf("a Home answers %d", rec.Code)
+						}
+					})
+				}
+				asked.Wait()
+				if most != homes.most {
+					t.Errorf("%d Homes read at once, want %d", most, homes.most)
+				}
 			})
 		})
 	}

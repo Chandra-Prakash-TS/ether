@@ -194,6 +194,11 @@ func TestASlowCountRests(t *testing.T) {
 	if text := log.String(); strings.Count(text, "could not be counted") != 1 || !strings.Contains(text, "list=list") || !strings.Contains(text, "too slow") {
 		t.Errorf("the log doesn't tell once which list: %q", text)
 	}
+	log.Reset()
+	if k.Exact(t.Context(), "movies, rules: 2|digest", "one", true, fail); !strings.Contains(log.String(), `list="movies, rules: 2"`) || strings.Contains(log.String(), "digest") {
+		t.Errorf("the log doesn't tell in words which list: %q", log.String())
+	}
+	counts = 1
 	k.mu.Lock()
 	k.totals.Add("slow", keptTotal{total: 7000, state: "one", counted: time.Now().Add(-5 * time.Minute), took: time.Minute})
 	k.mu.Unlock()

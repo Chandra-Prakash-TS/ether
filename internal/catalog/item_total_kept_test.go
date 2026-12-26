@@ -101,6 +101,64 @@ func TestListsTellTheirExactTotalAtOnce(t *testing.T) {
 	}
 }
 
+// All films of the server, with files of one's own among them: a film that is in both
+// libraries counts once.
+func TestAllFilmsWithOwnFilesTellTheirExactTotalAtOnce(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	keepUnionPages(t, c)
+	manyTitles(t, c, 100, 1500, 0)
+	manyTitles(t, c, 9000, 300, 0)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := c.db.ExecContext(t.Context(), q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Of the films with a file 200 are nowhere else, 40 are in the other library as well.
+	exec(`UPDATE catalog_titles SET browsable=0 WHERE key>=? AND key<?`, core.MovieKey(9000), core.MovieKey(9300))
+	own := core.LocalCatalogueSource(7)
+	exec(`INSERT INTO libraries_catalogue_members(source_id,key)
+		SELECT ?,key FROM catalog_titles WHERE key>=? AND key<? OR key>=? AND key<?`,
+		own, core.MovieKey(9000), core.MovieKey(9200), core.MovieKey(100), core.MovieKey(140))
+	c.CatalogueSourcesChanged()
+	filters := []core.Filter{{Type: core.TypeMovie}, {Type: core.TypeMovie, CatalogueSources: []string{own}}}
+	for name, rules := range map[string]core.Filter{"no limits": {}, "limits": {ExcludeContentRatings: []string{"NC-17"}}} {
+		ctx := core.WithBoundedItemTotals(core.WithCatalogViewer(t.Context(), &core.User{ID: 9}))
+		for i := range filters {
+			filters[i].ExcludeContentRatings = rules.ExcludeContentRatings
+		}
+		seen := map[core.RatingKey]bool{}
+		for offset := 0; offset <= 1700; offset += 100 {
+			page, err := c.BrowseCachedTitleUnion(ctx, core.BrowseQuery{Sort: core.SortTitle, Offset: offset, Limit: 100}, filters)
+			if err != nil {
+				t.Fatal(name, err)
+			}
+			if page.Total != 1700 {
+				t.Fatalf("%s: %d films from %d on, want 1700", name, page.Total, offset)
+			}
+			for _, title := range page.Items {
+				seen[title.Key] = true
+			}
+		}
+		if len(seen) != 1700 {
+			t.Errorf("%s: %d films on all pages, want 1700", name, len(seen))
+		}
+	}
+}
+
+// The log names a list in words, without what its rules ask for or keep away.
+func TestTheLogNamesAKindOfList(t *testing.T) {
+	for want, filters := range map[string][]core.Filter{
+		"movies, rules: 0": {{Type: core.TypeMovie, GateNow: 5}},
+		"shows, rules: 2":  {{Type: core.TypeShow, Genres: []string{"Secret"}, YearFrom: 1990}},
+		"movies and shows, rules: 1, libraries joined: 2, with limits": {{Type: core.TypeMovie, Studios: []string{"Secret"}}, {Type: core.TypeShow, ExcludeCollectionNames: []string{"Secret"}}},
+	} {
+		if got := listName(filters...); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+}
+
 // The same for episodes and seasons, for all, by a rule, by what was watched and of
 // one studio.
 func TestEpisodeListsTellTheirExactTotalAtOnce(t *testing.T) {

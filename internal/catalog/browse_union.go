@@ -144,7 +144,7 @@ func (c *Catalog) browseTitleUnion(ctx context.Context, q core.BrowseQuery, filt
 		}
 		list, named := titleUnionScope(listKeys, pluginRanks)
 		if named = named && len(listKeys) == len(filters); named {
-			plan.totalKey = "union|" + list
+			plan.totalKey = listName(filters...) + "|union|" + list
 		}
 		if cache {
 			plan.clock = c.titleUnionClock(ctx, filters, cfg, now, q.Sort, catalogueRank)

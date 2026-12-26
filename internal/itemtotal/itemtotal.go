@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -78,7 +79,8 @@ func (k *Kept) get(key string) (keptTotal, bool) {
 // goes on when they have left. ok is false when it isn't there in time.
 //
 // state is empty for a list that also follows what the viewer watched or marked: its
-// kept total counts as one from before a change. key is empty for a list that can't
+// kept total counts as one from before a change. key begins with the list's name for the
+// log, which ends at the first "|". It is empty for a list that can't
 // be named: it is counted for its first page alone.
 func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count func(context.Context) (int, error)) (total int, current, ok bool) {
 	if core.ItemTotalTold(ctx) {
@@ -112,7 +114,8 @@ func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count f
 			now := keptTotal{total: total, state: state, counted: time.Now(), took: time.Since(begun)}
 			if err != nil {
 				now.total, now.state, now.failed = kept.total, kept.state, !found || kept.failed
-				slog.Warn("the titles of a list could not be counted", "list", key, "after", now.took.Round(time.Millisecond), "err", err)
+				name, _, _ := strings.Cut(key, "|")
+				slog.Warn("the titles of a list could not be counted", "list", name, "after", now.took.Round(time.Millisecond), "err", err)
 			}
 			k.mu.Lock()
 			k.totals.Add(key, now)
@@ -150,7 +153,7 @@ func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count f
 	defer stop()
 	// Meanwhile others may use the page's places. It goes on without them if they are taken.
 	var err error
-	_ = core.DuringPublicationWait(ctx, func() error {
+	_ = core.DuringListCount(ctx, func() error {
 		total, err = k.reads.DoDetached(wait, key, read(true))
 		return nil
 	})

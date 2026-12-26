@@ -157,6 +157,24 @@ func DuringPublicationWait(ctx context.Context, wait func() error) error {
 	return wait()
 }
 
+type placeBackKey struct{}
+
+// WithPlaceBack tells how the request of ctx gives its place at the server back for good.
+// Only a wait that others may use the place for asks for it (DuringListCount): after
+// most waits a page still has much to do, and the places keep that apart.
+func WithPlaceBack(ctx context.Context, back func()) context.Context {
+	return context.WithValue(ctx, placeBackKey{}, back)
+}
+
+// DuringListCount runs wait, in which a page waits for the number of its list. It gives
+// everything back that others may be waiting for, and comes back to the viewer's own.
+func DuringListCount(ctx context.Context, wait func() error) error {
+	if back, ok := ctx.Value(placeBackKey{}).(func()); ok {
+		back()
+	}
+	return DuringPublicationWait(ctx, wait)
+}
+
 type waitingCountKey struct{}
 
 // WithWaitingCount tells how the request of ctx leaves a count of those who wait for a page,

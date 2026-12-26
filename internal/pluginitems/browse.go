@@ -2031,7 +2031,7 @@ type cappedTotalKey struct{}
 // is false when the page has to show where the list ends.
 func (s *Service) allBehindCap(ctx context.Context, q BrowseQuery, t cappedTotal) (total int, exact bool) {
 	first := q.Offset == 0 && strings.TrimSpace(q.Cursor) == ""
-	total, exact, ok := s.itemTotals.Exact(ctx, browseCountCacheKey("browse", t.query, t.args), t.state, first, func(ctx context.Context) (int, error) {
+	total, exact, ok := s.itemTotals.Exact(ctx, fmt.Sprintf("plugin library %d|", q.LibraryID)+browseCountCacheKey("browse", t.query, t.args), t.state, first, func(ctx context.Context) (int, error) {
 		var total int
 		err := s.catalogueReader(ctx).QueryRowContext(ctx, t.query, t.args...).Scan(&total)
 		return total, err

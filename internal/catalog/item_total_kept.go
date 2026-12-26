@@ -1,9 +1,13 @@
 package catalog
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
@@ -13,7 +17,7 @@ import (
 // Release rules let titles in as time goes by, and what is available changes all the
 // time. Neither makes another list, so neither is in the key: they belong to the state.
 func (c *Catalog) keptTotalKey(list string, f core.Filter, now int64) string {
-	key := list + "|" + c.evidencePolicy()
+	key := listName(f) + "|" + list + "|" + c.evidencePolicy()
 	if hasConsoleGate(f) {
 		if provider := c.consoleGateFilter.Load(); provider != nil {
 			key += "|" + core.BrowseFilterKey(steadyFilter((*provider)(), now))
@@ -23,6 +27,38 @@ func (c *Catalog) keptTotalKey(list string, f core.Filter, now int64) string {
 		}
 	}
 	return key + "|" + core.BrowseFilterKey(steadyFilter(c.policyKeyFilter(f), now))
+}
+
+// listName tells for the log which kind of list one is. It says how many rules the list
+// has and whether limits apply, never which.
+func listName(filters ...core.Filter) string {
+	var kinds []string
+	rules, limits := 0, false
+	for _, f := range filters {
+		kind := string(cmp.Or(f.Type, "title")) + "s"
+		if !slices.Contains(kinds, kind) {
+			kinds = append(kinds, kind)
+		}
+		limits = limits || f.MaxContentRating != "" || f.MinContentRating != "" || len(f.ExcludeContentRatings)+len(f.ExcludeGenres)+len(f.ExcludeKeywords)+
+			len(f.ExcludeTags)+len(f.RequireViewerTags)+len(f.IncludeCollectionNames)+len(f.ExcludeCollectionNames)+len(f.ExcludeKeys) != 0
+		f.Type, f.CatalogueSources, f.MaxContentRating, f.ExcludeContentRatings = "", nil, "", nil
+		n, fields := 0, reflect.ValueOf(f)
+		for i := range fields.NumField() {
+			// What a list asks for is named for the wire, what Ether adds isn't.
+			if fields.Type().Field(i).Tag.Get("json") != "-" && !fields.Field(i).IsZero() {
+				n++
+			}
+		}
+		rules = max(rules, n)
+	}
+	name := fmt.Sprintf("%s, rules: %d", strings.Join(kinds, " and "), rules)
+	if len(filters) > 1 {
+		name += fmt.Sprintf(", libraries joined: %d", len(filters))
+	}
+	if limits {
+		name += ", with limits"
+	}
+	return name
 }
 
 // steadyFilter is f with its release dates as whole days before now, and without the

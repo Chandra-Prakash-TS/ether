@@ -76,7 +76,7 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 		}
 		byScale[scale] = map[routeKey]measured{}
 		for _, route := range f.routes {
-			capture := route.name == "plex" && route.path == "/hubs"
+			capture := isPlexHome(route.name, route.path)
 			read := func(route homeUpgradeRoute) homeUpgradeRead {
 				if capture {
 					store.CaptureCallSites(true)
@@ -198,7 +198,7 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 		// work per title or per hub moves by hundreds.
 		if l.cold.stmts > builds*s.cold.stmts+6 {
 			perfbudget.Exceeded(t, "%s: cold Home grew with the library: %d statements at 1×, %d at 10×", label, s.cold.stmts, l.cold.stmts)
-			if route.path == "/hubs" {
+			if isPlexHome(route.name, route.path) {
 				logColdPlexHubsDifference(t, s.cold, l.cold)
 			}
 		}
@@ -212,6 +212,11 @@ func TestHomeDuringUpgradeIsConstantAndCached(t *testing.T) {
 			perfbudget.Exceeded(t, "%s: Local folders admission grew with the library: %d statements at 1×, %d at 10×", label, s.admission, l.admission)
 		}
 	}
+}
+
+// isPlexHome reports a page whose statements are named when it reads more than it may.
+func isPlexHome(name, path string) bool {
+	return strings.HasPrefix(name, "plex") && strings.HasPrefix(path, "/hubs")
 }
 
 type upgradeHomeView struct{ ID, Name string }

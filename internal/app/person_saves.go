@@ -32,3 +32,25 @@ func entersSomething(path string) bool {
 		return false
 	})
 }
+
+// savesSomething reports whether a request says what somebody pressed: a position, a mark, a
+// rating, a setting. It gets a connection of the database though lists and counts have taken
+// all (store.WithPressed). A Play or a search is none of these: they read as much as a page.
+func savesSomething(method, path string) bool {
+	path = strings.ToLower(path)
+	if _, action, ok := strings.Cut(path, "/:/"); ok {
+		// Plex's apps send these with GET.
+		switch action {
+		case "timeline", "progress", "scrobble", "unscrobble", "rate":
+			return true
+		}
+	}
+	if method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions {
+		return false
+	}
+	switch path[strings.LastIndexByte(path, '/')+1:] {
+	case "playbackinfo", "playback", "start", "decision", "search", "refresh", "scan", "mcp":
+		return false
+	}
+	return true
+}

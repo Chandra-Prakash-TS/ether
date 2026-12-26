@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
 	"github.com/braedonsaunders/ether/internal/catalog"
@@ -101,6 +102,8 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 		if err := store.PrimeSQLiteReaders(ctx, browseReader, min(4, sqliteBrowseCapacity)); err != nil {
 			log.Warn("catalogue reader initialization", "err", err)
 		}
+		// So is what people press served, however busy the disk is then.
+		store.KeepForSaves(ctx, a.db, 10*time.Second)
 		a.keepReaders = func(ctx context.Context) {
 			if hoststat.SmallMemoryHost() {
 				store.KeepSQLiteReaders(ctx, browseReader, 1)

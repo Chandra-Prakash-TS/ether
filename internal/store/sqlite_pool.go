@@ -155,7 +155,9 @@ func PoolWaitTime(db *sql.DB) time.Duration {
 	}
 	wait := db.Stats().WaitDuration
 	if pool := sqlitePoolOf(db); pool != nil {
-		wait += time.Duration(pool.waited.Load())
+		for _, p := range pool.withSaves() {
+			wait += time.Duration(p.waited.Load())
+		}
 	}
 	return wait
 }
@@ -204,6 +206,10 @@ type sqliteConns struct {
 	end  context.CancelFunc
 
 	waited atomic.Int64 // nanoseconds, like sql.DBStats.WaitDuration
+
+	// saves are two small pools beside this one (KeepForSaves), and root their way back.
+	saves atomic.Pointer[savePools]
+	root  *sqliteConns
 }
 
 // connWaiter receives a connection, or nil for leave to open one. The
@@ -576,8 +582,11 @@ func SuspendSQLiteMmapForUpgrade(db *sql.DB, suspend bool) {
 	if runtime.GOOS != "windows" {
 		return
 	}
-	if p := sqlitePoolOf(db); p != nil && p.suspendMmap.Swap(suspend) != suspend {
-		p.closeIdle()
+	for _, p := range sqlitePoolOf(db).withSaves() {
+		if p.suspendMmap.Swap(suspend) != suspend {
+			p.closeIdle()
+			p.refillSoon()
+		}
 	}
 }
 
@@ -629,6 +638,9 @@ func (p *sqliteConns) close() error {
 	}
 	p.mu.Unlock()
 	var err error
+	for _, saves := range p.withSaves()[1:] {
+		err = errors.Join(err, saves.close())
+	}
 	for _, conn := range idle {
 		err = errors.Join(err, conn.closeNative())
 	}

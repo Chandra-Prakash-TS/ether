@@ -468,7 +468,7 @@ func convertCaptureIdle(ctx context.Context, g *writeGate) {
 	var pools []*sqliteConns
 	sqlitePools.Range(func(_, v any) bool {
 		if p := v.(*sqliteConns); p.gate == g {
-			pools = append(pools, p)
+			pools = append(pools, p.withSaves()...)
 		}
 		return true
 	})

@@ -24,3 +24,21 @@ func TestWhatWaitsForTheDatabaseInAnApp(t *testing.T) {
 		}
 	}
 }
+
+func TestWhatSomebodyPressedIsKnown(t *testing.T) {
+	for want, requests := range map[bool][][2]string{
+		true: {{"GET", "/:/timeline"}, {"POST", "/:/timeline"}, {"GET", "/:/scrobble"}, {"GET", "/:/unscrobble"}, {"GET", "/:/rate"}, {"GET", "/:/progress"}, {"PUT", "/:/rate"},
+			{"POST", "/jellyfin/Sessions/Playing/Stopped"}, {"POST", "/Sessions/Playing/Progress"}, {"POST", "/UserPlayedItems/1"}, {"DELETE", "/UserFavoriteItems/1"},
+			{"POST", "/vela/v0/sessions/1/observations"}, {"POST", "/vela/v0/sessions/1/commands"}, {"POST", "/vela/v0/titles/1/watch"},
+			{"POST", "/api/v2/playback/1/progress"}, {"PUT", "/ether/api/users/7"}, {"PUT", "/:/prefs"}},
+		false: {{"GET", "/library/sections/1/all"}, {"GET", "/Items"}, {"GET", "/:/prefs"}, {"GET", "/:/websockets/notifications"}, {"HEAD", "/Items"},
+			{"POST", "/Items/1/PlaybackInfo"}, {"POST", "/vela/v0/playback"}, {"POST", "/api/v2/playback/start"}, {"GET", "/video/:/transcode/universal/decision"},
+			{"POST", "/video/:/transcode/universal/decision"}, {"POST", "/ether/mcp"}, {"POST", "/Library/Refresh"}},
+	} {
+		for _, request := range requests {
+			if got := savesSomething(request[0], request[1]); got != want {
+				t.Errorf("%s %s says what somebody pressed: %t, want %t", request[0], request[1], got, want)
+			}
+		}
+	}
+}

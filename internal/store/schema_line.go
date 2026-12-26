@@ -230,7 +230,9 @@ func (g *writeGate) kickSchema() {
 			for g.schemaAgain.Swap(false) {
 				sqlitePools.Range(func(_, v any) bool {
 					if p := v.(*sqliteConns); p.gate == g {
-						p.freshenIdle()
+						for _, p := range slices.Backward(p.withSaves()) {
+							p.freshenIdle()
+						}
 					}
 					return true
 				})

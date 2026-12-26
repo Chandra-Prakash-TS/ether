@@ -246,7 +246,10 @@ func (c *stmtConn) attach(ctx context.Context, writer bool) error {
 	if c.pool == nil || c.closed {
 		return driver.ErrBadConn
 	}
-	conn, err := c.pool.take(ctx, writer)
+	conn, err := c.takeForSave(ctx, writer)
+	if conn == nil && err == nil {
+		conn, err = c.pool.take(ctx, writer)
+	}
 	if err != nil {
 		return err
 	}
@@ -697,6 +700,9 @@ func (c *stmtConn) Close() error {
 	if c.quiet {
 		return c.pool.takeBack(conn, keep)
 	}
+	if !keep && !c.retire {
+		defer c.pool.refillSoon()
+	}
 	return c.pool.put(conn, keep)
 }
 
@@ -708,7 +714,13 @@ func (c *stmtConn) retireWithCheckout() {
 		return
 	}
 	c.retire = true
-	c.pool.closeIdle()
+	pool := c.pool
+	if pool.root != nil {
+		pool = pool.root
+	}
+	for _, p := range pool.withSaves() {
+		p.closeIdle()
+	}
 }
 
 func (c *stmtConn) observeIO(err error) error {

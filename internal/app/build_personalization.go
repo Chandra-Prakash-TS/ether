@@ -110,7 +110,7 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 	if err != nil {
 		return fmt.Errorf("favorites: %w", err)
 	}
-	a.notInterested, err = notinterested.New(notinterested.Options{DB: a.db, Active: a.users.ActiveUser,
+	a.notInterested, err = notinterested.New(notinterested.Options{DB: a.db, Waiting: a.state, Active: a.users.ActiveUser,
 		Allowed: func(ctx context.Context, u *core.User, key core.RatingKey) bool {
 			return a.viewerTitleAllowed(ctx, u, key, visibility, false)
 		},

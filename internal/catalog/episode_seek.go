@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -54,6 +55,10 @@ func (c *Catalog) seekEpisodeOrder(ctx context.Context, q core.BrowseQuery, spec
 	}
 	if err != nil {
 		return nil, err
+	}
+	if q.Sort == core.SortContentRating && len(q.SortTerms) == 0 && store.DialectOf(c.db) == store.Postgres {
+		// Whether there is a rating is a bool there, and numbers bind as numbers.
+		values[0] = fmt.Sprint(values[0] == any(int64(1)) || values[0] == any(true))
 	}
 
 	if q.Sort == core.SortReleased && len(q.SortTerms) == 0 {

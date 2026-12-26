@@ -252,15 +252,9 @@ func (a *App) refreshPersonalHomes(userID int64) {
 	if a == nil || a.frontends == nil || a.frontends.registry == nil || userID == 0 {
 		return
 	}
-	for _, id := range []frontend.Protocol{"jellyfin", "emby"} {
+	for _, id := range []frontend.Protocol{"plex", "jellyfin", "emby"} {
 		inst, ok := a.frontends.registry.Instance(id)
 		if !ok || inst == nil {
-			continue
-		}
-		if smallCatalogueHost() {
-			if home, ok := inst.(interface{ InvalidatePersonalHome(int64) }); ok {
-				home.InvalidatePersonalHome(userID)
-			}
 			continue
 		}
 		warm, ok := inst.(interface{ RefreshPersonalHome(int64) })

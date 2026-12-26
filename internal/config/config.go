@@ -6,6 +6,8 @@ package config
 import (
 	"bytes"
 	"cmp"
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1217,13 +1219,6 @@ type LiveTV struct {
 	// LatencyProfile is the owner preference for every Live TV client.
 	LatencyProfile string `json:"latencyProfile,omitempty"`
 
-	// Extra act-break scan bandwidth. Zero selects defaults (1 GiB/day,
-	// 256 MiB/release including conservative read overhead, 1 GiB large-file
-	// threshold). Negative daily/release limits disable pre-air full scans.
-	BreakScanDailyBytes        int64 `json:"breakScanDailyBytes,omitempty"`
-	BreakScanReleaseBytes      int64 `json:"breakScanReleaseBytes,omitempty"`
-	BreakScanLargeReleaseBytes int64 `json:"breakScanLargeReleaseBytes,omitempty"`
-	BreakScanAllowLarge        bool  `json:"breakScanAllowLarge,omitempty"`
 	// LogoIndexURL is an owner-enabled channel logo index (an
 	// iptv-org-style JSON list). Ether ships no list; empty disables
 	// logo matching.
@@ -1426,6 +1421,8 @@ type Store struct {
 	policyMu       sync.RWMutex
 	policyBump     func() error
 	policyErr      error
+	policyLater    bool // a refused publication is tried again (policyMu)
+	policyTx       PolicyTx
 	path           string
 	credentialKey  []byte
 	mu             sync.RWMutex
@@ -1986,6 +1983,13 @@ func (s *Store) Generation() uint64 {
 // optimistic version check; when another node changed it first, fn is
 // applied again to the fresh settings, so fn must only mutate its argument.
 func (s *Store) Update(fn func(*Config) error) error {
+	policy, changes, err := s.policySaver(fn)
+	if err != nil {
+		return err
+	}
+	if changes {
+		return s.updateWithPolicy(context.Background(), policy, fn, func(*sql.Tx) error { return nil })
+	}
 	return s.policyUpdate(func() error { return s.update(fn) })
 }
 

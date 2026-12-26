@@ -118,12 +118,13 @@ func LongRead(ctx context.Context, db *sql.DB) (giveWay string, id int64, done f
 		case <-poll.C:
 		}
 	}
-	// A paused read keeps its snapshot, and with it the WAL.
+	// A paused read keeps its snapshot, and with it the WAL. So it doesn't pause while
+	// background writers wait for the WAL to be emptied: it ends sooner then.
 	endRead := BeginLongRead(db, "one of Ether's own long reads")
 	id = givingReadID.Add(1)
 	now := time.Now()
 	givingReads.Store(id, &givingRead{ctx: ctx, start: now, since: now, busy: func() bool {
-		return gate.clients.Load().ClientBusy() && !urgent()
+		return gate.clients.Load().ClientBusy() && !urgent() && !gate.walHolding.Load()
 	}})
 	return condition, id, sync.OnceFunc(func() {
 		givingReads.Delete(id)
@@ -182,28 +183,20 @@ func GiveWay(ctx context.Context, db *sql.DB, limit time.Duration) error {
 	return ctx.Err()
 }
 
-// awaitQuiet waits until nobody has asked for a page for as long as still, nor watches, but
-// not longer than limit. quiet is whether that came true.
-func awaitQuiet(ctx context.Context, db *sql.DB, still, limit time.Duration) (quiet bool, err error) {
-	gate := gateOfDB(ctx, db)
-	if gate == nil {
-		return true, ctx.Err()
+// peopleThere reports whether somebody watches, or has asked for a page or saved
+// something within the last d.
+func (g *writeGate) peopleThere(now time.Time, d time.Duration) bool {
+	return g != nil && (g.clients.Load().clientSince(d) || g.peopleBusy(now))
+}
+
+// writerWaits reports whether somebody's write waits for the writer now.
+func (g *writeGate) writerWaits() bool {
+	if g == nil {
+		return false
 	}
-	busy := func() bool {
-		watching := gate.watching.Load()
-		return gate.clients.Load().clientSince(still) || watching != nil && (*watching)()
-	}
-	for end := time.Now().Add(limit); busy(); {
-		if !time.Now().Before(end) {
-			return false, ctx.Err()
-		}
-		select {
-		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-time.After(10 * giveWayPoll):
-		}
-	}
-	return true, ctx.Err()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.foreground.Len() != 0
 }
 
 // clientBusy reports whether a client waits for a page now.

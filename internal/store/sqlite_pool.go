@@ -74,6 +74,15 @@ func (c *sqlitePoolConnector) open(ctx context.Context) (*sqliteConn, error) {
 			_ = sc.closeNative()
 		}
 	}
+	if sc.gate != nil {
+		// A new connection reads the schema like one that finds it changed.
+		leave, err := sc.gate.schema.enter(ctx, firstInLine(ctx))
+		defer leave()
+		if err != nil {
+			discard()
+			return nil, err
+		}
+	}
 	exec := sc.inner.(driver.ExecerContext)
 	for _, pragma := range c.pragmas {
 		if sc.mmapSuspended && strings.HasPrefix(pragma, "mmap_size(") {
@@ -84,6 +93,7 @@ func (c *sqlitePoolConnector) open(ctx context.Context) (*sqliteConn, error) {
 			return nil, fmt.Errorf("configure SQLite %s: %w", pragma, sc.gate.observeIO(err))
 		}
 	}
+	sc.lookAtSchema(ctx)
 	// Session setup runs after the pragmas: changing temp_store drops
 	// the connection's TEMP schema, which would wipe anything a setup
 	// installed during Open.
@@ -193,15 +203,17 @@ type sqliteConns struct {
 // channel is closed when the pool is.
 type connWaiter struct {
 	ready   chan *sqliteConn
-	opening bool  // one is being opened for it, so it needs no leave
-	out     bool  // it left the line. Guarded by sqliteConns.mu, as is err
-	err     error // why that one could not be opened
+	served  atomic.Bool // it left the line, for those who don't hold sqliteConns.mu
+	opening bool        // one is being opened for it, so it needs no leave
+	out     bool        // it left the line. Guarded by sqliteConns.mu, as is err
+	err     error       // why that one could not be opened
 }
 
 // takeWaiter takes entry out of the line.
 func (p *sqliteConns) takeWaiter(entry *list.Element) *connWaiter {
 	w := p.waiting.Remove(entry).(*connWaiter)
 	w.out = true
+	w.served.Store(true)
 	return w
 }
 
@@ -220,23 +232,16 @@ func (p *sqliteConns) take(ctx context.Context, writer bool) (*sqliteConn, error
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if writer {
+		ctx = withFirstInLine(ctx, always(true)) // everybody waits for it
+	}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		return nil, errSQLiteClosed
 	}
-	if n := len(p.idle); n > 0 {
-		i := n - 1
-		if writer {
-			// While an online move's capture changes, the writer takes a
-			// connection that already has the current one, so it installs
-			// none in its turn (online_move_capture.go).
-			if want := p.gate.currentCapture(); p.idle[i].capture != want {
-				if j := slices.IndexFunc(p.idle, func(c *sqliteConn) bool { return c.capture == want }); j >= 0 {
-					i = j
-				}
-			}
-		}
+	if len(p.idle) > 0 {
+		i := p.pick(writer)
 		conn := p.idle[i]
 		p.idle = slices.Delete(p.idle, i, i+1)
 		p.mu.Unlock()
@@ -323,7 +328,11 @@ func (p *sqliteConns) openBeside(ctx context.Context, writer bool) (*sqliteConn,
 	} else {
 		entry = p.waiting.PushBack(w)
 	}
-	openCtx, cancel := context.WithTimeout(context.Background(), sqliteOpenLimit)
+	// One that nobody waits for any more goes behind those of the other pools that
+	// somebody does: after a start a page opened a dozen here, and got its first answer
+	// from one that came back, while its next question stood behind them all.
+	first := firstInLine(ctx)
+	openCtx, cancel := context.WithTimeout(withFirstInLine(context.Background(), func() bool { return !w.served.Load() && first() }), sqliteOpenLimit)
 	if p.opening == nil {
 		p.opening = map[*connWaiter]context.CancelFunc{}
 	}

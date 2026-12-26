@@ -146,6 +146,10 @@ type sqliteConn struct {
 	// the file's schema version, though something they need was missing then.
 	sessionTried   bool
 	sessionVersion int64
+	// schemaSeen is the gate's schemaCount when the connection last read the schema, and
+	// maySchema says that a statement since then may have changed it.
+	schemaSeen int64
+	maySchema  bool
 	// setupWarned records that a commit work's setup failed on this
 	// connection and was logged; retries are not logged again.
 	setupWarned bool
@@ -618,7 +622,12 @@ func (c *sqliteConn) resetSession(ctx context.Context) error {
 			return err
 		}
 	}
-	if skip, _ := ctx.Value(withoutSessionKey{}).(bool); !c.readOnlyPool && !c.sessionReady && !skip {
+	skip, _ := ctx.Value(withoutSessionKey{}).(bool)
+	setup := !c.readOnlyPool && !c.sessionReady && !skip
+	if !c.schemaRead() {
+		return c.readSchema(ctx, setup)
+	}
+	if setup {
 		// Setup reads the same schema on every connection, which says
 		// nothing about the statement that runs after it.
 		c.uncounted(func() { c.setupSession(ctx) })
@@ -887,6 +896,12 @@ func (s stmtHold) execRecorded(ctx context.Context, args []driver.NamedValue) (d
 }
 
 func (s stmtHold) exec(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
+	if s.conn.gate != nil && maySchema(s.query) {
+		s.conn.maySchema = true
+		if !s.owner.txOpen {
+			defer func() { s.owner.changedSchema(ctx)() }()
+		}
+	}
 	if exec, ok := s.inner.(driver.StmtExecContext); ok {
 		return exec.ExecContext(ctx, args)
 	}
@@ -969,6 +984,12 @@ func (s stmtHold) queryRows(ctx context.Context, args []driver.NamedValue) (driv
 }
 
 func (s stmtHold) run(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
+	if !s.conn.schemaRead() && !s.owner.began {
+		// It changed since the checkout. For a transaction it didn't.
+		if err := s.conn.readSchema(ctx, false); err != nil {
+			return nil, err
+		}
+	}
 	if query, ok := s.inner.(driver.StmtQueryContext); ok {
 		return query.QueryContext(ctx, args)
 	}

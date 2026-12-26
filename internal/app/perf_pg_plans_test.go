@@ -155,8 +155,10 @@ var plansCatalogueTables = regexp.MustCompile(`^(catalog_\w+|collections_(member
 
 // plansFixed are tables of those families whose size does not follow the
 // library or the history: per-facet totals, revisions, progress markers,
-// commit queues and each viewer's few playlists.
-var plansFixed = regexp.MustCompile(`(tally|^catalog_meta|_revision$|_progress$|_pending$|_generations?$|_state$|^catalog_browsable_counts$|^catalog_step_aside_versions$|^catalog_person_search_fold$|^state_playlists$)`)
+// commit queues and each viewer's few playlists. catalog_show_episode_ratings has a row
+// a series and not one a title: the total of a share limited by ratings is its sum, where
+// every episode of the library was counted before.
+var plansFixed = regexp.MustCompile(`(tally|^catalog_meta|_revision$|_progress$|_pending$|_generations?$|_state$|^catalog_browsable_counts$|^catalog_step_aside_versions$|^catalog_person_search_fold$|^catalog_show_episode_ratings$|^state_playlists$)`)
 
 // plansHistoryTables grow with each viewer's history and lists.
 var plansHistoryTables = regexp.MustCompile(`^(state_\w+|favorites_items|personalize_recommendation_(days|starts|titles))$`)
@@ -479,7 +481,11 @@ func plansCheckCatalog598(t *testing.T, pg *sql.DB, stmts map[string]*planTraced
 		// 2b. Episode release-ordered browse and RecentPage: walk
 		// catalog_titles_released on e and probe show by key, never Hash
 		// Join, Seq Scan, or full-type catalog_plex_shelf_order on episodes.
-		if strings.Contains(q, "ORDER BY e.released_ts DESC, e.key ASC") || strings.Contains(q, "recent_ep") {
+		// A page that lies further than a hundredth into its list (foundByWalking) is
+		// read over the series, all episodes of the list at once: of this small library
+		// that is the first page already, of a large one a page of 50 behind the 5,000th.
+		overSeries := strings.HasPrefix(q, "WITH page AS MATERIALIZED (SELECT e.key FROM (SELECT t.key AS key FROM catalog_titles t WHERE ")
+		if !overSeries && (strings.Contains(q, "ORDER BY e.released_ts DESC, e.key ASC") || strings.Contains(q, "recent_ep")) {
 			episodeJoinChecked++
 			if !plansEpisodeReleaseSeek(joined, true) {
 				t.Errorf("episode release page plan missing an ordered release range on e using catalog_titles_released:\n  steps: %s\n  sql: %.400s\n  plan:\n%s", keysOf(e.steps), q, joined)

@@ -3439,7 +3439,13 @@ func (m *Manager) markBad(releaseID, reason string) {
 	}
 	ctx, cancel := context.WithTimeout(m.ctx, 10*time.Second)
 	defer cancel()
-	if err := m.deps.Resolver.MarkBad(ctx, releaseID, reason); err != nil {
+	mark := m.deps.Resolver.MarkBad
+	if behind, ok := m.deps.Resolver.(interface {
+		MarkBadBehind(context.Context, string, string) error
+	}); ok {
+		mark = behind.MarkBadBehind // somebody waits for the next copy
+	}
+	if err := mark(ctx, releaseID, reason); err != nil {
 		m.log.Warn("mark release bad failed", "release", releaseID, "err", err)
 	}
 }
@@ -4550,6 +4556,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			}
 			if fo.quietFailure {
 				log.Debug("failover found no working release", "err", lastErr)
+			} else if fo.down && !fo.startup {
+				// Slow is not broken: the film goes on with the copy it has. If that
+				// one ends, its own failure is told.
+				log.Warn("no better release for a slow playback; it goes on", "reason", fo.reason, "err", lastErr)
 			} else if !fo.startup && !deadInput && core.SourceRetryAt(lastErr).IsZero() {
 				log.Error("failover found no working release", "err", lastErr)
 				m.recordTimelineContext(ctx, s, TimelineEvent{

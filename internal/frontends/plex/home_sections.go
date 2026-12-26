@@ -794,6 +794,12 @@ func designerHomeClient(pr *Request) bool {
 // requests have been seen.
 func singlePinHomeClient(pr *Request) bool { return plexWebClient(pr) }
 
+// sectionRows are a library's own rows on a page of several libraries.
+type sectionRows struct {
+	recent []hubSpec // Recently Added
+	hubs   []frontend.Hub
+}
+
 // buildScopedHomeHubs projects Home rows into Plex's pinned directories.
 // Plex Web also uses the unpinned single-library form of /hubs/promoted
 // for the library's Recommended tab.
@@ -891,6 +897,7 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	nativeContinue := promotedOnly && plexSplitContinueTV(pr)
 	promoteContinue := !nativeContinue && (splitHome || pinIndependentHome || !perDirectory) &&
 		composed && !shelves && firstSec != 0 && s.movedHomeContinue(ctx, pr)
+	showContinue := !nativeContinue && (!excludeContinue || promoteContinue) && selection.keep("home.continue", movedContinueHubID)
 	includeContinue := false
 	// A hidden progress row still claims its Designer slot, matching /hubs.
 	if (!excludeContinue || composed) && firstSec != 0 {
@@ -927,6 +934,49 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		}
 	}
 
+	candidateSelection := selected
+	if composed {
+		candidateSelection = nil
+	}
+	outcome := homeComplete
+	ctx = homefilter.With(ctx, &homefilter.Snapshot{})
+	// Continue Watching and the libraries' own rows are read before those that nobody waits
+	// for, such as the year in review: on a slow disk one of these can take all the time.
+	progress := s.homeProgressSpecs(ctx, pr, candidateSelection, includeContinue, count)
+	something := showContinue && len(progress) > 0 && len(progress[0].Items) > 0
+	readRows := func(sec Section) (rows sectionRows) {
+		ctx := s.withSectionVisibilityScope(ctx, sec, pr.User)
+		// Designer Home uses shared recommendation candidates. The library's
+		// native Recently Added shelf belongs to its Recommended tab.
+		if !composed && isVideoSection(sec) && wholeHome(ctx) {
+			if part, done, ok := homePart(ctx); ok {
+				if ra, err := s.recentlyAddedHub(part, pr, sec, count, nil); done() && err == nil && ra.ID != "" {
+					rows.recent = []hubSpec{ra}
+				}
+			}
+		}
+		if s.recommender() != nil && homeWants(ctx, upNextHubID) {
+			if part, done, ok := homeListPart(ctx, something || len(rows.recent) > 0); ok {
+				pc := s.hubContext(pr, sec.ID)
+				pc.HomeScoped = true
+				hubs, err := s.recommendSectionFor(part, pr, sec, pc, s.saferFetchCount(pr.User, candidateCount))
+				if done() {
+					if err != nil {
+						s.log.Warn("section home hubs", "section", sec.ID, "err", err)
+					}
+					rows.hubs, outcome = hubs, max(outcome, homeRecommendationOutcome(err))
+				}
+			}
+		}
+		something = something || len(rows.recent)+len(rows.hubs) > 0
+		return rows
+	}
+	libraryRows := map[int]sectionRows{}
+	for _, sec := range allowedSecs {
+		if !isPluginKindSection(sec) {
+			libraryRows[sec.ID] = readRows(sec)
+		}
+	}
 	needDiscovery := false
 	for _, sec := range allowedSecs {
 		if isVideoSection(sec) {
@@ -937,17 +987,12 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	var sharedDisc []frontend.Hub
 	if needDiscovery && wholeHome(ctx) {
 		if part, done, ok := homePart(ctx); ok {
-			disc, filter := s.homeDiscovery(part, pr, count)
-			if done() {
-				sharedDisc, ctx = disc, homefilter.With(ctx, filter)
+			if rows := s.homeDiscovery(part, pr, count); done() {
+				sharedDisc = rows
 			}
 		}
 	}
 
-	candidateSelection := selected
-	if composed {
-		candidateSelection = nil
-	}
 	var live []model.Hub
 	if !shelves &&
 		slices.ContainsFunc(allowedSecs, func(sec Section) bool { return sec.ID == firstSec }) && homeWants(ctx, liveRowsID) {
@@ -964,15 +1009,25 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	var places []homePagePlace
 	preparePages := map[int]func(context.Context) hubRender{}
 	var candidates []frontend.Title
+	front, queued := false, map[int]frontend.Hub{}
 	queuePage := func(spec hubSpec, hc hubCtx, vis frontend.Visibility, place homePagePlace) {
 		places = append(places, place)
+		queued[len(pages)] = spec.Hub
 		if !spec.membershipChecked && len(spec.Collections) == 0 {
 			candidates = append(candidates, spec.Items...)
 		}
-		preparePages[len(pages)] = func(ctx context.Context) hubRender { return s.prepareHomeHub(ctx, pr, spec, hc, vis) }
+		preparePages[len(pages)] = func(ctx context.Context) hubRender {
+			if front && hc.visible > 0 {
+				return homeFrontPage(ctx, spec.Hub, count, count+homeFrontSpare, func(ctx context.Context, h frontend.Hub, spare int) hubRender {
+					spec, hc := spec, hc
+					spec.Hub, hc.visible, hc.spare = h, count, spare
+					return s.prepareHomeHub(ctx, pr, spec, hc, vis)
+				})
+			}
+			return s.prepareHomeHub(ctx, pr, spec, hc, vis)
+		}
 		pages = append(pages, hubRender{})
 	}
-	outcome := homeComplete
 	var pluginErr error
 	var pluginUncacheable bool
 	// Layout rules bind to producer IDs. Plex continuations keep the scoped
@@ -983,7 +1038,11 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	collectionCards := func(sec Section, pc frontend.HubContext) []frontend.Hub {
 		if sec.ID == firstSec && !shelves && wholeHome(ctx) {
 			if source, ok := s.recommender().(collectionCardHubSource); ok {
-				return source.CollectionCardHubs(ctx, pr.User, pc, count)
+				if part, done, ok := homePart(ctx); ok {
+					if cards := source.CollectionCardHubs(part, pr.User, pc, count); done() {
+						return cards
+					}
+				}
 			}
 		}
 		return nil
@@ -991,7 +1050,10 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 	prepareSection := func(sec Section, withContinue bool, sel map[string]bool) finishSection {
 		pc := s.hubContext(pr, sec.ID)
 		pc.HomeScoped = true
-		progress := s.homeProgressSpecs(ctx, pr, sel, withContinue && sec.ID == firstSec, count)
+		progress := progress
+		if !withContinue || sec.ID != firstSec {
+			progress = nil
+		}
 		collectionHubs := sync.OnceValue(func() []model.Hub {
 			var rows []model.Hub
 			for _, h := range collectionCards(sec, pc) {
@@ -1104,42 +1166,24 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		secCtx := s.withSectionVisibilityScope(ctx, sec, pr.User)
 		renderHC := hubCtx{visible: candidateCount, renderSec: &secCopy}
 		vis := s.sectionVisibility(ctx, sec)
-		var specs []hubSpec
-
-		// Designer Home uses shared recommendation candidates. The library's
-		// native Recently Added shelf belongs to its Recommended tab.
-		if !composed && isVideoSection(sec) && wholeHome(ctx) {
-			if ra, err := s.recentlyAddedHub(secCtx, pr, sec, count, nil); err == nil && ra.ID != "" {
-				specs = append(specs, ra)
-			}
+		own, read := libraryRows[sec.ID]
+		if !read {
+			own = readRows(sec) // the parent of a library that is shown
 		}
-		if s.recommender() != nil && homeWants(ctx, upNextHubID) && (len(specs)+len(pages) == 0 || homeStep(ctx)) {
-			part, done := secCtx, func() bool { return true }
-			if len(specs)+len(pages) > 0 {
-				part, done, _ = homePart(secCtx)
+		specs := own.recent
+		for _, h := range own.hubs {
+			view, ok := frontend.SectionView(h, sec.Type)
+			if !ok {
+				continue
 			}
-			sectionHubs, err := s.recommendSectionFor(part, pr, sec, pc, s.saferFetchCount(pr.User, candidateCount))
-			if !done() {
-				sectionHubs, err = nil, nil
+			noteHomeCollections(secCtx, []frontend.Hub{view})
+			if promotedOnly {
+				view.Promoted = true
 			}
-			if err != nil {
-				s.log.Warn("section home hubs", "section", sec.ID, "err", err)
-			}
-			outcome = max(outcome, homeRecommendationOutcome(err))
-			for _, h := range sectionHubs {
-				view, ok := frontend.SectionView(h, sec.Type)
-				if !ok {
-					continue
-				}
-				noteHomeCollections(secCtx, []frontend.Hub{view})
-				if promotedOnly {
-					view.Promoted = true
-				}
-				scopedID := libraryHubID(view.ID, sec)
-				rem := view
-				rem.ID = scopedID
-				specs = append(specs, hubSpec{Hub: view, key: hubItemsKey(rem, hubCtx{section: sec.ID})})
-			}
+			scopedID := libraryHubID(view.ID, sec)
+			rem := view
+			rem.ID = scopedID
+			specs = append(specs, hubSpec{Hub: view, key: hubItemsKey(rem, hubCtx{section: sec.ID})})
 		}
 		if isVideoSection(sec) {
 			var discoveryViews []frontend.Hub
@@ -1317,6 +1361,13 @@ func (s *Server) buildScopedHomeHubs(r *http.Request, promotedOnly bool) homeBui
 		if selected == nil && parentOf[sec.ID] != 0 {
 			finish[sec.ID] = prepare(sec, includeContinue, candidateSelection)
 		}
+	}
+	rows := make([]frontend.Hub, len(places))
+	for i := range rows {
+		rows[i] = queued[i]
+	}
+	if places, front = s.homeFront(ctx, pr, count, places, rows); front {
+		candidates = homeFrontCandidates(ctx, count, places, rows)
 	}
 	ctx = s.preloadHomeRowFacts(ctx, pr, candidates)
 	perftrace.CataloguePhase(ctx, "home_render")

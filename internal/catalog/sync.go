@@ -730,6 +730,9 @@ func nextBatch(limit, stored int, took time.Duration, most int) int {
 	return want
 }
 
+// newReleaseWindow is how long a title counts as a new release.
+const newReleaseWindow = 45 * 24 * time.Hour
+
 // qualifiesNewRelease admits a recently released title (last 45 days) that
 // already has real viewer traction even if its cumulative vote count is still
 // building toward the long-term MinVotes bar.
@@ -741,7 +744,7 @@ func (c *Catalog) qualifiesNewRelease(t core.Title) bool {
 	if (t.Type != core.TypeMovie && t.Type != core.TypeShow) || t.Adult || !t.IsReleased(now) {
 		return false
 	}
-	if now.Sub(t.Released) > 45*24*time.Hour {
+	if now.Sub(t.Released) > newReleaseWindow {
 		return false
 	}
 	cfg := c.config()
@@ -1081,6 +1084,11 @@ func (c *Catalog) warmKeys(ctx context.Context, keys []core.RatingKey, pause *cl
 					for range next { // drain: this round ends
 					}
 					return
+				}
+				// Here nobody can have joined the title yet: behind its own write
+				// there may be a person who has opened it.
+				if _, err := payForWrites(ctx, c.db); err != nil {
+					continue
 				}
 				if _, err := c.Get(ctx, k); err == nil {
 					warmed.Add(1)

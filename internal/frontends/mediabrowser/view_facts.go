@@ -29,6 +29,14 @@ type viewFactGen struct {
 	libraries    uint64
 	kindSync     uint64
 	availability uint64
+	rights       viewFactRights
+}
+
+// viewFactRights is what says which titles a viewer may see, beside the limits in
+// the key. A number from before a change of it is not shown again, nor for a while.
+type viewFactRights struct {
+	libraries, accounts, grants, safety, config uint64
+	rules                                       string
 }
 
 type viewFact struct {
@@ -79,6 +87,8 @@ const (
 	// viewCountPatience is how long a list of libraries waits for all its numbers.
 	// On a large library nobody has opened yet one count can take many seconds.
 	viewCountPatience = 500 * time.Millisecond
+	// viewCountPatienceLeast is what they have of it when the rest of the list took long.
+	viewCountPatienceLeast = 100 * time.Millisecond
 	// viewCountLimit ends a count behind a page that never gets its turn.
 	viewCountLimit = 5 * time.Minute
 	// viewCountPlaces is how many are counted at once for people who wait. Each
@@ -104,7 +114,7 @@ func (i *instance) promptLibraryCount(ctx context.Context, viewer *frontend.View
 	if i == nil || viewer == nil || i.host.Experience == nil {
 		return 0, false
 	}
-	key, gen, cacheable := i.viewFactKey(viewer, viewID)
+	key, gen, cacheable := i.viewFactKey(ctx, viewer, viewID)
 	if !cacheable || frontend.SmallHostHomeRead(ctx) {
 		return i.cachedLibraryCount(ctx, viewer, viewID)
 	}
@@ -113,7 +123,7 @@ func (i *instance) promptLibraryCount(ctx context.Context, viewer *frontend.View
 		return i.useViewFact(ctx, last), true
 	}
 	until, _ := reqmemo.Do(ctx, "mediabrowser:library-counts-until", func() (time.Time, error) {
-		return time.Now().Add(viewCountPatience), nil
+		return countsUntil(ctx, time.Now(), viewCountPatience), nil
 	})
 	patience, stop := context.WithDeadline(ctx, until)
 	defer stop()
@@ -139,10 +149,24 @@ func (i *instance) promptLibraryCount(ctx context.Context, viewer *frontend.View
 		}
 		last, known = count.fact, true
 	}
-	if known && last.gen.libraries == gen.libraries {
+	if known && last.gen.rights == gen.rights && last.gen.libraries == gen.libraries {
 		return last.count, true
 	}
 	return 0, false
+}
+
+type countsSinceKey struct{}
+
+// withCountsSince lets the patience for the numbers of the libraries begin at since.
+func withCountsSince(ctx context.Context, since time.Time) context.Context {
+	return context.WithValue(ctx, countsSinceKey{}, since)
+}
+
+func countsUntil(ctx context.Context, now time.Time, wait time.Duration) time.Time {
+	if since, ok := ctx.Value(countsSinceKey{}).(time.Time); ok {
+		wait = max(wait-now.Sub(since), viewCountPatienceLeast)
+	}
+	return now.Add(wait)
 }
 
 func (i *instance) useViewFact(ctx context.Context, fact viewFact) int {
@@ -259,7 +283,7 @@ func (i *instance) countInPlace(ctx context.Context, count *viewCount, viewer *f
 			return false
 		}
 	}
-	_, gen, _ := i.viewFactKey(viewer, viewID)
+	_, gen, _ := i.viewFactKey(attempt, viewer, viewID)
 	read, expiry := i.host.TrackScopedBrowseExpiry(frontend.WithCountBehindPage(attempt, func() bool { return count.waiting.Load() > 0 }))
 	fact, ok := i.readLibraryCount(read, viewer, viewID, gen, expiry)
 	fact.keep = ok && responseexpiry.Valid(fact.until, i.host.BrowseClock()) && fact.checks.Valid(read)
@@ -307,7 +331,7 @@ func (i *instance) cachedLibraryCount(ctx context.Context, viewer *frontend.View
 	if i == nil || viewer == nil || i.host.Experience == nil {
 		return 0, false
 	}
-	key, gen, cacheable := i.viewFactKey(viewer, viewID)
+	key, gen, cacheable := i.viewFactKey(ctx, viewer, viewID)
 	cachedOnly := frontend.SmallHostHomeRead(ctx)
 	if cacheable {
 		if fact, hit := i.views.get(key); hit && fact.gen == gen &&
@@ -362,12 +386,26 @@ func (c *viewFactCache) storeLocked(key viewFactKey, fact viewFact) {
 	c.m[key] = fact
 }
 
-func (i *instance) viewFactKey(viewer *frontend.Viewer, viewID string) (viewFactKey, viewFactGen, bool) {
+func (i *instance) viewFactKey(ctx context.Context, viewer *frontend.Viewer, viewID string) (viewFactKey, viewFactGen, bool) {
 	if i.host.PageFreshness == nil || viewer == nil {
+		return viewFactKey{}, viewFactGen{}, false
+	}
+	rules, err := reqmemo.Do(ctx, fmt.Sprintf("mediabrowser:viewer-rules:%d", viewer.ID), func() (string, error) {
+		source, ok := i.host.Experience.(interface {
+			HomeRevision(context.Context, *frontend.Viewer) (frontend.HomeRevision, bool, error)
+		})
+		if !ok {
+			return "", nil
+		}
+		revision, _, err := source.HomeRevision(ctx, viewer)
+		return revision.ViewerVisibility + "|" + revision.ViewerHidden, err
+	})
+	if err != nil {
 		return viewFactKey{}, viewFactGen{}, false
 	}
 	sections := append([]frontend.LibraryID(nil), viewer.AllowedLibraries...)
 	slices.Sort(sections)
 	f := i.host.PageFreshness()
-	return viewFactKey{viewer: viewer.ID, view: viewID, rating: viewer.MaxContentRating, sections: fmt.Sprint(sections)}, viewFactGen{catalog: f.Catalog, libraries: f.Libraries, kindSync: f.KindSync, availability: f.Availability}, true
+	return viewFactKey{viewer: viewer.ID, view: viewID, rating: viewer.MaxContentRating, sections: fmt.Sprint(sections)}, viewFactGen{catalog: f.Catalog, libraries: f.Libraries, kindSync: f.KindSync, availability: f.Availability,
+		rights: viewFactRights{libraries: f.LibraryRights, accounts: f.AccountAccess, grants: f.Grants, safety: f.Safety, config: f.Config, rules: rules}}, true
 }

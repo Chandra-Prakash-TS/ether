@@ -22,7 +22,6 @@ func TestWatchedSequelStaysBehindTheTypedFilmUntilTheStoredSearchIsReady(t *test
 	}
 	c.searchIx.ix.Store(nil)
 	waitSearchIndex(t, c, ctx)
-	c.RunPostgresStoredLexicon(ctx)
 
 	reloaded := core.MovieKey(3)
 	for _, level := range []int{0, core.AffinityServer, core.AffinityViewer} {
@@ -65,27 +64,19 @@ func TestTitleIndexIsBuiltWhileTheStoredSearchIsNotReadyAndGivenBackAfter(t *tes
 		t.Skip("a small host leaves the index to the first search")
 	}
 	c, ctx := matrixSearchCatalog(t)
-	c.RunPostgresStoredLexicon(ctx)
 	c.searchIx.ix.Store(nil)
 	idle := func() {
 		if done := c.BackgroundIdle(); done != nil {
 			<-done
 		}
 	}
-	setPending := func(pending int) {
-		t.Helper()
-		if _, err := c.db.ExecContext(ctx, `UPDATE catalog_search_lexicon_progress SET pending=? WHERE id=1`, pending); err != nil {
-			t.Fatal(err)
-		}
-		c.storedSearchReady.Store(false)
-	}
-	setPending(1)
+	release := c.HoldSearchFile()
 	c.WarmTitleIndex(ctx)
 	idle()
 	if c.searchIx.ix.Load() == nil {
 		t.Fatal("no title index while the stored search is not ready")
 	}
-	setPending(0)
+	release()
 	if ready, err := c.StoredSearchReady(ctx); err != nil || !ready {
 		t.Fatalf("stored search ready = %t, %v", ready, err)
 	}

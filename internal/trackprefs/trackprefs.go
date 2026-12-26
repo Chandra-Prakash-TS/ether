@@ -2,15 +2,16 @@
 package trackprefs
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/langtag"
@@ -90,6 +91,7 @@ type rulesCacheKey struct {
 
 type Service struct {
 	db      *sql.DB
+	lists   core.WaitingLists // nil has each choice wait for the database (KeepWaiting)
 	options Options
 	mu      sync.Mutex
 	// rulesCache remembers merged rules until a preference write. Playback
@@ -515,11 +517,7 @@ func (s *Service) Remember(ctx context.Context, user int64, key core.RatingKey, 
 		c.SDH = effective.SDH
 	}
 	b, _ := json.Marshal(c)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO trackprefs_memory VALUES(?,?,?,?,?) ON CONFLICT(user_id,show_id,kind) DO UPDATE SET choice=excluded.choice,updated_at=excluded.updated_at`, user, target, kind, string(b), time.Now().Unix())
-	if err == nil {
-		s.invalidateChoices(ctx, user, target, kind)
-	}
-	return err
+	return s.keepChoice(ctx, user, target, kind, storedValue{raw: string(b), found: true})
 }
 
 // ForgetChoice restores automatic selection for one track kind without
@@ -532,11 +530,7 @@ func (s *Service) ForgetChoice(ctx context.Context, user int64, key core.RatingK
 	if user <= 0 || (kind != "audio" && kind != "subtitle") {
 		return errors.New("invalid stream memory")
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM trackprefs_memory WHERE user_id=? AND show_id=? AND kind=?`, user, target, kind)
-	if err == nil {
-		s.invalidateChoices(ctx, user, target, kind)
-	}
-	return err
+	return s.keepChoice(ctx, user, target, kind, storedValue{})
 }
 
 // SubtitleOff reports whether the viewer's remembered subtitle choice for
@@ -547,11 +541,7 @@ func (s *Service) SubtitleOff(ctx context.Context, user int64, key core.RatingKe
 }
 
 func (s *Service) Forget(ctx context.Context, user, show int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM trackprefs_memory WHERE user_id=? AND show_id=?`, user, show)
-	if err == nil {
-		s.invalidateChoices(ctx, user, show, "audio", "subtitle")
-	}
-	return err
+	return errors.Join(s.keepChoice(ctx, user, show, "audio", storedValue{}), s.keepChoice(ctx, user, show, "subtitle", storedValue{}))
 }
 
 // PreloadChoices batches remembered tracks for a rendered page. Missing choices
@@ -578,6 +568,7 @@ func (s *Service) PreloadChoices(ctx context.Context, user int64, keys []core.Ra
 	if store.DialectOf(s.db) == store.Postgres {
 		ids = "SELECT CAST(value AS BIGINT) FROM json_array_elements_text(CAST(? AS JSON))"
 	}
+	waiting := s.waitingChoices(user)
 	rows, err := store.QueryRead(ctx, store.CatalogueReader(ctx, s.db),
 		`SELECT show_id,kind,choice FROM trackprefs_memory WHERE user_id=? AND show_id IN (`+ids+`)`, user, string(encoded))
 	values := map[string]storedValue{}
@@ -599,6 +590,9 @@ func (s *Service) PreloadChoices(ctx context.Context, user int64, keys []core.Ra
 		for _, kind := range []string{"audio", "subtitle"} {
 			key := memoryMemoKey(user, target, kind)
 			value := values[key]
+			if change, ok := waiting[choiceName(target, kind)]; ok {
+				value = storedValue{raw: change.Note, found: change.On}
+			}
 			choiceErr := err
 			if err == nil {
 				s.cacheChoice(gen, key, value)
@@ -664,6 +658,9 @@ func (s *Service) choice(ctx context.Context, user int64, key core.RatingKey, ki
 	memoKey := memoryMemoKey(user, target, kind)
 	read, err := reqmemo.Do(ctx, memoKey, func() (choiceRead, error) {
 		gen := s.choiceSnapshotGeneration()
+		if change, ok := s.waitingChoices(user)[choiceName(target, kind)]; ok {
+			return choiceRead{value: storedValue{raw: change.Note, found: change.On}}, nil
+		}
 		var v storedValue
 		err := store.ScanRead(ctx, store.CatalogueReader(ctx, s.db), `SELECT choice FROM trackprefs_memory WHERE user_id=? AND show_id=? AND kind=?`, []any{user, target, kind}, &v.raw)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -1223,6 +1220,7 @@ type SavedChoice struct {
 }
 
 func (s *Service) Memory(ctx context.Context, user int64) ([]SavedChoice, error) {
+	waiting := s.waitingChoices(user)
 	rows, err := s.db.QueryContext(ctx, `SELECT show_id,kind,choice,updated_at FROM trackprefs_memory WHERE user_id=? ORDER BY show_id,kind`, user)
 	if err != nil {
 		return nil, err
@@ -1235,11 +1233,29 @@ func (s *Service) Memory(ctx context.Context, user int64) ([]SavedChoice, error)
 		if err = rows.Scan(&v.ShowID, &v.Kind, &raw, &v.UpdatedAt); err != nil {
 			return nil, err
 		}
+		name := choiceName(v.ShowID, v.Kind)
+		if change, ok := waiting[name]; ok {
+			if delete(waiting, name); !change.On {
+				continue
+			}
+			raw, v.UpdatedAt = change.Note, change.At.Unix()
+		}
 		if err = json.Unmarshal([]byte(raw), &v.Choice); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
 	}
+	for name, change := range waiting {
+		v := SavedChoice{UpdatedAt: change.At.Unix()}
+		var ok bool
+		if v.ShowID, v.Kind, ok = choiceOf(name); !ok || !change.On || json.Unmarshal([]byte(change.Note), &v.Choice) != nil {
+			continue
+		}
+		out = append(out, v)
+	}
+	slices.SortFunc(out, func(a, b SavedChoice) int {
+		return cmp.Or(cmp.Compare(a.ShowID, b.ShowID), cmp.Compare(a.Kind, b.Kind))
+	})
 	err = rows.Err()
 	rows.Close()
 	if err != nil {

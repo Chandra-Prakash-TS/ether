@@ -11,7 +11,7 @@ func (s *Service) ChannelFavorites(ctx context.Context, viewer *core.User) (map[
 	if viewer == nil || viewer.ID <= 0 {
 		return nil, nil
 	}
-	ids, err := favorites.ChannelIDs(ctx, s.o.DB, viewer.ID, 0)
+	ids, err := favorites.ViewerChannelIDs(ctx, s.o.DB, s.o.WaitingLists, viewer.ID, 0)
 	if err != nil {
 		return nil, err
 	}

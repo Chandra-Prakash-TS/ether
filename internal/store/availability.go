@@ -195,6 +195,11 @@ func AvailabilityGateNotClosedSQL(key string) string {
 	return "NOT EXISTS (SELECT 1 FROM availability_gate agc WHERE agc.policy=? AND agc.rating_key=" + key + " AND agc.closed=1 LIMIT 1 OFFSET 0)"
 }
 
+// WasPlayedSQL is core.WatchStatus.WasPlayed for a row of state_watch.
+func WasPlayedSQL(row string) string {
+	return "(" + row + ".view_offset_ns>0 OR " + row + ".view_count>0 AND " + row + ".duration_ns>0)"
+}
+
 // AvailabilityGateVisibleSQL admits any historical opening unless current
 // evidence has closed the gate. The partial rating-key index formed by the
 // upgrade makes recovery immediate without copying rows on each re-key.

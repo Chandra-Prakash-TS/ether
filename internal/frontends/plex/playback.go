@@ -3340,7 +3340,7 @@ func (s *Server) handleStartHLS(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notePlexStartOffset(ps.ID, startupOffset)
 	s.bindTranscodeStarted(entry, dec, p.offset)
-	s.saveRestartHLS(ctx, entry, hs, hlsRequest)
+	s.saveRestartHLS(entry, hs, hlsRequest)
 	s.notePlexEncoder(p.sessionID, frontend.StreamHLS, dec, p.offset)
 	body := s.masterPlaylist(r, entry, hs, ps.Info, dec)
 	unlockEncoder()

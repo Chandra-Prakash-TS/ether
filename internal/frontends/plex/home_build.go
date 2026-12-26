@@ -126,7 +126,7 @@ func (e *homeEntry) use(ctx context.Context, now homeStamp, clock time.Time) (us
 		return homeUse{asIs: true, renew: age >= homeRefreshAfter}, ""
 	}
 	titles := e.hard.moved(now)
-	loss := now.titles == "" && (e.saved || changedAny(changed, lossHomeInputs))
+	loss := (now.titles == "" || e.saved && !titles) && (e.saved || changedAny(changed, lossHomeInputs))
 	switch {
 	case e.hard.rights != now.rights || changedAny(changed, strictHomeInputs):
 		return use, "rights"
@@ -185,13 +185,16 @@ type homeWork struct {
 	cancel  context.CancelFunc
 	viewer  int64
 	small   bool      // Continue Watching alone: a person never waits for a place for it
+	first   bool      // there is no older screen to show meanwhile
 	waiting int       // guarded by homeCache.mu
 	until   time.Time // likewise: when the last of its clients gives up
 
-	// part is the first rows of a screen that takes long. It is written before
-	// parted closes, and never stored.
-	part   *homeResult
-	parted chan struct{}
+	// part is the first rows of a screen that takes long, or with allRows all of them
+	// with the cards that are shown (homeFront). It is written before parted closes, and
+	// never stored.
+	part    *homeResult
+	allRows bool
+	parted  chan struct{}
 
 	homeResult // written before done closes
 	took       time.Duration
@@ -317,16 +320,23 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 	var lateSince time.Time      // since when only late rows are waited for
 	var lacks []string           // what they are
 	over, pause := due == nil, homeRowsPause
+	// Whoever asks again while the whole screen is made behind its first rows gets those
+	// again soon. Who came before they went out waits for the whole one: an app shows what
+	// it gets until Home is opened again.
+	var soon <-chan time.Time
+	enough := false
 	for {
 		work = s.homeWork(r, shape, rev, hard)
 		if work == nil {
 			writeHTTPError(w, http.StatusServiceUnavailable) // closing
 			return
 		}
-		waited := true // since before the first rows were ready
+		waited, looked := true, false // since before the first rows were ready; whether they are all
 		select {
 		case <-work.parted:
-			waited = false
+			if waited = false; work != outdated && soon == nil && !enough {
+				soon = time.After(homeRowsWithin)
+			}
 		default:
 		}
 		var part *homeResult
@@ -338,7 +348,7 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 				ready = checked
 			}
 			var parted <-chan struct{} // likewise
-			if over && work != outdated {
+			if work != outdated && (over || (enough || !looked) && last == nil && short == nil) {
 				parted = work.parted
 			}
 			select {
@@ -352,6 +362,9 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 				broken = broken || work.b.partial && last != nil && !last.partial && !changedAny(changedHomeInputs(last.hard, hard, false), ownHomeInputs)
 				break wait
 			case <-parted:
+				if looked = true; !over && !enough && !work.allRows {
+					continue
+				}
 				part = work.part
 				break wait
 			case <-due:
@@ -367,6 +380,8 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 				}
 			case <-late:
 				break wait
+			case <-soon:
+				soon, enough = nil, true
 			case <-ask:
 				ask, checked = nil, check()
 			case <-patience:
@@ -443,8 +458,9 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 			// Rows are missing that may be there in time. Those of a plugin have had
 			// their time: one that is stuck must not keep the others.
 			if short == nil || len(work.b.mc.Hub) >= len(short.b.mc.Hub) {
-				short = work
-				publishHomePartial(r, work.e.body)
+				if short = work; !work.b.nothingRead() {
+					publishHomePartial(r, work.e.body)
+				}
 			}
 			if due != nil && until.Before(dueAt) {
 				dueAt = until
@@ -513,6 +529,12 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 		}
 		s.log.InfoContext(ctx, "Plex Home had rows that were not ready", "route", shape.route, "waited", waited, "for", strings.Join(lacks, ", "), "came", !b.short())
 	}
+	if b.nothingRead() {
+		// The app asks again.
+		w.Header().Set("Retry-After", "1")
+		writeHTTPError(w, http.StatusServiceUnavailable)
+		return
+	}
 	publishHomePartial(r, e.body)
 	if b.short() || e.partial {
 		writeHomePartialHeaders(w)
@@ -532,6 +554,38 @@ const (
 	homeRenewWithin = time.Minute
 	homeRenewTries  = 3
 )
+
+// ownHomeReady makes the unfinished screens of a viewer anew: their own suggestions are
+// there. That takes longer than anybody waits for a page right after an update, and Home
+// has the rows of the server until then. When it is opened again it has theirs.
+func (s *Server) ownHomeReady(viewer int64) {
+	c := s.homeCache()
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if len(c.own) >= 4*homeCacheMaxEntries {
+		clear(c.own)
+	}
+	c.own[viewer] = time.Now()
+	unfinished := map[string]*homeEntry{}
+	for key, e := range c.entries {
+		if e.partial && e.pr.User != nil && e.pr.User.ID == viewer {
+			unfinished[key] = e
+		}
+	}
+	c.mu.Unlock()
+	for key, e := range unfinished {
+		s.queueHomeRefresh(key, e)
+	}
+}
+
+// ownSince reports whether a viewer's own suggestions have got ready since then.
+func (c *homeCache) ownSince(viewer int64, then time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.own[viewer].After(then)
+}
 
 // renewHomeOnceReady makes a screen that went out without a late row anew when the row is
 // there, so that it is whole when Home is opened again. Everybody who waits goes first.
@@ -595,6 +649,10 @@ const (
 	// to do. Without any row, or without Continue Watching, it waits as for a whole screen.
 	homeRowsWithin = 3 * time.Second
 )
+
+// nothingRead reports a screen without a row because its cards could not be read. That is
+// no empty Home.
+func (b homeBuild) nothingRead() bool { return b.cardsUnread && len(b.mc.Hub) == 0 }
 
 // short reports a screen that lacks rows.
 func (b homeBuild) short() bool { return b.skipCache || b.partial || b.outcome == homeFailed }
@@ -677,7 +735,7 @@ func (s *Server) homeWork(r *http.Request, shape homeShape, rev frontend.HomeRev
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), homeMaxStale)
 	ctx = perftrace.WithRequest(reqmemo.With(withRequest(ctx, &pr)), nil)
-	work := &homeWork{hard: hard, cancel: cancel, viewer: pr.User.ID, small: shape.route == continueHomeRoute, waiting: 1, until: until, parted: make(chan struct{}), done: make(chan struct{}),
+	work := &homeWork{hard: hard, cancel: cancel, viewer: pr.User.ID, small: shape.route == continueHomeRoute, first: shape.last == nil, waiting: 1, until: until, parted: make(chan struct{}), done: make(chan struct{}),
 		homeResult: homeResult{submitRatings: func() {}}}
 	c.builds[shape.key] = work
 	c.generation++
@@ -800,10 +858,12 @@ type homeClock struct {
 	since time.Time
 	timer *time.Timer
 	end   context.CancelFunc
+	ended atomic.Bool
 }
 
 func newHomeClock(end context.CancelFunc) *homeClock {
-	k := &homeClock{left: homeBuildCeiling, end: end}
+	k := &homeClock{left: homeBuildCeiling}
+	k.end = func() { k.ended.Store(true); end() }
 	k.run()
 	return k
 }
@@ -827,6 +887,8 @@ type homeSteps struct {
 	started, end time.Time   // no end: the whole screen
 	painted      atomic.Bool // the first rows
 	cut          atomic.Bool
+	front        atomic.Bool // only the rows and cards that are shown (homeFront)
+	shown        int         // then: how many rows the page takes, or 0
 }
 
 // partEnd is when the reads of a part that begins now end. A part begins before the
@@ -892,6 +954,15 @@ func homePart(ctx context.Context) (part context.Context, done func() bool, ok b
 		keep()
 		return true
 	}, true
+}
+
+// homeListPart is homePart for the list of the rows, when there is something else to show.
+// Without that the list is all there is, and it has until the app gives up.
+func homeListPart(ctx context.Context, something bool) (part context.Context, done func() bool, ok bool) {
+	if !something {
+		return ctx, func() bool { return true }, true
+	}
+	return homePart(ctx)
 }
 
 // homeLateRow is a row that is prepared and painted together with the first ones, and
@@ -1027,15 +1098,16 @@ func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntr
 	defer release()
 	clock := newHomeClock(work.cancel)
 	defer clock.stop()
+	defer func() { s.tellHomeFailed(entry.key, &work.homeResult, clock) }()
 	begun := time.Now()
 	first := &homeSteps{c: c, work: work, clock: clock, started: begun, end: c.cutAt(work, begun)}
 	result := s.homePass(context.WithValue(ctx, homeStepsKey{}, first), entry, rev)
-	if !first.cut.Load() || result.revoked || errors.Join(result.err, result.b.err) != nil {
+	if !first.cut.Load() && !first.front.Load() || result.revoked || errors.Join(result.err, result.b.err) != nil {
 		work.homeResult = result
 		return
 	}
 	if len(result.b.mc.Hub) > 0 {
-		work.part = &result
+		work.part, work.allRows = &result, !first.cut.Load()
 		close(work.parted)
 	}
 	s.log.Info("Plex Home takes long, the first rows were shown", "route", entry.route, "rows", len(result.b.mc.Hub), "took", time.Since(started).Round(time.Millisecond))
@@ -1048,19 +1120,48 @@ func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntr
 	work.homeResult = s.homePass(ctx, entry, rev)
 }
 
+// tellHomeFailed logs that a new screen could not be built while an older one is shown in
+// its place. Nobody would see that otherwise, and the older one stays until a build
+// succeeds. An error that comes again and again is among the owner's problems, too.
+func (s *Server) tellHomeFailed(key string, work *homeResult, clock *homeClock) {
+	err := errors.Join(work.err, work.b.err)
+	switch {
+	case err == nil || work.revoked || s.ctx.Err() != nil:
+		return
+	case clock != nil && clock.ended.Load():
+		err = fmt.Errorf("it was not done after %s", homeBuildCeiling)
+	case errors.Is(err, context.Canceled):
+		return // nobody wants it any more
+	}
+	c := s.homeCache()
+	c.mu.Lock()
+	last := c.entries[key]
+	if last == nil || last.outcome != homeComplete {
+		c.mu.Unlock()
+		return
+	}
+	viewer := last.pr.User.ID
+	c.mu.Unlock()
+	s.log.Error("a new Plex Home could not be built, the last one is shown", "route", last.route, "viewer", viewer, "age", time.Since(last.builtAt).Round(time.Second), "err", err)
+}
+
 // homePass builds the screen once, and stores it if it is whole.
 func (s *Server) homePass(ctx context.Context, entry homeEntry, rev frontend.HomeRevision) (work homeResult) {
 	work.submitRatings = func() {}
-	pr := FromContext(ctx)
+	pr, begun := FromContext(ctx), time.Now()
 	if savesHome(entry.route) {
 		// Read before the build: what changes from now on is not what it was built with.
 		entry.savedRights, entry.savedLayout = s.savedHomeInputs(reqmemo.With(reqmemo.Detach(ctx)), pr)
+		if entry.hard.titles != "" {
+			entry.savedSince = s.now()
+			entry.savedTitles = s.savedHomeTitles(ctx)
+		}
 	}
 	buildCtx, expiry, cacheable := s.getHost().TrackBrowseExpiry(withSectionHubGateRevision(ctx, rev))
 	r := entry.tmpl.WithContext(buildCtx)
 	b := s.buildHomeScreen(r, entry.build)
 	steps, _ := ctx.Value(homeStepsKey{}).(*homeSteps)
-	cut := steps != nil && steps.cut.Load()
+	cut := steps != nil && (steps.cut.Load() || steps.front.Load())
 	b.partial = b.partial || cut || expiry.Unread()
 	work.b, work.versionErr = b, pr.versionErr
 	work.unread = expiry.Unread() || b.outcome == homeFailed
@@ -1103,7 +1204,7 @@ func (s *Server) homePass(ctx context.Context, entry homeEntry, rev frontend.Hom
 			e.layoutRows = names
 		}
 	}
-	s.collectHomeEntryFacts(r, b, e)
+	s.collectHomeEntryFacts(r, b, e, !cut)
 	work.e = e
 	// A stored screen is compared with the viewer's stamp whenever it is served.
 	// The clients that wait for this one compared theirs before it was built.
@@ -1128,7 +1229,7 @@ func (s *Server) homePass(ctx context.Context, entry homeEntry, rev frontend.Hom
 		s.log.DebugContext(ctx, "Plex Home is not kept", "route", e.route, "why", "its rows could not be read, or not when they end")
 	} else if submit {
 		submit = s.storeHome(buildCtx, e)
-		if submit && b.deferredShelf {
+		if submit && (b.deferredShelf || e.partial && s.homeCache().ownSince(pr.User.ID, begun)) {
 			s.queueHomeRefresh(e.key, e)
 		}
 	}

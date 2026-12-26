@@ -56,6 +56,7 @@ func (a *App) buildDiscovery() {
 			}
 			return a.discoveryPersonal.LibraryAllowed(ctx, u, titles)
 		},
+		Waiting:  a.state,
 		Logger:   a.log.With("component", "watchlist"),
 		Sealer:   a.cfg,
 		Catalog:  a.catalog,

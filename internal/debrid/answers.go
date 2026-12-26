@@ -93,6 +93,17 @@ type answerStore struct {
 	db         *sql.DB
 	queueFiles func(answerFileWrite)
 	queuePace  func(*accountPacer)
+	soon       func(ctx context.Context, key string, write func(context.Context) error) error
+	waits      func(key string) bool
+}
+
+// waits reports whether an answer is in memory only for now: what is stored is older.
+func (p *accountPacer) waits(key answerKey) bool {
+	return p.answers != nil && p.answers.waits != nil && p.answers.waits(p.laterKey(key))
+}
+
+func (p *accountPacer) laterKey(key answerKey) string {
+	return "answer/" + p.identity + "/" + key.hash + "/" + key.file
 }
 
 func (p *accountPacer) answer(ctx context.Context, key answerKey, now time.Time) learnedAnswer {
@@ -102,6 +113,16 @@ func (p *accountPacer) answer(ctx context.Context, key answerKey, now time.Time)
 	}
 	var a learnedAnswer
 	var missing bool
+	if p.waits(key) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.learned != nil {
+			if a, _ = p.learned.Get(key); now.Before(a.expires) {
+				return a
+			}
+		}
+		return learnedAnswer{}
+	}
 	if p.answers != nil && p.answers.db != nil {
 		var at int64
 		var files string
@@ -181,6 +202,14 @@ WHERE account=? AND file_key='' AND expires_at>? AND info_hash IN (`+store.Place
 		return out
 	}
 	for _, hash := range keys {
+		if key := (answerKey{hash: hash}); p.waits(key) {
+			if a, _ := p.learned.Get(key); a.verdict != "" && now.Before(a.expires) {
+				out[hash] = a
+			} else {
+				delete(out, hash)
+			}
+			continue
+		}
 		if _, ok := out[hash]; ok {
 			continue
 		}
@@ -287,11 +316,20 @@ func (p *accountPacer) writeAnswer(ctx context.Context, key answerKey, a learned
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	if p.persistAnswer(ctx, p.answers.db, key, a, stored) == nil && a.fileFill != "" {
-		p.answers.queueFiles(answerFileWrite{
-			account: p.identity, key: key, expected: a.fileFill, files: string(files),
-		})
+	write := func(ctx context.Context) error {
+		err := p.persistAnswer(ctx, p.answers.db, key, a, stored)
+		if err == nil && a.fileFill != "" {
+			p.answers.queueFiles(answerFileWrite{
+				account: p.identity, key: key, expected: a.fileFill, files: string(files),
+			})
+		}
+		return err
 	}
+	if p.answers.soon == nil {
+		_ = write(ctx)
+		return
+	}
+	_ = p.answers.soon(ctx, p.laterKey(key), write)
 }
 
 func (p *accountPacer) cacheAnswerLocked(key answerKey, a learnedAnswer, now time.Time) {

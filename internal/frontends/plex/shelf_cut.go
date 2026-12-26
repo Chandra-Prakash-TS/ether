@@ -305,6 +305,9 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 	if len(unique) == 0 && hc.publication != nil {
 		return nil, "", nil
 	}
+	if read, _ := ctx.Value(plexMetaCtxKey{}).(plexMetaBatch); read.incomplete() || expiry.Unread() {
+		return unique, "", nil // some may be missing, and a cut is kept
+	}
 	keys := make([]frontend.RatingKey, 0, len(unique))
 	for _, title := range unique {
 		keys = append(keys, title.Key)

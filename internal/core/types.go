@@ -126,6 +126,10 @@ type Title struct {
 	// AwaitingEpisodeRelease marks a metadata-only episode in a client listing.
 	AwaitingEpisodeRelease bool `json:"-"`
 
+	// CountsLate marks a series on a card whose numbers of seasons and episodes were not
+	// there in time (WithCardCounts). It has none, and no reader keeps it.
+	CountsLate bool `json:"-"`
+
 	// Season summary counts are provisional until the episode mirror commits.
 	SeasonSummaryOnly         bool `json:"-"`
 	SeasonSummaryEpisodeCount int  `json:"-"`
@@ -229,6 +233,15 @@ type Title struct {
 	HomeVideoReleased time.Time `json:"-"`
 	// TheatricalReleaseKnown records cinema evidence, including undated screenings.
 	TheatricalReleaseKnown bool `json:"-"`
+	// NoCinemaRelease tells that TMDB was asked and lists no cinema release or
+	// premiere. False also stands for an answer that didn't keep it.
+	NoCinemaRelease bool `json:"-"`
+	// CinemaReleased is the first ordinary cinema release, without premieres and
+	// limited runs.
+	CinemaReleased time.Time `json:"-"`
+	// HomeListedAt is when Ether first saw the film at a watch provider of any
+	// country.
+	HomeListedAt time.Time `json:"-"`
 	// YearSource records which date produced Year: primary, premiere,
 	// released, none, or missing. Empty means a row stored before that
 	// date was kept. Not serialized.
@@ -309,10 +322,13 @@ type Title struct {
 	CollectionID   int64  `json:"collectionId,omitempty"` // TMDB franchise
 	CollectionName string `json:"collectionName,omitempty"`
 
-	ChildCount        int            `json:"childCount,omitempty"` // seasons of a show, episodes of a season
-	LeafCount         int            `json:"leafCount,omitempty"`  // episodes of a show
-	ChildCounts       map[string]int `json:"-"`                    // plugin container child counts keyed by role (or level key when role-less)
-	PrimaryChildLevel string         `json:"-"`                    // primary direct child level for a branching plugin container
+	ChildCount int `json:"childCount,omitempty"` // seasons of a show, episodes of a season
+	LeafCount  int `json:"leafCount,omitempty"`  // episodes of a show
+	// Waiting are the aired episodes that LeafCount leaves out, because no real copy
+	// shows them yet. Whoever has begun one counts it.
+	Waiting           []RatingKey    `json:"-"`
+	ChildCounts       map[string]int `json:"-"` // plugin container child counts keyed by role (or level key when role-less)
+	PrimaryChildLevel string         `json:"-"` // primary direct child level for a branching plugin container
 
 	UpdatedAt time.Time `json:"updatedAt,omitempty"`
 
@@ -466,8 +482,10 @@ var (
 	ErrPlaybackContentPolicy = fmt.Errorf("blocked by content policy: %w", ErrNotFound)
 	ErrUnreleased            = errors.New("title has not been released")
 	ErrArticleMissing        = errors.New("article missing on all providers")
-	ErrArticleCorrupt        = errors.New("corrupt article or media data")
-	ErrReleaseRejected       = errors.New("release cannot be streamed")
+	// ErrCopyGone marks a finished check: this copy can't be played here.
+	ErrCopyGone        = errors.New("copy is gone")
+	ErrArticleCorrupt  = errors.New("corrupt article or media data")
+	ErrReleaseRejected = errors.New("release cannot be streamed")
 	// ErrNoUsableFile reports a structural verdict that a release contains no
 	// file usable for the request (for example, no matching audio/book file or
 	// no playable video), distinct from transient transport/article failures.

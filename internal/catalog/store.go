@@ -612,9 +612,12 @@ func (c *Catalog) readTitleFactRowsAt(ctx context.Context, now time.Time, items 
 	if set&factAirAdded != 0 {
 		// Where all of them are known, the query has less to do.
 		var containers []core.RatingKey
+		late := false
 		for _, arg := range keys {
 			key, _ := arg.(int64)
-			if at := idx[core.RatingKey(key)]; len(at) > 0 && (items[at[0]].Type == core.TypeShow || items[at[0]].Type == core.TypeSeason) {
+			if at := idx[core.RatingKey(key)]; len(at) > 0 && items[at[0]].CountsLate {
+				late = true // its episodes would have to be read now
+			} else if len(at) > 0 && (items[at[0]].Type == core.TypeShow || items[at[0]].Type == core.TypeSeason) {
 				containers = append(containers, core.RatingKey(key))
 			}
 		}
@@ -622,10 +625,24 @@ func (c *Catalog) readTitleFactRowsAt(ctx context.Context, now time.Time, items 
 		if err != nil {
 			return err
 		}
+		if late && len(rest) > 0 {
+			times, err := readAirAddedTimes(ctx, c.metadataReader(ctx), c.airAddedProjection(), rest, now)
+			if err != nil {
+				return err
+			}
+			for _, key := range rest {
+				aired[key] = times[key]
+			}
+			rest = nil
+		}
 		if len(rest) == 0 {
 			set &^= factAirAdded
 			for show, date := range aired {
-				if err := visit(titleFactRow{key: show, tag: "air_added", a: strconv.FormatInt(date.Unix(), 10)}); err != nil {
+				stamp := ""
+				if !date.IsZero() {
+					stamp = strconv.FormatInt(date.Unix(), 10)
+				}
+				if err := visit(titleFactRow{key: show, tag: "air_added", a: stamp}); err != nil {
 					return err
 				}
 			}
@@ -780,7 +797,7 @@ func (c *Catalog) readTitleFactRowsAt(ctx context.Context, now time.Time, items 
 				) t`
 			keyedParts[len(parts)] = []any{batchJSON}
 		}
-		part("h.key", "'home'", "CAST(h.checked AS TEXT)", "CAST(h.earliest_ts AS TEXT)", "CAST(h.fallback_admitted AS TEXT)", "CAST(t.released_ts AS TEXT)", "CAST(t.year AS TEXT)", "CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind BETWEEN 1 AND 4),0) AS TEXT)", "CAST("+homeVideo+" AS TEXT)", "CAST(t.primary_released_ts AS TEXT)", from, "CAST(h.theatrical AS TEXT)")
+		part("h.key", "'home'", "CAST(h.checked AS TEXT)", "CAST(h.earliest_ts AS TEXT)", "CAST(h.fallback_admitted AS TEXT)", "CAST(t.released_ts AS TEXT)", "CAST(t.year AS TEXT)", "CAST("+firstScreeningSQL+" AS TEXT)", "CAST("+homeVideo+" AS TEXT)", "CAST(t.primary_released_ts AS TEXT)", from, "CAST(h.theatrical AS TEXT)||'|'||CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind=3),0) AS TEXT)||'|'||CAST(COALESCE((SELECT MIN(released_ts) FROM catalog_home_release_dates WHERE key=h.key AND kind="+strconv.Itoa(homeListedKind)+"),0) AS TEXT)")
 	}
 	if set&factSet(core.FactKeywords) != 0 {
 		group("'keywords'", "keyword", "catalog_keywords")
@@ -975,12 +992,15 @@ func (c *Catalog) hydrateFactBatch(ctx context.Context, items []core.Title, idx 
 			screening, _ := strconv.ParseInt(f, 10, 64)
 			homeVideo, _ := strconv.ParseInt(g, 10, 64)
 			primary, _ := strconv.ParseInt(extra, 10, 64)
+			theatrical, dates, _ := strings.Cut(cinema, "|")
+			ordinary, listed, _ := strings.Cut(dates, "|")
 			for _, i := range idx[k] {
 				if primary != 0 {
 					items[i].PrimaryReleased = time.Unix(primary, 0).UTC()
 				}
 				items[i].HomeVideoReleased = time.Time{}
-				items[i].TheatricalReleaseKnown = cinema == "1"
+				items[i].TheatricalReleaseKnown, items[i].NoCinemaRelease = theatrical == "1", theatrical == "0"
+				items[i].CinemaReleased, items[i].HomeListedAt = unixDate(ordinary), unixDate(listed)
 				if homeVideo != 0 {
 					items[i].HomeVideoReleased = time.Unix(homeVideo, 0).UTC()
 				}
@@ -1410,31 +1430,38 @@ func (c *Catalog) UpsertCollectionTitles(ctx context.Context, titles []core.Titl
 
 // UpsertCollectionTitlesAt uses the collection evaluation clock for publication.
 //
-// A list can have thousands of titles. PostgreSQL gets them in parts: a transaction holds
-// up to three advisory locks for each new title until it commits (titleLockRows). A part
-// that fails leaves those before it, which the next refresh finds unchanged.
+// A list can have thousands of titles, and is stored in parts. On PostgreSQL a transaction
+// holds up to three advisory locks for each new title until it commits (titleLockRows). On
+// SQLite it holds the only writer: a whole list never got done between two saves, so it was
+// rolled back time and again and then held the writer to its end, 22 s on a slow disk, while
+// settings were refused. A part that fails leaves those before it, which the next refresh
+// finds unchanged.
 func (c *Catalog) UpsertCollectionTitlesAt(ctx context.Context, titles []core.Title, now time.Time) error {
 	if len(titles) == 0 {
 		return nil
 	}
 	titles = append([]core.Title(nil), titles...)
 	sort.Slice(titles, func(i, j int) bool { return titles[i].Key < titles[j].Key })
-	if len(titles) > 1 {
-		if err := store.WaitWALBudget(ctx, c.db); err != nil {
-			return err
-		}
-	}
 	items := make([]upsertItem, len(titles))
 	for i, t := range titles {
 		items[i] = upsertItem{t: t, o: upsertOpts{browsable: t.IsReleased(now), preserveDetailed: true}}
 	}
 	if store.DialectOf(c.db) != store.Postgres {
-		return c.upsertTxAt(ctx, items, now, true)
+		return c.writeSummaryChunks(ctx, len(items), func(ctx context.Context, start, end int) {
+			c.readItemsAhead(ctx, items[start:end])
+		}, func(ctx context.Context, start, end int) error {
+			err := c.upsertTxAt(ctx, items[start:end], now, true)
+			if err == nil {
+				core.NoteProgress(ctx, end-start)
+			}
+			return err
+		})
 	}
 	for part := range slices.Chunk(items, collectionWriteRows) {
 		if err := c.upsertTxAt(ctx, part, now, true); err != nil {
 			return err
 		}
+		core.NoteProgress(ctx, len(part))
 	}
 	return nil
 }
@@ -1482,11 +1509,7 @@ func (c *Catalog) upsertSummaryChunks(ctx context.Context, items []upsertItem, a
 		return c.upsertItems(ctx, nil, after...)
 	}
 	return c.writeSummaryChunks(ctx, len(items), func(ctx context.Context, start, end int) {
-		titles := make([]savedTitle, 0, end-start)
-		for _, it := range items[start:end] {
-			titles = append(titles, savedAs(it.t))
-		}
-		c.readTitlesAhead(ctx, titles)
+		c.readItemsAhead(ctx, items[start:end])
 	}, func(ctx context.Context, start, end int) error {
 		var then []func(context.Context, *sql.Tx) error
 		if end == len(items) {
@@ -1494,6 +1517,14 @@ func (c *Catalog) upsertSummaryChunks(ctx context.Context, items []upsertItem, a
 		}
 		return c.upsertItems(ctx, items[start:end], then...)
 	})
+}
+
+func (c *Catalog) readItemsAhead(ctx context.Context, items []upsertItem) {
+	titles := make([]savedTitle, 0, len(items))
+	for _, it := range items {
+		titles = append(titles, savedAs(it.t))
+	}
+	c.readTitlesAhead(ctx, titles)
 }
 
 // upsertItem is one title and its write options.
@@ -1786,6 +1817,7 @@ func (c *Catalog) upsertTxAt(ctx context.Context, items []upsertItem, at time.Ti
 		}
 	}
 	c.writeGen.Add(1)
+	c.noteSlowTitle(ctx, titles)
 	c.publishSourceAliases(ctx, aliases, titles)
 	if len(fresh) > 0 {
 		const plannerGrowthBatch = 4096
@@ -2284,7 +2316,7 @@ func upsertTitleRow(ctx context.Context, tx *sql.Tx, t core.Title, o upsertOpts,
 			return err
 		}
 	}
-	if t.Type == core.TypeEpisode || t.Type == core.TypeSeason {
+	if t.Type == core.TypeEpisode || t.Type == core.TypeSeason || t.Type == core.TypeShow && (t.Released.IsZero() || t.Released.Unix() > now) {
 		if err := applyEpisodeRelease(ctx, tx, t.Key); err != nil {
 			return err
 		}
@@ -2901,17 +2933,24 @@ func (c *Catalog) ensureSortTitlesFolded(ctx context.Context) {
 }
 
 // applySortTitleBatch writes updates in chunks. Each waits while the write-ahead log is
-// over its budget, gives way to a save and is made smaller where the disk is slow.
+// over its budget, gives way to a save and is made smaller where the disk is slow. It ends
+// once it has held the writer for its time, and what it has written stays: the size of the
+// last chunk says nothing once something else begins to use the disk.
 // After it the writer rests for as long as it worked.
 func (c *Catalog) applySortTitleBatch(ctx context.Context, updates []sortTitleUpdate, pace *summaryPace) error {
 	for start, end := 0, 0; start < len(updates); start = end {
-		end = min(start+pace.limit(sortTitleFoldBatchSize), len(updates))
+		most := 2 * pace.limit(sortTitleFoldBatchSize)
 		var held time.Duration
 		if err := c.retryCatalogWrite(ctx, func(ctx context.Context) error {
+			most = max(most/2, 1) // half of a run that gave way
 			return store.RunChunkTx(ctx, c.db, func(tx *sql.Tx) error {
 				began := time.Now()
 				defer func() { held += time.Since(began) }() // a run that gave way counts too
-				return writeSortTitles(ctx, tx, store.DialectOf(c.db), updates[start:end])
+				written, err := writeSortTitles(ctx, tx, store.DialectOf(c.db), updates[start:min(start+most, len(updates))], func() bool {
+					return time.Since(began) >= syncWriteHold
+				})
+				end = start + written
+				return err
 			})
 		}); err != nil {
 			return err
@@ -2925,27 +2964,31 @@ func (c *Catalog) applySortTitleBatch(ctx context.Context, updates []sortTitleUp
 	return nil
 }
 
-func writeSortTitles(ctx context.Context, tx *sql.Tx, dialect store.Dialect, updates []sortTitleUpdate) error {
+// writeSortTitles writes updates until enough says so, at least one, and returns how many.
+func writeSortTitles(ctx context.Context, tx *sql.Tx, dialect store.Dialect, updates []sortTitleUpdate, enough func() bool) (int, error) {
 	if dialect == store.Postgres {
 		keys := make([]core.RatingKey, 0, len(updates))
 		for _, update := range updates {
 			keys = append(keys, core.RatingKey(update.key))
 		}
 		if err := lockTitleBatchShows(ctx, tx, keys); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	stmt, err := tx.PrepareContext(ctx, `UPDATE catalog_titles SET sort_title=? WHERE key=? AND title=? AND sort_title=?`)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer stmt.Close()
-	for _, u := range updates {
+	for i, u := range updates {
 		if _, err := stmt.ExecContext(ctx, u.after, u.key, u.title, u.before); err != nil {
-			return err
+			return 0, err
+		}
+		if enough() {
+			return i + 1, nil
 		}
 	}
-	return nil
+	return len(updates), nil
 }
 
 // hydrationKeys uses the same bounded binding representation as catalogue
@@ -2968,4 +3011,11 @@ func (c *Catalog) jsonHydrationKeys(args []any) (string, []any) {
 		keys[i] = core.RatingKey(key.(int64))
 	}
 	return jsonIntegerRows(c.db), []any{ratingKeyJSON(keys)}
+}
+
+func unixDate(text string) time.Time {
+	if at, _ := strconv.ParseInt(text, 10, 64); at != 0 {
+		return time.Unix(at, 0).UTC()
+	}
+	return time.Time{}
 }

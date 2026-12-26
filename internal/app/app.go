@@ -116,6 +116,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/usenet"
 	"github.com/braedonsaunders/ether/internal/vault"
 	"github.com/braedonsaunders/ether/internal/veladist"
+	"github.com/braedonsaunders/ether/internal/viewerpolicy"
 	"github.com/braedonsaunders/ether/internal/watchlist"
 	"log/slog"
 	"net"
@@ -132,14 +133,15 @@ import (
 
 // Options configure a run.
 type Options struct {
-	// BreakEvidenceObserver is an opt-in local owner diagnostic hook. It runs
-	// synchronously while the analyzed source lease is open; never retain its URL.
-	BreakEvidenceObserver func(context.Context, markers.BreakInput, markers.BreakEvidence)
-	clusterSetup          *clusterSetup
+	clusterSetup *clusterSetup
 	// NotificationExecutable enables the independent crash watcher for executable runs.
 	NotificationExecutable string
 	DataDir                string
-	Version                string
+	// searchInMemory keeps the names that search asks in memory, where a search
+	// takes in what was just written. Tests that search right after a write
+	// set it; a server's search is seconds behind.
+	searchInMemory bool
+	Version        string
 	// Logger receives everything; the admin log ring is teed onto it.
 	Logger *slog.Logger
 	// LogLevel controls the process handler, including existing child loggers.
@@ -574,6 +576,8 @@ type App struct {
 	auditlogOnce       sync.Once
 	auditlog           *auditlog.Store
 	problemsRT         problemsRuntime
+	libraryRulesMu     sync.Mutex // one note of a library's rules at a time
+	libraryRulesPause  func()     // a test's own, between two tries (publishLibraryRules)
 	systemEvents       *systemEventHooks
 	flowsRT            *flowsRuntime
 	liveEvents         *liveevents.Hub
@@ -873,7 +877,9 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	} else {
 		defer endHold()
 	}
-	a.cfg.SetPolicyEpoch(a.publishPolicyConfig)
+	a.cfg.SetPolicyEpoch(func() error { return a.publishPolicyConfig(context.Background()) })
+	a.cfg.SetPolicyTx(a.policyTx())
+	a.closers = append(a.closers, func() { a.cfg.SetPolicyEpoch(nil) }) // ends what is tried again
 	restoreChecked := a.startupStep("check restored database")
 	if err := a.checkRestoredIntegrity(ctx); err != nil {
 		return nil, err
@@ -906,7 +912,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	if libraryNow == nil {
 		libraryNow = opts.fixtureNow
 	}
-	if a.libraries, err = libraries.New(ctx, a.db, libraries.Options{Logger: a.log.With("component", "libraries"), Now: libraryNow, CompileCataloguePolicy: func(ctx context.Context, specs []core.LibraryExclusion, fallback string) (*libraryfilter.Filter, error) {
+	if a.libraries, err = libraries.New(ctx, a.db, libraries.Options{Logger: a.log.With("component", "libraries"), Now: libraryNow, CatalogueRulesTx: viewerpolicy.OweConfig, CompileCataloguePolicy: func(ctx context.Context, specs []core.LibraryExclusion, fallback string) (*libraryfilter.Filter, error) {
 		if a.catalog == nil {
 			return nil, fmt.Errorf("catalogue unavailable")
 		}
@@ -1062,6 +1068,7 @@ func New(ctx context.Context, opts Options) (_ *App, err error) {
 	a.connectClusterHooks()
 	a.initUpdates()
 	a.wireSystemEvents()
+	a.replayNotebook(ctx)
 	// Keep the owner's recovery sign-in in step with the database.
 	a.syncOwnerRecovery(ctx)
 	phase("hooks and recovery")
@@ -1439,6 +1446,7 @@ func (a *App) Run(ctx context.Context) error {
 		background.run(ctx, "lane", func(ctx context.Context) { lane.Run(ctx, a.log.With("component", "lane")) })
 		background.run(ctx, "debrid claim shadow", func(ctx context.Context) { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
 	}
+	background.run(ctx, "search file", a.catalog.RunSearchFile)
 	background.run(ctx, "keep", a.keepRunner.Run)
 	background.run(ctx, "recommendations ahead", a.loadHomesAhead)
 	background.run(ctx, "live rows ahead", a.prepareLiveHomes)
@@ -1495,7 +1503,7 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		background.run(ctx, "media servers poll", func(ctx context.Context) { a.mediaServers.Poll(ctx, refreshPlex) })
 		background.run(ctx, "media server sync", func(ctx context.Context) {
-			a.cluster.RunAsLeader(ctx, "media server sync", a.afterSnapshot(a.mediaServers.Run))
+			a.cluster.RunAsLeader(ctx, "media server sync", a.afterSnapshot(func(ctx context.Context) { a.mediaServers.Run(ctx, a.settled) }))
 		})
 		background.run(ctx, "media server index", func(ctx context.Context) {
 			a.cluster.RunAsLeader(ctx, "media server index", func(ctx context.Context) { a.mediaServers.RunIndex(ctx, a.plexStepAsideHeld) })
@@ -1503,7 +1511,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if a.plexServers != nil {
 		background.run(ctx, "plex media server sync", func(ctx context.Context) {
-			a.cluster.RunAsLeader(ctx, "plex media server sync", a.afterSnapshot(a.plexServers.Run))
+			a.cluster.RunAsLeader(ctx, "plex media server sync", a.afterSnapshot(func(ctx context.Context) { a.plexServers.Run(ctx, a.settled) }))
 		})
 	}
 	background.run(ctx, "simkl delivery", func(ctx context.Context) {
@@ -1524,7 +1532,7 @@ func (a *App) Run(ctx context.Context) error {
 	background.run(ctx, "load sampler", func(ctx context.Context) { a.load.Run(ctx) })
 	background.run(ctx, "cache accounting", func(ctx context.Context) { a.cache.RunAccounting(ctx) })
 	if a.cachefill != nil && a.cfg.OperatorPolicy().Allows(operatorpolicy.PersistentCache) {
-		background.run(ctx, "cachefill", a.afterSnapshot(a.cachefill.Run))
+		background.run(ctx, "cachefill", a.whenSettled(a.cachefill.Run))
 	}
 
 	background.run(ctx, "housekeeping", func(ctx context.Context) { a.housekeeping(ctx) })
@@ -1545,7 +1553,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	background.run(ctx, "notification delivery", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "notification delivery", a.notifications.Run) })
 	background.run(ctx, "favorite episode alerts", func(ctx context.Context) {
-		a.cluster.RunAsLeader(ctx, "favorite episode alerts", a.runFavoriteEpisodeAlerts)
+		a.cluster.RunAsLeader(ctx, "favorite episode alerts", a.whenSettled(a.runFavoriteEpisodeAlerts))
 	})
 	background.run(ctx, "viewer push delivery", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "viewer push delivery", a.runViewerPush) })
 	background.run(ctx, "quality profile sync", func(ctx context.Context) { a.cluster.RunAsLeader(ctx, "quality profile sync", a.runQualitySync) })
@@ -1771,6 +1779,9 @@ func (a *App) housekeeping(ctx context.Context) {
 			}
 			if a.pluginsRT != nil && a.pluginsRT.librarySchedules != nil {
 				a.pluginsRT.librarySchedules.check()
+			}
+			if !a.startIsSettled() {
+				continue
 			}
 			err := receiptSweep.pass(ctx, a.cluster.IsLeader(), time.Now, func(ctx context.Context, now time.Time, shard int64) error {
 				// Its two seconds are too short to queue behind the long

@@ -553,6 +553,10 @@ func WithCompleteEpisodeList(ctx context.Context, show RatingKey) context.Contex
 	return core.WithCompleteEpisodeList(ctx, show)
 }
 
+func WithUnlistedEpisodes(ctx context.Context, show RatingKey) context.Context {
+	return core.WithUnlistedEpisodes(ctx, show)
+}
+
 func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
 	return core.CompleteEpisodeList(ctx, show)
 }
@@ -623,6 +627,16 @@ func ReportHomeWorkLater(ctx context.Context) { core.ReportHomeWorkLater(ctx) }
 // WithBoundedItemTotals caps the catalogue count of a client item listing.
 func WithBoundedItemTotals(ctx context.Context) context.Context {
 	return core.WithBoundedItemTotals(ctx)
+}
+
+// WithCardCounts marks a list whose series may go out without their numbers of episodes.
+func WithCardCounts(ctx context.Context, patience time.Duration) context.Context {
+	return core.WithCardCounts(ctx, patience)
+}
+
+// UnwatchedCountsUntil tells how long a list waits for its numbers of unwatched episodes.
+func UnwatchedCountsUntil(ctx context.Context) (time.Time, bool) {
+	return core.UnwatchedCountsUntil(ctx)
 }
 
 // WithFirstPageItemTotal keeps the total of a listing's first page stable.

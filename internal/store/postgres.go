@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/dburl"
@@ -32,6 +33,7 @@ type postgresWorkPools struct {
 	background *sql.DB
 	locks      *sql.DB
 	workerLock *sql.DB
+	places     *lockPlaces
 }
 
 var postgresWorkers sync.Map // primary *sql.DB -> postgresWorkPools
@@ -60,13 +62,31 @@ func BackgroundDB(db *sql.DB) *sql.DB {
 
 const postgresConnMaxLifetime = 30 * time.Minute
 
+// How long a connection that nobody uses stays open. Each is one of max_connections, which
+// other servers and programs of the owner share. A new one costs whoever opens Home after
+// a quiet while something, and work behind the scenes nothing.
+const (
+	postgresConnIdle = 5 * time.Minute
+	postgresWorkIdle = time.Minute
+)
+
+// postgresLockPool ends the names of the pools whose connections hold a lock.
+const postgresLockPool = "-lock"
+
 func postgresAuxPool(cfg *pgx.ConnConfig, watch *pgWatch, name string, capacity int, opts ...stdlib.OptionOpenDB) *sql.DB {
 	cfg = cfg.Copy()
 	cfg.RuntimeParams["application_name"] += "-" + name
-	db := sql.OpenDB(newPGConnector(cfg, nil, opts...).limit(capacity, watch))
+	connector, idle, rests := newPGConnector(cfg, nil, opts...).limit(capacity, watch), capacity, postgresConnIdle
+	switch {
+	case strings.HasSuffix(name, postgresLockPool):
+		connector.silence, idle, rests = 0, 1, postgresWorkIdle // see identify
+	case name == "background":
+		connector.silence, idle, rests = postgresWorkSilence, 2, postgresWorkIdle
+	}
+	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(capacity)
-	db.SetMaxIdleConns(capacity)
-	db.SetConnMaxIdleTime(5 * time.Minute)
+	db.SetMaxIdleConns(idle)
+	db.SetConnMaxIdleTime(rests)
 	db.SetConnMaxLifetime(postgresConnMaxLifetime)
 	return db
 }
@@ -144,7 +164,53 @@ func parsePostgresConfig(raw string) (*pgx.ConnConfig, error) {
 		// explicit owner mode while providing a secure default otherwise.
 		raw = "sslmode=verify-full " + raw
 	}
-	return pgx.ParseConfig(raw)
+	cfg, err := pgx.ParseConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	cfg.DialFunc = postgresDialer(cfg.ConnectTimeout, postgresWorkSilence).DialContext
+	return cfg, nil
+}
+
+// How long either end of a connection hears nothing from the other's machine until it
+// takes it for dead (identify sets PostgreSQL's end). A database that is only busy still
+// answers there. People wait on the pools for requests. Nobody waits for work behind the
+// scenes, and a machine that stands still while its disk is copied goes on after a minute
+// or two: an index of an hour is not to begin anew for that.
+const (
+	postgresSilence     = 15 * time.Second
+	postgresWorkSilence = 3 * time.Minute
+)
+
+func postgresDialer(timeout, silence time.Duration) *net.Dialer {
+	d := &net.Dialer{Timeout: timeout, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: silence / 3, Interval: silence / 3, Count: 2}}
+	if unsentFor(silence) > 0 {
+		// What was sent and isn't confirmed is not covered by the above, and is repeated less
+		// and less often. A server that is there but doesn't read counts as silent here, too:
+		// that happens with a COPY, and none goes through these pools.
+		d.Control = func(network, _ string, c syscall.RawConn) error {
+			if strings.HasPrefix(network, "tcp") {
+				_ = c.Control(func(fd uintptr) { _ = setUnsentTimeout(fd, unsentFor(silence)) })
+			}
+			return nil
+		}
+	}
+	return d
+}
+
+// unsentFor is how long something sent may stay unconfirmed; 0 leaves that to the system.
+func unsentFor(silence time.Duration) time.Duration {
+	if silence == postgresSilence {
+		return silence - silence/3
+	}
+	return 0
+}
+
+// forPeople is a configuration for a pool that people wait on.
+func forPeople(cfg *pgx.ConnConfig) *pgx.ConnConfig {
+	cfg = cfg.Copy()
+	cfg.DialFunc = postgresDialer(cfg.ConnectTimeout, postgresSilence).DialContext
+	return cfg
 }
 
 // PostgresEndpoint returns the configured host and port without credentials.
@@ -170,7 +236,7 @@ func OpenPostgresMonitor(rawURL string) (*sql.DB, error) {
 	// It asks every second and waits one: while the server hung, it left a connection
 	// behind each time. Now the next question waits until the last one's is really gone.
 	// It has its own watch, for the pools may be what is in trouble.
-	connector := newPGConnector(cfg, nil).limit(1, newPGWatch(cfg, nil))
+	connector := newPGConnector(forPeople(cfg), nil).limit(1, newPGWatch(cfg, nil))
 	connector.watches = true
 	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(1)
@@ -221,24 +287,29 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 		return err
 	})}
 	watch := newPGWatch(cfg, log)
-	reader := postgresAuxPool(cfg, watch, "catalogue", PostgresCatalogueCapacity, connect...)
+	people, silence := forPeople(cfg), postgresSilence
+	if transfer {
+		people, silence = cfg, postgresWorkSilence // the move goes through these pools, and nobody else does
+	}
+	reader := postgresAuxPool(people, watch, "catalogue", PostgresCatalogueCapacity, connect...)
 	workers := postgresWorkPools{
+		places:     newLockPlaces(),
 		background: postgresAuxPool(cfg, watch, "background", 4, connect...),
-		locks:      postgresAuxPool(cfg, watch, "session-lock", 4, connect...),
-		workerLock: postgresAuxPool(cfg, watch, "worker-lock", 1, connect...),
+		locks:      postgresAuxPool(cfg, watch, "session"+postgresLockPool, lockPlacesAll, connect...),
+		workerLock: postgresAuxPool(cfg, watch, "worker"+postgresLockPool, 1, connect...),
 	}
 	var db *sql.DB
-	connector := newPGConnector(cfg, func() error {
+	connector := newPGConnector(people, func() error {
 		postgresCatalogueReaders.Delete(db)
 		postgresWorkers.Delete(db)
 		postgresCatalogueCommitObservers.Delete(db)
 		return errors.Join(reader.Close(), workers.background.Close(), workers.locks.Close(), workers.workerLock.Close())
 	}, connect...).limit(16-PostgresCatalogueCapacity, watch)
-	connector.watches = true
+	connector.watches, connector.silence = true, silence
 	db = sql.OpenDB(connector)
 	db.SetMaxOpenConns(16 - PostgresCatalogueCapacity)
 	db.SetMaxIdleConns(8)
-	db.SetConnMaxIdleTime(5 * time.Minute)
+	db.SetConnMaxIdleTime(postgresConnIdle)
 	db.SetConnMaxLifetime(postgresConnMaxLifetime)
 	if err := preparePostgres(ctx, db, log.With("database", dburl.Redact(rawURL)), gate, progress); err != nil {
 		db.Close()
@@ -328,8 +399,10 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 	if err != nil {
 		return nil, nil, err
 	}
+	back := takeTime(ctx, conn)
 	marked := false
 	release := func() {
+		defer func() { back(); _ = conn.Close() }()
 		if marked {
 			unlock, cancel := context.WithTimeout(context.WithoutCancel(ctx), indexBuildUnlockTimeout)
 			_, err := conn.ExecContext(unlock, `SELECT pg_advisory_unlock_shared(?, hashtext(current_schema()))`, openerWaitingKey)
@@ -339,7 +412,6 @@ func beginPostgresMigration(ctx context.Context, db *sql.DB, log *slog.Logger) (
 				_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 			}
 		}
-		_ = conn.Close()
 	}
 	defer func() {
 		if err != nil {
@@ -475,7 +547,10 @@ func migratePostgresWithLog(ctx context.Context, db *sql.DB, log *slog.Logger, g
 			return err
 		}
 		if finished {
-			return finishPostgresChunkMigrations(ctx, db, gate, chunked)
+			if err := finishPostgresChunkMigrations(ctx, db, gate, chunked); err != nil {
+				return err
+			}
+			return takeRetiredPostgres(ctx, db, log, gate)
 		}
 	}
 }

@@ -39,7 +39,9 @@ func pluginTitleRankPolicy(rec pluginitems.KindRecord, lib core.Library, q front
 	}
 	for _, level := range levels {
 		t := pluginitems.Project(core.KindItem{Key: core.PluginKey(1), Level: level.Key}, rec.Decl, lib.Present)
-		if q.MatchesItemTypes(t) && q.AllowsPluginTypeName(string(t.Type), t.MediaClass) {
+		// An app that names no type takes every level: a library of music has shows, seasons
+		// and episodes for its artists, albums and tracks here.
+		if q.MatchesItemTypes(t) {
 			levelTypes[t.Type] = append(levelTypes[t.Type], level.Key)
 			if t.MediaClass == core.MediaClassMusic {
 				musicLevels[t.MediaRole] = append(musicLevels[t.MediaRole], level.Key)

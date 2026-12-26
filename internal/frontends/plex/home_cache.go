@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -83,6 +84,7 @@ type homeBuild struct {
 	awaited       bool     // such an input was one of Ether's own, which will be ready soon
 	lacks         []string // what these are, for the log
 	continueLost  bool     // with something unread: it is Continue Watching
+	cardsUnread   bool     // likewise: it is cards of a row
 	deferredShelf bool
 
 	posterRatings *posterRatingPage
@@ -120,9 +122,13 @@ type homeEntry struct {
 	pr          Request
 	queued      bool
 	flight      *homeWork   // the build behind a response
+	untold      bool        // titles may be on it that are gone (homeCut)
 	saved       bool        // it is from before the start (home_saved.go)
+	told        homeTold    // of a saved one, guarded by homeCache.mu
 	opened      *homeOpened // of a saved one: how it was shown since the start
 	savedRights string      // the settings, libraries and limits it was built with
+	savedTitles string      // for a viewer with limits: what the database counted then (savedHomeTitles)
+	savedSince  time.Time   // since when that holds
 	savedLayout string
 	layoutRows  map[string]string // what the layout had for each row (frontend.Host.ShownRows)
 }
@@ -140,6 +146,7 @@ type homeCache struct {
 	line           []*homeWork          // those that wait for one, in order
 	short          map[string]shortHome // the screens that lack rows, by key
 	renewing       map[string]bool      // renewHomeOnceReady is at work
+	own            map[int64]time.Time  // when the suggestions of a viewer were ready last (ownHomeReady)
 	refreshRunning bool
 	saved          map[string]time.Time     // when the screens were saved last, by key
 	unsaved        map[string]bool          // those that are newer than what is saved
@@ -154,6 +161,7 @@ func newHomeCache() *homeCache {
 		building: make(map[*homeWork]bool),
 		short:    make(map[string]shortHome),
 		renewing: make(map[string]bool),
+		own:      make(map[int64]time.Time),
 		saved:    make(map[string]time.Time),
 		unsaved:  make(map[string]bool),
 		restored: make(map[string]chan struct{}),
@@ -283,20 +291,24 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 			shown = e
 		case !head:
 			shape.checked = s.checkHome(r, e, hard)
-			patience := homeCheckPatience
-			if e.saved {
-				// Right after a start a build takes many times longer than the check, and
-				// would only slow it down.
-				patience = homeStoredTime
-			}
-			late := time.NewTimer(patience)
-			defer late.Stop()
+			var late <-chan time.Time
+			if !e.saved || !e.hard.moved(hard) {
+				patience := homeCheckPatience
+				if e.saved {
+					// Right after a start a build takes many times longer than the check, and
+					// would only slow it down.
+					patience = homeStoredTime
+				}
+				timer := time.NewTimer(patience)
+				defer timer.Stop()
+				late = timer.C
+			} // else every title is asked for, and what is told in time is shown (checkedHomeTitles)
 			select {
 			case shown = <-shape.checked:
 				if shown == nil {
 					shape.last, no = nil, "nothing of it is left"
 				}
-			case <-late.C:
+			case <-late:
 				no = "the check takes long"
 			case <-ctx.Done():
 				return
@@ -314,7 +326,7 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 				if work := s.homeWork(r, shape, rev, hard); work != nil {
 					s.leaveHomeWork(work)
 				}
-			case use.renew:
+			case use.renew || shown.untold:
 				s.queueHomeRefresh(key, e)
 			}
 			perftrace.CacheHit(ctx)
@@ -360,9 +372,13 @@ func (s *Server) prepareHomeEntry(r *http.Request, b homeBuild, e homeEntry) (*h
 	return &e, nil
 }
 
-func (s *Server) collectHomeEntryFacts(r *http.Request, b homeBuild, e *homeEntry) {
+// collectHomeEntryFacts notes what is on a screen: for its cards that are played or seen,
+// and if it is kept, for the checks before it is shown again.
+func (s *Server) collectHomeEntryFacts(r *http.Request, b homeBuild, e *homeEntry, kept bool) {
 	e.impressions = s.impressionHubs(FromContext(r.Context()), b.mc.Hub, b.served)
-	e.shows = s.collectHomeShows(reqmemo.Detach(r.Context()), FromContext(r.Context()).User, b.mc, b.served, e.hard.titles != "")
+	if kept {
+		e.shows = s.collectHomeShows(reqmemo.Detach(r.Context()), FromContext(r.Context()).User, b.mc, b.served, e.hard.titles != "")
+	}
 	e.warm, _ = firstBrowseWarmKey(b.mc.Hub)
 }
 
@@ -466,11 +482,13 @@ func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild
 	ctx, posterRatings := s.withPosterRatingPage(ctx)
 	pr := FromContext(ctx)
 	if pr != nil {
-		pr.continueLost = new(atomic.Bool)
+		pr.continueLost, pr.cardsUnread = new(atomic.Bool), new(atomic.Bool)
 	}
 	b := build(ctx, r.WithContext(ctx))
 	b.lacks = work.Lacks()
-	b.continueLost = pr != nil && pr.continueLost.Load()
+	if pr != nil {
+		b.continueLost, b.cardsUnread = pr.continueLost.Load(), pr.cardsUnread.Load()
+	}
 	if b.awaited = work.Awaited(); work.Pending() {
 		// Stored like any screen, under a check that holds until pending
 		// work finishes (responseexpiry, core.HomeWorkSettled). Rebuilding
@@ -805,7 +823,7 @@ func (s *Server) keepHome(ctx context.Context, e *homeEntry) (no string) {
 		if whole != nil {
 			use, no := whole.use(ctx, e.hard, s.now())
 			changed := whole.hard.access != e.hard.access || slices.Contains(changedHomeInputs(whole.hard, e.hard, false), "settings")
-			if no != "" || (changed || use.wait > homeBriefPatience) && !whole.saved || whole.oldLayout() || whole.partial || whole.outcome != homeComplete || time.Since(whole.builtAt) > homeUnchecked {
+			if no != "" || (changed || use.wait > homeBriefPatience) && !whole.saved || whole.oldLayout() || whole.opened.longAgo() || whole.partial || whole.outcome != homeComplete || time.Since(whole.builtAt) > homeUnchecked {
 				whole = nil
 			}
 		}
@@ -935,14 +953,24 @@ func (s *Server) refreshHome(key string) {
 	defer c.leave(flight)
 	clock := newHomeClock(cancel)
 	defer clock.stop()
+	var work homeResult
+	defer func() {
+		if v := recover(); v != nil { // it would end the server
+			work.err = fmt.Errorf("panic: %v", v)
+			s.log.Error("Plex Home build panicked", "route", entry.route, "panic", v, "stack", string(debug.Stack()))
+		}
+		s.tellHomeFailed(key, &work, clock)
+	}()
 	ctx = context.WithValue(ctx, homeStepsKey{}, &homeSteps{c: c, work: flight, clock: clock})
 	pr := FromContext(ctx)
 	rev, ok, err := s.homePageRevision(ctx, pr.User)
 	if !ok || err != nil {
+		work.err = err
 		return
 	}
 	entry.hard = s.homeResponseStamps(ctx, pr, rev, entry.route)
-	s.homePass(ctx, entry, rev).submitRatings()
+	work = s.homePass(ctx, entry, rev)
+	work.submitRatings()
 }
 
 // storedHomeContext is ctx as a request for this screen by pr has it.

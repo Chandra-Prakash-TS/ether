@@ -169,6 +169,7 @@ END $$;
 
 func init() {
 	store.RegisterAfter(showAiredComponent, "catalog", "catalog_episode_parent_order")
+	store.RegisterOnlinePlace(showAiredComponent, store.OnlineNext)
 	store.Register(showAiredComponent, showAiredVersion, "")
 	chunk := func(pg bool) func(context.Context, *sql.Tx, string) (string, bool, error) {
 		return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
@@ -310,7 +311,7 @@ func repairSQLiteShowAiredBatch(ctx context.Context, tx *sql.Tx) (bool, error) {
 	if !ready {
 		return false, errors.New("catalog: series airing queue is not installed on this SQLite connection")
 	}
-	result, err := tx.ExecContext(ctx, sqliteShowAiredTake, storedLexiconBatch)
+	result, err := tx.ExecContext(ctx, sqliteShowAiredTake, commitWorkBatch)
 	if err != nil {
 		return false, err
 	}
@@ -318,5 +319,5 @@ func repairSQLiteShowAiredBatch(ctx context.Context, tx *sql.Tx) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return taken < storedLexiconBatch, drainSQLiteShowAired(ctx, sqliteTxWork{tx})
+	return taken < commitWorkBatch, drainSQLiteShowAired(ctx, sqliteTxWork{tx})
 }

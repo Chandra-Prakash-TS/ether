@@ -10,9 +10,13 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -194,6 +198,467 @@ func TestAHangingPostgresIsNotFilledWithConnections(t *testing.T) {
 		}
 	}
 	t.Logf("%d connections at most, both servers work again after %s", highest, time.Since(resumed).Round(time.Millisecond))
+}
+
+// swallowingProxy is a network that takes everything for a while and says nothing. What was
+// open then stays open at the server's end, and nothing comes through it any more.
+type swallowingProxy struct {
+	ln   net.Listener
+	away atomic.Bool
+	end  chan struct{}
+}
+
+func newSwallowingProxy(t *testing.T, server string) *swallowingProxy {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &swallowingProxy{ln: ln, end: make(chan struct{})}
+	t.Cleanup(func() { close(p.end); _ = ln.Close() })
+	pass := func(to, from net.Conn) {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := from.Read(buf)
+			if p.away.Load() {
+				<-p.end
+			}
+			if err != nil {
+				_ = to.Close()
+				return
+			}
+			if _, err := to.Write(buf[:n]); err != nil {
+				_ = from.Close()
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			client, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				if p.away.Load() {
+					<-p.end
+					_ = client.Close()
+					return
+				}
+				conn, err := net.Dial("tcp", server)
+				if err != nil {
+					_ = client.Close()
+					return
+				}
+				go pass(conn, client)
+				pass(client, conn)
+			}()
+		}
+	}()
+	return p
+}
+
+// The network between Ether and PostgreSQL swallows everything three times, and
+// PostgreSQL never hears that the connections of before were given up. Ether ends them
+// itself once it reaches PostgreSQL again: they would hold all places for hours.
+func TestPlacesComeBackAfterANetworkThatSwallowedEverything(t *testing.T) {
+	const application = "places-swallowed"
+	direct, err := parsePostgresConfig(pgURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if direct.TLSConfig != nil {
+		t.Skip("the proxy needs a plain connection")
+	}
+	proxy := newSwallowingProxy(t, net.JoinHostPort(direct.Host, fmt.Sprint(direct.Port)))
+	through, _ := placesURL(t, proxy.ln.Addr().String(), application)
+	db, _, err := OpenWith(t.Context(), Options{URL: through})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	pools := map[string]*sql.DB{"requests": db, "catalogue": CatalogueReader(WithCatalogueRead(context.Background()), db), "background": BackgroundDB(db)}
+	load, stop := context.WithCancel(t.Context())
+	var workers sync.WaitGroup
+	for _, pool := range pools {
+		for range 16 {
+			workers.Go(func() {
+				for load.Err() == nil {
+					ctx, cancel := context.WithTimeout(load, time.Second)
+					_, _ = pool.ExecContext(ctx, `SELECT pg_sleep(0.05)`)
+					cancel()
+				}
+			})
+		}
+	}
+	// The monitor decides whether requests are let in at all. It has one place, and asks
+	// for it every second. Its watch isn't started before the first connection is lost.
+	monitor, err := OpenPostgresMonitor(through)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer monitor.Close()
+	var heard atomic.Int64
+	workers.Go(func() {
+		for load.Err() == nil {
+			ctx, cancel := context.WithTimeout(load, time.Second)
+			if monitor.PingContext(ctx) == nil {
+				heard.Store(time.Now().UnixNano())
+			}
+			cancel()
+			select {
+			case <-load.Done():
+			case <-time.After(time.Second):
+			}
+		}
+	})
+	const key = "places-swallowed"
+	unlock, held, err := TrySessionLock(t.Context(), db, key)
+	if err != nil || !held {
+		t.Fatalf("lock: %t, %v", held, err)
+	}
+	time.Sleep(2 * time.Second)
+	for range 2 {
+		proxy.away.Store(true)
+		time.Sleep(12 * time.Second)
+		proxy.away.Store(false)
+		time.Sleep(5 * time.Second)
+	}
+	proxy.away.Store(true)
+	time.Sleep(30 * time.Second)
+	proxy.away.Store(false)
+	back := time.Now()
+	for name, pool := range pools {
+		// Without that none comes back within ten minutes.
+		for {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			_, err := pool.ExecContext(ctx, `SELECT 1`)
+			cancel()
+			if err == nil {
+				t.Logf("%s: %s after the network was back", name, time.Since(back).Round(10*time.Millisecond))
+				break
+			}
+			if time.Since(back) > 3*time.Minute {
+				t.Fatalf("%s: no place after %s: %v", name, time.Since(back).Round(time.Second), err)
+			}
+		}
+	}
+	for heard.Load() < back.UnixNano() {
+		if time.Since(back) > 3*time.Minute {
+			t.Fatal("the monitor hears nothing")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Logf("the monitor: %s", time.Unix(0, heard.Load()).Sub(back).Round(10*time.Millisecond))
+	// Whoever held a lock through it gives it back, and it is free: its process is ended.
+	unlock()
+	for {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		again, held, err := TrySessionLock(ctx, db, key)
+		cancel()
+		if err == nil && held {
+			again()
+			break
+		}
+		if time.Since(back) > 3*time.Minute {
+			t.Fatalf("the lock isn't free: %t, %v", held, err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Logf("the lock: %s", time.Since(back).Round(10*time.Millisecond))
+	stop()
+	workers.Wait()
+	// Nothing of before is left at the server's end.
+	admin, err := pgx.ConnectConfig(t.Context(), direct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(context.Background())
+	for end := time.Now().Add(3 * time.Minute); ; time.Sleep(100 * time.Millisecond) {
+		var n, watching int
+		if err := admin.QueryRow(t.Context(), `SELECT count(*),count(*) FILTER (WHERE application_name LIKE '%-places') FROM pg_stat_activity WHERE application_name LIKE $1||'%'`, application).Scan(&n, &watching); err != nil {
+			t.Fatal(err)
+		}
+		if n <= 25+1 && watching <= 1 {
+			t.Logf("%d connections, %d of the watch", n, watching)
+			break
+		} else if time.Now().After(end) {
+			t.Fatalf("%d connections are left, %d of the watch", n, watching)
+		}
+	}
+}
+
+// Another process can have the number of one that was given up. It isn't ended.
+func TestOnlyWhatWasGivenUpIsEnded(t *testing.T) {
+	_, cfg := placesURL(t, "", "places-ended")
+	ask, err := pgx.ConnectConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ask.Close(context.Background())
+	other, err := pgx.ConnectConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close(context.Background())
+	var few atomic.Bool
+	proc, err := identify(t.Context(), other, postgresSilence, &few)
+	if err != nil || proc.began == "" || proc.pooled {
+		t.Fatalf("process %+v, %v", proc, err)
+	}
+	var idle, looks string
+	if err := other.QueryRow(t.Context(), `SELECT current_setting('tcp_keepalives_idle'),current_setting('client_connection_check_interval')`).Scan(&idle, &looks); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("PostgreSQL asks after a silent client every %s s, looks every %s; fewer settings: %t", idle, looks, few.Load()) // 0 over a local socket
+	pid := other.PgConn().PID()
+	asks := pgAskConn{Conn: ask}
+	if alive, err := asks.end(t.Context(), []pgProc{{pid: pid, began: "1.5"}}); err != nil || len(alive) != 0 {
+		t.Fatalf("one that began at another time: %v, %v", alive, err)
+	}
+	if err := other.Ping(t.Context()); err != nil {
+		t.Fatalf("it was ended: %v", err)
+	}
+	// The one of which only the number is known was given up long before this one began.
+	if alive, err := asks.end(t.Context(), []pgProc{{pid: pid, ago: time.Hour}}); err != nil || !alive[pid] {
+		t.Fatalf("one of which only the number is known: %v, %v", alive, err)
+	}
+	if err := other.Ping(t.Context()); err != nil {
+		t.Fatalf("it was ended by its number alone: %v", err)
+	}
+	if alive, err := asks.end(t.Context(), []pgProc{proc}); err != nil || !alive[pid] {
+		t.Fatalf("one that was given up: %v, %v", alive, err)
+	}
+	if err := other.Ping(t.Context()); err == nil {
+		t.Fatal("it is still there")
+	}
+
+	// The network goes in the midst of the first exchange: nobody knows when it began.
+	third, err := pgx.ConnectConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer third.Close(context.Background())
+	given := time.Now()
+	for number := third.PgConn().PID(); ; time.Sleep(10 * time.Millisecond) {
+		alive, err := asks.end(t.Context(), []pgProc{{pid: number, ago: time.Since(given)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !alive[number] {
+			break
+		}
+	}
+	if err := third.Ping(t.Context()); err == nil {
+		t.Fatal("one that was given up in its first exchange is still there")
+	}
+}
+
+// A statement that says nothing for longer than a dead line may be silent goes on, in every
+// pool: the machine at the other end still answers.
+func TestALongSilentStatementGoesOn(t *testing.T) {
+	db := OpenTest(t)
+	if DialectOf(db) != Postgres {
+		t.Skip("PostgreSQL only")
+	}
+	through, _ := placesURL(t, "", "places-long")
+	db, _, err := OpenWith(t.Context(), Options{URL: through})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	seconds := (postgresSilence + 5*time.Second).Seconds()
+	if long, err := strconv.ParseFloat(os.Getenv("ETHER_TEST_LONG_STATEMENT"), 64); err == nil {
+		seconds = long
+	}
+	var pools sync.WaitGroup
+	for name, pool := range map[string]*sql.DB{"requests": db, "background": BackgroundDB(db)} {
+		pools.Go(func() {
+			start := time.Now()
+			if _, err := pool.ExecContext(t.Context(), `SELECT pg_sleep(?)`, seconds); err != nil {
+				t.Errorf("%s: a statement of %.0f s ended after %s: %v", name, seconds, time.Since(start), err)
+			}
+		})
+	}
+	pause := time.Duration(seconds * float64(time.Second))
+	for name, pool := range map[string]*sql.DB{"requests": db, "background": BackgroundDB(db)} {
+		pools.Go(func() {
+			// Whoever reads rests in the middle: PostgreSQL can't send, for nobody reads.
+			rows, err := pool.QueryContext(t.Context(), `SELECT repeat(md5(n::text),320) FROM generate_series(1,5000) n`) // 50 MB
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+				return
+			}
+			defer rows.Close()
+			n := 0
+			for ; rows.Next(); n++ {
+				if n == 1000 {
+					time.Sleep(pause)
+				}
+			}
+			if rows.Err() != nil || n != 5000 {
+				t.Errorf("%s: a reader that rested for %s got %d of 5000 rows: %v", name, pause, n, rows.Err())
+			}
+		})
+	}
+	pools.Go(func() {
+		// PostgreSQL rests in the middle: Ether can't send.
+		conn, err := BackgroundDB(db).Conn(t.Context())
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		err = conn.Raw(func(c any) error {
+			pg := c.(interface{ PgxConn() *pgx.Conn }).PgxConn()
+			for _, query := range []string{`CREATE TEMP TABLE rests (n INT, v TEXT)`,
+				`CREATE FUNCTION pg_temp.rests() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.n=10 THEN PERFORM pg_sleep(` + fmt.Sprint(seconds) + `); END IF; RETURN NEW; END $$`,
+				`CREATE TRIGGER rests BEFORE INSERT ON rests FOR EACH ROW EXECUTE FUNCTION pg_temp.rests()`} {
+				if _, err := pg.Exec(t.Context(), query); err != nil {
+					return err
+				}
+			}
+			value := strings.Repeat("0123456789", 1000)
+			n, err := pg.CopyFrom(t.Context(), pgx.Identifier{"rests"}, []string{"n", "v"}, pgx.CopyFromSlice(5000, func(i int) ([]any, error) { return []any{i, value}, nil }))
+			if err == nil && n != 5000 {
+				err = fmt.Errorf("%d of 5000 rows", n)
+			}
+			return err
+		})
+		if err != nil {
+			t.Errorf("a COPY that PostgreSQL rested in for %s: %v", pause, err)
+		}
+	})
+	pools.Wait()
+}
+
+// awayNet is a PostgreSQL that can't be reached for a while, for the watch and its clock.
+type awayNet struct {
+	mu    sync.Mutex
+	away  bool
+	alive map[uint32]bool
+}
+
+func (n *awayNet) reached() bool { n.mu.Lock(); defer n.mu.Unlock(); return !n.away }
+
+type awayAsker struct {
+	net  *awayNet
+	dead bool   // its connection is from before
+	then func() // what happens while it asks
+}
+
+func (a *awayAsker) end(ctx context.Context, held []pgProc) (map[uint32]bool, error) {
+	if a.then != nil {
+		defer a.then()
+	}
+	a.net.mu.Lock()
+	defer a.net.mu.Unlock()
+	if a.dead = a.dead || a.net.away; a.dead {
+		a.net.mu.Unlock()
+		<-ctx.Done()
+		a.net.mu.Lock()
+		return nil, ctx.Err()
+	}
+	alive := map[uint32]bool{}
+	for _, h := range held {
+		if a.net.alive[h.pid] {
+			alive[h.pid] = true
+			delete(a.net.alive, h.pid)
+		}
+	}
+	return alive, nil
+}
+
+func (a *awayAsker) close() pgProc { return pgProc{} }
+
+// A place that is given up while the watch asks about others wasn't in the question. It
+// isn't free for that: its process is ended first.
+func TestAPlaceGivenUpDuringTheQuestionIsAskedAbout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		network := &awayNet{alive: map[uint32]bool{1: true, 2: true}}
+		w := newPGWatch(&pgx.ConnConfig{}, nil)
+		places := newPGPlaces(2, w, "test")
+		first, err := places.take(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := places.take(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		asks := 0
+		w.connect = func(context.Context) (pgAsker, error) {
+			return &awayAsker{net: network, then: func() {
+				if asks++; asks == 2 { // the first question has nobody in it
+					w.hold(second, pgProc{pid: 2, began: "then"})
+				}
+			}}, nil
+		}
+		w.start()
+		synctest.Wait()
+		w.hold(first, pgProc{pid: 1, began: "then"})
+		for range 2 {
+			if _, err := places.take(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(network.alive) != 0 {
+			t.Errorf("both places are free, and %v lives on", network.alive)
+		}
+		places.close()
+		w.close()
+	})
+}
+
+// Whenever the network comes back, places that were given up are free within the sum of
+// what the watch waits for (pgWatchEvery), by a clock that the test moves.
+func TestPlacesAreFreeSoonAfterTheNetworkIsBack(t *testing.T) {
+	longest := time.Duration(0)
+	for away := time.Second; away < 40*time.Second; away += 370 * time.Millisecond {
+		synctest.Test(t, func(t *testing.T) {
+			network := &awayNet{alive: map[uint32]bool{}}
+			w := newPGWatch(&pgx.ConnConfig{}, nil)
+			w.connect = func(ctx context.Context) (pgAsker, error) {
+				if network.reached() {
+					return &awayAsker{net: network}, nil
+				}
+				ctx, cancel := context.WithTimeout(ctx, pgWatchCall) // as its dialer does
+				defer cancel()
+				<-ctx.Done() // a call isn't repeated in time
+				return nil, ctx.Err()
+			}
+			places := newPGPlaces(4, w, "test")
+			w.start()
+			synctest.Wait()
+			network.mu.Lock()
+			network.away = true
+			network.mu.Unlock()
+			for pid := range uint32(4) {
+				place, err := places.take(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				network.mu.Lock()
+				network.alive[pid+1] = true
+				network.mu.Unlock()
+				w.hold(place, pgProc{pid: pid + 1, began: "then"})
+			}
+			time.Sleep(away)
+			network.mu.Lock()
+			network.away = false
+			network.mu.Unlock()
+			back := time.Now()
+			if _, err := places.take(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			longest = max(longest, time.Since(back))
+			places.close()
+			w.close()
+		})
+	}
+	if most := pgWatchEvery + pgWatchCall + 2*pgWatchEnded; longest > most {
+		t.Errorf("the longest wait after the network was back is %s, want %s", longest, most)
+	}
+	t.Logf("%s at most", longest)
 }
 
 func countedConnector(t *testing.T, cfg *pgx.ConnConfig, places int, opts ...stdlib.OptionOpenDB) *pgConnector {

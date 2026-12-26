@@ -306,6 +306,9 @@ func (c *Client) budgetLimits(ctx context.Context, kind string) (limit, totalLim
 	if err := c.speculativeRoom(ctx, kind); err != nil {
 		return 0, 0, background, err
 	}
+	if err := c.backgroundRoom(ctx, kind); err != nil {
+		return 0, 0, background, err
+	}
 	if background && !cfg.UnlimitedDailyLimit {
 		// Leave room for foreground work in the owner's combined cap.
 		// A service's search limit cannot ration its download allowance.
@@ -500,8 +503,8 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		return fmt.Errorf("indexer %q %s budget: %w: %w", name, kind, errLocalBudget, core.ErrBudgetExhausted)
 	}
 	feedLimit := 0
-	if feed && !cfg.UnlimitedDailyLimit {
-		feedLimit = maxDailyFeedHits
+	if feed {
+		feedLimit = c.dailyFeedLimit()
 	}
 	ceilings := requestCeilings(kind, limit, totalLimit, feedLimit)
 	at := c.now()
@@ -512,13 +515,17 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 	var refusedUsed int
 	check := func(snap budgetSnapshot) error {
 		refused := func(b budgetSnapshot) (budgetCeiling, int, bool) {
-			if keepFlight(ctx) && kind == "hit" && !cfg.UnlimitedDailyLimit {
-				daily := lowerLimit(cfg.DailyLimit, b.apiMax)
-				if daily == 0 {
-					daily = config.AssumedDailyLimit
+			if keepFlight(ctx) && kind == "hit" {
+				share := maxDailyKeepHits
+				if !cfg.UnlimitedDailyLimit {
+					daily := lowerLimit(cfg.DailyLimit, b.apiMax)
+					if daily == 0 {
+						daily = config.AssumedDailyLimit
+					}
+					share = min(share, daily/2)
 				}
-				if b.local.keepHits >= daily/2 {
-					return budgetCeiling{metric: "hits", limit: daily / 2}, b.local.keepHits, true
+				if b.local.keepHits >= share {
+					return budgetCeiling{metric: "keep", limit: share}, b.local.keepHits, true
 				}
 			}
 			if bound, exhausted := ceilings.exhausted(b.local); exhausted {
@@ -589,8 +596,13 @@ func reserveBudget(c *Client, ctx context.Context, kind string, timeout time.Dur
 		day = at.UTC().Format("2006-01-02")
 	}
 	if err != nil {
-		if !background && refusedBound.limit > 0 && errors.Is(err, core.ErrBudgetExhausted) {
-			c.emitBudgetExhausted(day, refusedBound.metric, refusedUsed, refusedBound.limit)
+		if refusedBound.limit > 0 && errors.Is(err, core.ErrBudgetExhausted) {
+			switch {
+			case refusedBound.metric == "feed" || refusedBound.metric == "keep":
+				c.noteBackgroundEnd(day, refusedBound.metric, refusedUsed, refusedBound.limit)
+			case !background:
+				c.emitBudgetExhausted(day, refusedBound.metric, refusedUsed, refusedBound.limit)
+			}
 		}
 		return nil, err
 	}

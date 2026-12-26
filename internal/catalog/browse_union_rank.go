@@ -24,6 +24,7 @@ type titleUnionPlan struct {
 	collections            []int64
 	clock                  titleUnionClock
 	scopes                 titleUnionScopes
+	totalKey, totalState   string // see itemtotal.Kept
 	now                    int64
 }
 
@@ -38,6 +39,28 @@ type titleUnionSource struct {
 	partsOnly bool
 	order     string
 	typ       core.MediaType // set when it holds the catalogue's titles of one type
+	reversed  bool           // its index gives equal values in descending key order
+	seek      string         // the column to read on by in its index, "" for one that can't
+}
+
+// walksIndexes reports parts that name the columns of their index in their own
+// order. A condition on the part's result can't be laid over that: such a list
+// reads on by its offset, but for the parts that take the condition in (seek).
+func (p titleUnionPlan) walksIndexes() bool {
+	return slices.ContainsFunc(p.nativeRanks, func(rank titleUnionSource) bool { return rank.order != "" && rank.seek == "" })
+}
+
+// onlyType is the type of all titles of the list, or empty when it can hold both.
+func (p titleUnionPlan) onlyType() core.MediaType {
+	var only core.MediaType
+	for i, scope := range p.scopes.scopes {
+		if typ := scope.filter.Type; typ == "" || i > 0 && typ != only {
+			return ""
+		} else {
+			only = typ
+		}
+	}
+	return only
 }
 
 func newTitleUnionPlan(catalogue core.TitleBrowseRank, plugins []core.TitleBrowseRank) titleUnionPlan {
@@ -248,11 +271,14 @@ func (c *Catalog) rankTitleUnion(ctx context.Context, plan titleUnionPlan, q cor
 		for _, seek := range seeks {
 			source := candidate
 			values := append(slices.Clone(rank.Args), binds...)
-			if seek.where != "" {
+			if seek.where != "" && rank.seek != "" && exclude == "" {
+				source += " AND " + strings.NewReplacer("sort_value", rank.seek, "rating_key", "t.key").Replace(seek.where)
+				values = append(values, seek.args...)
+			} else if seek.where != "" {
 				source = "SELECT * FROM (" + source + ") seek_source WHERE " + seek.where
 				values = append(values, seek.args...)
 			}
-			if reversed && rank.PluginLibrary != 0 && rank.CollectionID == 0 && prefix > 0 {
+			if (rank.reversed || reversed && rank.PluginLibrary != 0 && rank.CollectionID == 0) && prefix > 0 {
 				source, values = tiedRankPage(source, q.Desc, values, prefix)
 				parts, args = append(parts, source), append(args, values...)
 				continue
@@ -365,12 +391,24 @@ func titleUnionAfter(q core.BrowseQuery, after titleUnionRow) []titleUnionSeek {
 
 func (c *Catalog) readTitleUnionPage(ctx context.Context, q core.BrowseQuery, plan titleUnionPlan) (core.Page, error) {
 	if q.NoTotal || core.BoundedItemTotals(ctx) {
-		total, exact := 0, false
+		total, known, exact := 0, false, false
 		if !q.NoTotal {
 			var err error
-			total, exact, err = c.titleUnionTotal(ctx, plan, true)
+			total, err = cappedCount(ctx, func(ctx context.Context) (n int, err error) {
+				n, exact, err = c.titleUnionTotal(ctx, plan, true)
+				exact = exact && err == nil
+				return n, err
+			})
 			if err != nil {
 				return core.Page{}, err
+			}
+			if !exact {
+				all, current, ok := c.itemTotals.Exact(ctx, plan.totalKey, plan.totalState, q.Offset == 0, func(ctx context.Context) (int, error) {
+					return c.countTitleUnion(core.WithoutBoundedItemTotals(ctx), plan)
+				})
+				if ok {
+					total, known, exact = all, true, current
+				}
 			}
 		}
 		if q.Limit <= 0 || exact && q.Offset >= total {
@@ -389,7 +427,7 @@ func (c *Catalog) readTitleUnionPage(ctx context.Context, q core.BrowseQuery, pl
 			return core.Page{}, err
 		}
 		if !exact {
-			total = c.itemPageTotal(ctx, "", total, q.Offset, q.Limit, len(rows))
+			total = c.itemPageTotal(ctx, plan.onlyType(), total, known, q.Offset, q.Limit, len(rows))
 			exact = !q.NoTotal && len(rows) > 0 && len(rows) <= q.Limit
 			rows = rows[:min(q.Limit, len(rows))]
 		}

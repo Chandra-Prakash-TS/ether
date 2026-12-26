@@ -457,6 +457,10 @@ func (s surfaceLiveTV) guidePage(ctx context.Context, v *core.Viewer, pageQuery 
 		return nil
 	}
 	partialVirtual := s.surface == "jellyfin" || s.surface == "emby"
+	if !partialVirtual || len(q.Channels) > 0 {
+		// Jellyfin and Emby ask without channels for what is on, on every Home.
+		s.app.livetv.OpenPersonalGuide(ctx, viewer, permitted, q.From, q.Until)
+	}
 	err = s.app.livetv.ScanGuide(ctx, viewer, permitted, q.From, q.Until, minStart, partialVirtual, func(p livetv.Programme) error {
 		if !filter.MatchesDates(p.Start, p.End) {
 			return nil

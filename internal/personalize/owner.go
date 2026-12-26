@@ -34,6 +34,11 @@ const previewWait = 45 * time.Second
 // The daypart and weekend flag are derived from hc.Now in server local
 // time (hc.Device is kept as given).
 func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubContext, sectionArg string, limit int) (*core.HomePreview, error) {
+	_, pagePreview := previewKey(ctx)
+	return e.previewHome(ctx, user, hc, sectionArg, limit, !pagePreview)
+}
+
+func (e *Engine) previewHome(ctx context.Context, user *core.User, hc core.HubContext, sectionArg string, limit int, wait bool) (*core.HomePreview, error) {
 	ctx = core.WithCatalogViewer(ctx, user)
 	if user == nil {
 		return nil, fmt.Errorf("personalize: no user")
@@ -53,14 +58,16 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 	inLibrary := section != "" || hc.SectionID > 0
 	wctx, cancel := context.WithTimeout(ctx, previewWait)
 	defer cancel()
-	_, pagePreview := previewKey(ctx)
-	p := e.home(wctx, user, hc, section, limit, !pagePreview)
+	p := e.home(wctx, user, hc, section, limit, wait)
 	if limit <= 0 {
 		limit = 12
 	}
+	_, picks := picksOnly(ctx)
 	if !inLibrary {
-		for _, hub := range e.CollectionCardHubs(wctx, user, hc, limit) {
-			p.Rows = append(p.Rows, core.HomeRow{HubID: hub.ID, Title: hub.Title, Kind: e.kindOfHub(hub.ID), Source: core.RowSourceOwner, Hub: hub})
+		if !picks {
+			for _, hub := range e.CollectionCardHubs(wctx, user, hc, limit) {
+				p.Rows = append(p.Rows, core.HomeRow{HubID: hub.ID, Title: hub.Title, Kind: e.kindOfHub(hub.ID), Source: core.RowSourceOwner, Hub: hub})
+			}
 		}
 		// The front end puts Continue Watching first when the engine did
 		// not place it, and appends Recent Playlists.
@@ -75,7 +82,9 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 			p.Rows = append([]core.HomeRow{legacyRow("home.continue", "Continue Watching", KindContinue,
 				"Titles you're part-way through (Plex's own row).", oneResumePerShow(items))}, p.Rows...)
 		}
-		if row, ok := e.playlistsRow(ctx, user); ok {
+		if picks {
+			// A personal channel has no use for the rows below.
+		} else if row, ok := e.playlistsRow(ctx, user); ok {
 			p.Rows = insertBeforeHidden(p.Rows, row)
 		}
 	} else {
@@ -83,7 +92,7 @@ func (e *Engine) PreviewHome(ctx context.Context, user *core.User, hc core.HubCo
 		p.Rows = append(p.Rows, rowsFromHubs(e.tvDiscoveryHubs(ctx, user, section, hc, limit))...)
 
 	}
-	if e.extraHomeRows != nil {
+	if e.extraHomeRows != nil && !picks {
 		p.Rows = append(p.Rows, rowsFromHubs(e.extraHomeRows(ctx, user, hc, sectionName(section), limit))...)
 	}
 	observe := core.ObserveSkippedRowTitles(ctx)

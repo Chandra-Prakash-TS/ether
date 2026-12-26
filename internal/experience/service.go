@@ -25,6 +25,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/reqmemo"
+	"github.com/braedonsaunders/ether/internal/sharefilter"
 	"github.com/braedonsaunders/ether/internal/state"
 )
 
@@ -201,6 +202,10 @@ type ServiceDeps struct {
 	// EpisodesSettledBefore, unplayed badges are counted, not listed.
 	// Optional.
 	AiredEpisodeTallies func(ctx context.Context, userID int64, shows []core.RatingKey, settled time.Time, judge []core.RatingKey) (map[core.RatingKey]core.AiredEpisodeTally, error)
+	// EpisodeVarieties tells which episodes of a show a viewer's limits can
+	// treat differently (catalog.EpisodeVarieties). With it a viewer with
+	// limits gets the counted badges wherever the limits pass every episode.
+	EpisodeVarieties func(ctx context.Context, shows []core.RatingKey, genres bool) (map[core.RatingKey]core.EpisodeVarieties, error)
 	// EpisodesSettledBefore is the release time at or before which
 	// Visibility.FilterAvailable keeps every episode; zero when it keeps
 	// them all. Required with a FilterAvailable for counted badges.
@@ -2070,6 +2075,14 @@ func (s *Service) allowTitles(ctx context.Context, v *core.User, titles []core.T
 type parentTitleReader func(context.Context, []core.RatingKey) (map[core.RatingKey]core.Title, error)
 
 func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titles []core.Title, readParents parentTitleReader) ([]core.Title, error) {
+	return s.permittedTitles(ctx, v, titles, readParents, s.d.Visibility.Available)
+}
+
+// permittedTitles applies the viewer's limits to a page, and available to the
+// catalogue titles that pass them. Nil leaves availability to the caller.
+func (s *Service) permittedTitles(ctx context.Context, v *core.User, titles []core.Title, readParents parentTitleReader,
+	available func(context.Context, *core.User, []core.Title) []core.Title,
+) ([]core.Title, error) {
 	if s.d.Visibility.SectionFor == nil {
 		return nil, nil
 	}
@@ -2164,10 +2177,12 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 		}
 		candidates = append(candidates, title)
 	}
-	available := s.d.Visibility.Available(ctx, v, candidates)
+	if available != nil {
+		candidates = available(ctx, v, candidates)
+	}
 	parents := make([]core.RatingKey, 0)
 	seenParent := map[core.RatingKey]bool{}
-	for _, title := range available {
+	for _, title := range candidates {
 		if title.ShowKey != 0 && !seenParent[title.ShowKey] {
 			seenParent[title.ShowKey] = true
 			parents = append(parents, title.ShowKey)
@@ -2199,8 +2214,8 @@ func (s *Service) allowTitlesWithParents(ctx context.Context, v *core.User, titl
 			return nil, err
 		}
 	}
-	tmdbOut := make(map[core.RatingKey]core.Title, len(available))
-	for _, title := range available {
+	tmdbOut := make(map[core.RatingKey]core.Title, len(candidates))
+	for _, title := range candidates {
 		if title.ShowKey == 0 {
 			tmdbOut[title.Key] = title
 			continue
@@ -3178,7 +3193,10 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		if scope.IsPluginBacked() {
 			sub := s.sanitizePluginLibraryQuery(ctx, scope, q)
 			if indexed {
-				return s.searchStoredPage(ctx, v, query, sub.Types, scope, sub, unified)
+				page, confident, err := s.searchStoredPage(ctx, v, query, sub.Types, scope, sub, unified)
+				if !s.searchedLive(ctx, err) {
+					return page, confident, err
+				}
 			}
 			return s.searchPluginLibraryPage(ctx, v, scope, query, sub)
 		}
@@ -3264,7 +3282,10 @@ func (s *Service) searchOnce(ctx context.Context, v *core.User, query string, q 
 		types = filtered
 	}
 	if indexed {
-		return s.searchStoredPage(ctx, v, query, types, scope, q, unified)
+		page, confident, err := s.searchStoredPage(ctx, v, query, types, scope, q, unified)
+		if !s.searchedLive(ctx, err) {
+			return page, confident, err
+		}
 	}
 	// Until the stored search is ready, every page ranks its candidates again,
 	// and more candidates can put other titles first. All pages cut the same
@@ -4092,7 +4113,7 @@ func (s *Service) setPlayed(ctx context.Context, v *core.Viewer, k core.RatingKe
 			}
 			// Use the same complete episode read as recursive listing and
 			// playlist expansion before applying any watch state changes.
-			expansionCtx := core.WithCompleteEpisodeList(core.WithColdDetail(ctx, k), k)
+			expansionCtx := core.WithUnlistedEpisodes(core.WithCompleteEpisodeList(core.WithColdDetail(ctx, k), k), k)
 			children, err = s.d.Grandchildren(expansionCtx, viewer, k)
 		} else {
 			children, err = s.d.Children(ctx, viewer, k)
@@ -4914,10 +4935,10 @@ func matchesFilter(t core.Title, f core.Filter) bool {
 	hasExcluded := func(a, b []string) bool {
 		return len(b) > 0 && intersects(a, b)
 	}
-	if !intersects(t.Genres, f.Genres) || !intersects([]string{t.Language}, f.Languages) || !intersects(t.Countries, f.Countries) || (len(f.ContentRatings) > 0 && !matchesFilterRatings(t.ContentRating, enf, f.ContentRatings)) {
+	if !intersects(t.Genres, f.Genres) || !intersects([]string{t.Language}, f.Languages) || !intersects(t.Countries, f.Countries) || (len(f.ContentRatings) > 0 && !sharefilter.RatingsIn(t.ContentRating, enf, f.ContentRatings)) {
 		return false
 	}
-	if hasExcluded(t.Genres, f.ExcludeGenres) || hasExcluded(t.Countries, f.ExcludeCountries) || (len(f.ExcludeContentRatings) > 0 && matchesFilterRatings(t.ContentRating, enf, f.ExcludeContentRatings)) {
+	if hasExcluded(t.Genres, f.ExcludeGenres) || hasExcluded(t.Countries, f.ExcludeCountries) || (len(f.ExcludeContentRatings) > 0 && sharefilter.RatingsOut(t.ContentRating, enf, f.ExcludeContentRatings)) {
 		return false
 	}
 	if f.Collection != 0 && len(f.Collections) == 0 && t.CollectionID != f.Collection {
@@ -5000,40 +5021,6 @@ func matchesFilter(t core.Title, f core.Filter) bool {
 		}
 	}
 	return true
-}
-
-func matchesFilterRatings(rating, enf string, values []string) bool {
-	have := strings.TrimSpace(rating)
-	haveLevel := contentrating.EnforceLevelOf(enf)
-	if haveLevel == contentrating.Unrated {
-		haveLevel = contentrating.EnforceLevelOf(have)
-	}
-	nonUSOrUnratedDisplay := have == "" || contentrating.IsNotRated(have) || contentrating.Parse(have).Country != "US"
-	for _, want := range values {
-		w := strings.TrimSpace(want)
-		if w == "" || strings.EqualFold(w, "None") || strings.EqualFold(w, "NR") {
-			if enf == "" && haveLevel == contentrating.Unrated && (have == "" || contentrating.IsNotRated(have)) {
-				return true
-			}
-			continue
-		}
-		if strings.EqualFold(have, w) {
-			return true
-		}
-		if nonUSOrUnratedDisplay && contentrating.Parse(w).Country == "US" {
-			wantLevel := contentrating.EnforceLevelOf(w)
-			if wantLevel == contentrating.Unrated {
-				continue
-			}
-			if haveLevel == wantLevel {
-				return true
-			}
-			if strings.EqualFold(w, "TV-MA") && haveLevel == contentrating.Adult {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func titleContainsQuery(t core.Title, q string) bool {

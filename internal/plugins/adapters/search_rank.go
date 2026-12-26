@@ -206,7 +206,7 @@ func pluginSearchTitleRankPolicy(ctx context.Context, rec pluginitems.KindRecord
 		}
 		if flat {
 			incarnation := flatAlbumIncarnation(title)
-			if q.MatchesItemTypes(incarnation) && q.AllowsPluginTypeName(string(incarnation.Type), incarnation.MediaClass) {
+			if q.MatchesItemTypes(incarnation) {
 				policy.LevelTypes[title.Type] = append(policy.LevelTypes[title.Type], level.Key)
 				policy.MusicLevels[incarnation.MediaRole] = append(policy.MusicLevels[incarnation.MediaRole], level.Key)
 			}

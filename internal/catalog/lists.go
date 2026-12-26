@@ -64,6 +64,7 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 		})
 		if err == nil {
 			c.writeGen.Add(1)
+			c.noteSlowTitle(ctx, titles[start:end])
 			c.publishSourceAliases(ctx, aliases, titles[start:end])
 		}
 		return err
@@ -153,7 +154,9 @@ func (c *Catalog) reloadSummariesIndividually(ctx context.Context, titles []core
 func (c *Catalog) reloadSearchRows(ctx context.Context, titles []core.Title) []core.Title {
 	byKey := make(map[core.RatingKey]core.Title, len(titles))
 	const batch = 200
-	for chunk := range store.Chunks(titles, batch) {
+	notStored := c.notStored(ctx, titleKeys(titles))
+	stored := slices.DeleteFunc(slices.Clone(titles), func(t core.Title) bool { return notStored(t.Key) })
+	for chunk := range store.Chunks(stored, batch) {
 		part := chunk
 		args := make([]any, len(part))
 		for i := range part {
@@ -571,7 +574,8 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		if err != nil {
 			return nil, err
 		}
-		picker = ready
+		// Whoever picks a title asks once, and has to hear of every one there is.
+		picker = ready && !c.searchFileInPart()
 	}
 	if picker {
 		waitSearchLoads(ctx, nil, c.startTailLoad())

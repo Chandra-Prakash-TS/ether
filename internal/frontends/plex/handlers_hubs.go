@@ -40,7 +40,9 @@ type hubCtx struct {
 	related frontend.RatingKey
 	// visible caps the rendered items of a hub whose candidate window is
 	// wider (section hubs assemble a stable window for later pages).
-	visible   int
+	visible int
+	// spare is how many more than visible are asked whether they may be shown (homeFront).
+	spare     int
 	pageItems bool
 	// renderSec stamps librarySection* for a scoped hub even when section == 0
 	// (e.g. Home per-directory rows that skip SQL shelfSnapshot pinning).
@@ -256,6 +258,10 @@ type hubRender struct {
 	sharedOrder      bool
 	hasState         bool
 	admitted         bool
+	// wider makes a row of homeFront ready with more of its cards, for when fewer than
+	// least are left of these. It is nil when there are no more.
+	wider func(context.Context) hubRender
+	least int
 }
 
 type hubAdmission struct {
@@ -450,11 +456,11 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			membershipSize = model.Ptr(len(page))
 		}
 	}
-	if !batchSnapshot && preview > 0 && len(page) > preview {
+	if !batchSnapshot && preview > 0 && len(page) > preview+hc.spare {
 		if canonicalTotal == nil && (generation != "" || (!h.More && !related && !hc.searchIdentity)) {
 			canonicalTotal = model.Ptr(len(page))
 		}
-		page = page[:preview]
+		page = page[:preview+hc.spare]
 		h.More = true
 	}
 	total := 0
@@ -525,7 +531,9 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 			return hubAdmission{ctx: ctx, vis: vis, titles: candidates, apply: func(available []frontend.Title) []frontend.Title {
 				opts.listRender = opts.listRender || len(page) > 1
 				opts.membershipChecked = true
-				page = finish(available)
+				if page = finish(available); hc.spare > 0 && len(page) > preview {
+					page, h.More = page[:preview], true
+				}
 				return page
 			}}
 		}
@@ -817,11 +825,14 @@ func (s *Server) prepareHubPages(ctx context.Context, pr *Request, pages []hubRe
 			}
 		}
 		keys := renderTitleKeys(all)
-		if guid := s.libraryGUIDs(); guid != nil {
+		if limits, ok := ctx.Value(plexMetaCtxKey{}).(plexMetaBatch); ok && limits.guids != nil && limits.covers(keys) {
+			// The viewer's rating limit has just asked for the same.
+			batch.guids, batch.plexMeta = limits.guids, limits
+		} else if s.plexMetaOn() {
+			batch.plexMeta = s.readPlexTitles(ctx, keys)
+			batch.guids = batch.plexMeta.guids
+		} else if guid := s.libraryGUIDs(); guid != nil {
 			batch.guids = guid.CachedMany(ctx, keys)
-		}
-		if s.plexMetaOn() {
-			batch.plexMeta = plexMetaBatch{keys: plexMetaKeySet(keys), rows: s.libraryMetadata().CachedMany(ctx, keys), guids: batch.guids}
 		}
 		if d := s.discovery(); d != nil {
 			if d.Ratings != nil {
@@ -1298,25 +1309,8 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	hc := s.hubContext(pr, 0)
 	mc := hubContainer()
 	ctx = withHomeWindows(ctx)
-	var hubs []frontend.Hub
-	outcome := homeComplete
-	if s.recommender() != nil && wholeHome(ctx) {
-		var err error
-		hubs, err = s.recommendHome(ctx, pr, hc, s.saferFetchCount(pr.User, candidateCount))
-		if err != nil {
-			s.log.Warn("home hubs", "err", err)
-		}
-		outcome = homeRecommendationOutcome(err)
-	}
 	selection := selectHomeHubs(q)
 	selected := selection.identifiers
-	if source, ok := s.recommender().(collectionCardHubSource); ok && wholeHome(ctx) {
-		if part, done, ok := homePart(ctx); ok {
-			if cards := source.CollectionCardHubs(part, pr.User, hc, count); done() {
-				hubs = append(hubs, cards...)
-			}
-		}
-	}
 	excludeContinue := metadataOptionOn(q.Get("excludeContinueWatching"))
 	nativeContinue := promotedOnly && plexSplitContinueTV(pr)
 	promoteContinue := composed && !nativeContinue && s.movedHomeContinue(ctx, pr)
@@ -1327,6 +1321,29 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 	// A hidden progress row still claims its Designer slot, as on scoped Home.
 	includeContinue := (!excludeContinue || composed) && homeWants(ctx, "home.continue") && s.homeContinueEnabled(ctx, pr)
 	progress := s.homeProgressSpecs(ctx, pr, candidateSelection, includeContinue, count)
+	var hubs []frontend.Hub
+	outcome := homeComplete
+	if s.recommender() != nil && wholeHome(ctx) {
+		// A source that never answers must not keep Continue Watching, too.
+		something := len(progress) > 0 && len(progress[0].Items) > 0 && !nativeContinue && (!excludeContinue || promoteContinue) &&
+			selection.keep("home.continue", movedContinueHubID)
+		if part, done, ok := homeListPart(ctx, something); ok {
+			rows, err := s.recommendHome(part, pr, hc, s.saferFetchCount(pr.User, candidateCount))
+			if done() {
+				if err != nil {
+					s.log.Warn("home hubs", "err", err)
+				}
+				hubs, outcome = rows, homeRecommendationOutcome(err)
+			}
+		}
+	}
+	if source, ok := s.recommender().(collectionCardHubSource); ok && wholeHome(ctx) {
+		if part, done, ok := homePart(ctx); ok {
+			if cards := source.CollectionCardHubs(part, pr.User, hc, count); done() {
+				hubs = append(hubs, cards...)
+			}
+		}
+	}
 	var discovery []frontend.Hub
 	if wholeHome(ctx) {
 		if part, done, ok := homePart(ctx); ok {
@@ -1357,11 +1374,9 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 			candidates = append(candidates, spec.Items...)
 		}
 	}
-	ctx = s.preloadHomeRowFacts(ctx, pr, candidates)
 	pages := make([]hubRender, len(progress)+len(specs))
 	places := make([]homePagePlace, 0, len(pages))
 	ids := make([]string, 0, len(specs))
-	vis := s.visibilityCtx(ctx)
 	for range progress {
 		places = append(places, homePagePlace{"home.continue", -1, "home.continue"})
 	}
@@ -1369,6 +1384,16 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		places = append(places, homePagePlace{strconv.Itoa(i), i, spec.ID})
 		ids = append(ids, spec.ID)
 	}
+	rows := make([]frontend.Hub, 0, len(places))
+	for _, spec := range slices.Concat(progress, specs) {
+		rows = append(rows, spec.Hub)
+	}
+	places, front := s.homeFront(ctx, pr, count, places, rows)
+	if front {
+		candidates = homeFrontCandidates(ctx, count, places, rows)
+	}
+	ctx = s.preloadHomeRowFacts(ctx, pr, candidates)
+	vis := s.visibilityCtx(ctx)
 	prepare := func(ctx context.Context, i int) hubRender {
 		if i < len(progress) {
 			return s.prepareHomeHub(ctx, pr, progress[i], hubCtx{}, vis)
@@ -1379,6 +1404,12 @@ func (s *Server) buildHomeHubs(r *http.Request, promotedOnly bool) homeBuild {
 		window := hubCtx{}
 		if spec.Key != 0 {
 			window.visible = candidateCount
+		}
+		if front {
+			return homeFrontPage(ctx, spec.Hub, count, count+homeFrontSpare, func(ctx context.Context, h frontend.Hub, spare int) hubRender {
+				spec.Hub = h
+				return s.prepareHomeHub(ctx, pr, spec, hubCtx{visible: count, spare: spare}, vis)
+			})
 		}
 		return s.prepareHomeHub(ctx, pr, spec, window, vis)
 	}
@@ -2902,8 +2933,10 @@ func stampDirectoryScores(dirs []model.Directory, scores []float64) {
 }
 
 // searchPeople queries the indexed people table and resolves visible
-// actor/director hubs and reasoned titles for the viewer.
-func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, sectionID, limit int, inHub bool) peopleSearchResult {
+// actor/director hubs and reasoned titles for the viewer. places, if given, is asked
+// before anybody is looked at whose name the query is only a part of: so many
+// entries of theirs can be shown.
+func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, sectionID, limit int, inHub bool, places func() int) peopleSearchResult {
 	out := peopleSearchResult{titles: map[frontend.MediaType][]reasonedTitle{}}
 	ps, ok := s.catalog().(peopleSearchCatalog)
 	if !ok {
@@ -2944,6 +2977,105 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	if err != nil || len(candidates) == 0 {
 		return out
 	}
+	creditLimit := min(max(limit*3, 30), 120)
+	// A person whose whole name is the query leads, then the most credited.
+	// Each person costs a credit walk, so only as many are walked as a hub
+	// can show, with headroom for people with nothing visible.
+	ranked := make([]scoredPerson, 0, len(candidates))
+	for _, cand := range candidates {
+		name := namematch.Parse(cand.Name)
+		if !frontend.IsPluginPersonID(cand.TMDB) && nameQuery.MatchesPrefix(name) {
+			ranked = append(ranked, scoredPerson{Person: cand, score: personSearchScore(nameQuery, name)})
+		}
+	}
+	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
+	walkBudget, partialBudget := limit+limit/2, min(max(limit/2, 3), 15)
+	if len(terms) == 1 && utf8.RuneCountInString(terms[0]) == 1 {
+		// One letter can match a large fraction of the people index. Walk
+		// a small head of partial names and keep exact names eligible.
+		partialBudget = min(partialBudget, 4)
+	}
+	if !inHub {
+		creditLimit = min(max(limit, 30), 60)
+		walkBudget = min(walkBudget, 60)
+		partialBudget = min(partialBudget, 12)
+	}
+	var exact, partial []scoredPerson
+	budgetSpent := false
+	for _, cand := range ranked {
+		if cand.score != searchPersonExactScore {
+			// Partial name matches ("Her" in Barbara Hershey) rank last and
+			// are only a few of the people a hub shows.
+			if partialBudget == 0 {
+				walkBudget = 0
+			} else {
+				partialBudget--
+			}
+		}
+		if walkBudget == 0 {
+			budgetSpent = true
+			break
+		}
+		walkBudget--
+		if cand.score == searchPersonExactScore {
+			exact = append(exact, cand)
+		} else {
+			partial = append(partial, cand)
+		}
+	}
+	look := func(people []scoredPerson) {
+		if len(people) > 0 {
+			out.add(s.walkPeople(ctx, pr, people, secs, allowedSet, queryTypes, creditLimit, limit, inHub), limit)
+		}
+	}
+	if places == nil {
+		look(append(exact, partial...))
+	} else {
+		look(exact)
+		// On the page all actors come before the directors. So as soon as the actors
+		// alone fill it, nobody after them can be on it.
+		for free := places(); len(partial) > 0 && free > 0 && len(out.actors) < free; {
+			some := min(len(partial), max(free-len(out.actors), 3))
+			look(partial[:some])
+			partial = partial[some:]
+		}
+	}
+	if budgetSpent {
+		// More people matched than were walked.
+		out.actorsMore = out.actorsMore || len(out.actors) >= limit
+		out.directorsMore = out.directorsMore || len(out.directors) >= limit
+	}
+	return out
+}
+
+type scoredPerson struct {
+	frontend.Person
+	score float64
+}
+
+// add puts what was found of more people behind what there is, at most limit of each.
+func (r *peopleSearchResult) add(more peopleSearchResult, limit int) {
+	r.actorsMore = r.actorsMore || more.actorsMore || len(r.actors)+len(more.actors) > limit
+	r.directorsMore = r.directorsMore || more.directorsMore || len(r.directors)+len(more.directors) > limit
+	actors, directors := min(len(more.actors), limit-len(r.actors)), min(len(more.directors), limit-len(r.directors))
+	r.actors, r.actorScores = append(r.actors, more.actors[:actors]...), append(r.actorScores, more.actorScores[:actors]...)
+	r.directors, r.directorScores = append(r.directors, more.directors[:directors]...), append(r.directorScores, more.directorScores[:directors]...)
+	for typ, titles := range more.titles {
+		r.titles[typ] = append(r.titles[typ], titles...)
+	}
+	if r.seriesRows == nil {
+		r.seriesRows = more.seriesRows
+	} else {
+		maps.Copy(r.seriesRows, more.seriesRows)
+	}
+	r.rows = r.rows || more.rows
+}
+
+// walkPeople resolves the visible titles of people, and the sections and hubs they are
+// shown in.
+func (s *Server) walkPeople(ctx context.Context, pr *Request, walked []scoredPerson, secs []Section, allowedSet map[frontend.MediaType]bool, queryTypes []frontend.MediaType,
+	creditLimit, limit int, inHub bool) peopleSearchResult {
+	out := peopleSearchResult{titles: map[frontend.MediaType][]reasonedTitle{}}
 	// An explicit search: rules the owner limited to browsing do not apply to
 	// reasoned title hits. Section directory pills link to /library/sections/{id}/all
 	// (Browse), so they only count titles Browse itself will return (#653).
@@ -2973,53 +3105,6 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	// The batched path judges rows; it resolves their shows from rows too.
 	vis := s.visibilityCtx(ctx)
 	now := s.now()
-	creditLimit := min(max(limit*3, 30), 120)
-	// A person whose whole name is the query leads, then the most credited.
-	// Each person costs a credit walk, so only as many are walked as a hub
-	// can show, with headroom for people with nothing visible.
-	type scoredPerson struct {
-		frontend.Person
-		score float64
-	}
-	ranked := make([]scoredPerson, 0, len(candidates))
-	for _, cand := range candidates {
-		name := namematch.Parse(cand.Name)
-		if !frontend.IsPluginPersonID(cand.TMDB) && nameQuery.MatchesPrefix(name) {
-			ranked = append(ranked, scoredPerson{Person: cand, score: personSearchScore(nameQuery, name)})
-		}
-	}
-	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
-	walkBudget, partialBudget := limit+limit/2, min(max(limit/2, 3), 15)
-	if len(terms) == 1 && utf8.RuneCountInString(terms[0]) == 1 {
-		// One letter can match a large fraction of the people index. Walk
-		// a small head of partial names and keep exact names eligible.
-		partialBudget = min(partialBudget, 4)
-	}
-	if !inHub {
-		creditLimit = min(max(limit, 30), 60)
-		walkBudget = min(walkBudget, 60)
-		partialBudget = min(partialBudget, 12)
-	}
-	var walked []scoredPerson
-	budgetSpent := false
-	for _, cand := range ranked {
-		exactName := cand.score == searchPersonExactScore
-		if !exactName {
-			// Partial name matches ("Her" in Barbara Hershey) rank last and
-			// are only a few of the people a hub shows.
-			if partialBudget == 0 {
-				walkBudget = 0
-			} else {
-				partialBudget--
-			}
-		}
-		if walkBudget == 0 {
-			budgetSpent = true
-			break
-		}
-		walkBudget--
-		walked = append(walked, cand)
-	}
 	// Each walked person's credited titles and roles. With the batched
 	// catalogue reads it is a few statements for all of them, and the
 	// titles carry only what their visibility needs; the ones a hub can
@@ -3074,7 +3159,7 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 		}
 	} else {
 		for i, p := range walked {
-			keys, err := ps.PersonCreditKeys(ctx, p.TMDB, queryTypes, creditLimit)
+			keys, err := s.catalog().(peopleSearchCatalog).PersonCreditKeys(ctx, p.TMDB, queryTypes, creditLimit)
 			if err != nil || len(keys) == 0 {
 				continue
 			}
@@ -3205,11 +3290,6 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 				}
 			}
 		}
-	}
-	if budgetSpent {
-		// More people matched than were walked.
-		out.actorsMore = out.actorsMore || len(out.actors) >= limit
-		out.directorsMore = out.directorsMore || len(out.directors) >= limit
 	}
 	seenByType := map[frontend.MediaType]map[frontend.RatingKey]bool{}
 	addReasoned := func(rt reasonedTitle) {
@@ -3745,7 +3825,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		plugins := frontend.StartSearchRead(peopleCtx, func(ctx context.Context) peopleSearchResult {
 			return s.searchPluginPeople(ctx, pr, query, sectionID, limit, true)
 		})
-		catPeople := s.searchPeople(peopleCtx, pr, query, sectionID, limit, true)
+		catPeople := s.searchPeople(peopleCtx, pr, query, sectionID, limit, true, nil)
 		plugPeople := frontend.ReadSearchResult(peopleCtx, plugins)
 		peopleDone <- mergePeopleSearchResults(catPeople, plugPeople, limit)
 	}()
@@ -4287,7 +4367,27 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	}
 	sf := parseLibrarySearchTypes(q)
 	// People and Live TV are searched beside titles when the request wants them.
+	// Whoever has the query only as a part of the name comes after all titles, so
+	// nobody looks at them and all their films where titles fill the page.
 	var peopleDone chan peopleSearchResult
+	titlesFound := make(chan struct{})
+	free := 0 // the places that titles leave on the page, once titlesFound ends
+	places := func() int {
+		select {
+		case <-titlesFound:
+			return free
+		case <-readCtx.Done():
+			return 0
+		}
+	}
+	beforePeople := func(titles []frontend.Title) (n int) {
+		for i := range titles {
+			if titles[i].SearchScore > searchPersonScore {
+				n++
+			}
+		}
+		return n
+	}
 	if sf.wantPeople {
 		peopleDone = make(chan peopleSearchResult, 1)
 		peopleCtx := readCtx
@@ -4295,7 +4395,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			plugins := frontend.StartSearchRead(peopleCtx, func(ctx context.Context) peopleSearchResult {
 				return s.searchPluginPeople(ctx, pr, query, 0, limit, false)
 			})
-			catPeople := s.searchPeople(peopleCtx, pr, query, 0, limit, false)
+			catPeople := s.searchPeople(peopleCtx, pr, query, 0, limit, false, places)
 			plugPeople := frontend.ReadSearchResult(peopleCtx, plugins)
 			peopleDone <- mergePeopleSearchResults(catPeople, plugPeople, limit)
 		}()
@@ -4367,6 +4467,10 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			pluginItems = frontend.ReadSearchResult(readCtx, plugins)
 		}
 	}
+	if free = limit; err == nil {
+		free = max(0, limit-beforePeople(result.Items))
+	}
+	close(titlesFound)
 	var people peopleSearchResult
 	if peopleDone != nil {
 		people = frontend.ReadSearchResult(readCtx, peopleDone)
@@ -4475,6 +4579,11 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	openable := filterOpenable(slices.Clone(res))
+	if left := max(0, limit-beforePeople(openable)); sf.wantPeople && left > free {
+		// Fewer titles are left than it seemed.
+		people = mergePeopleSearchResults(s.searchPeople(readCtx, pr, query, 0, limit, false, nil), s.searchPluginPeople(readCtx, pr, query, 0, limit, false), limit)
+	}
 	var peopleDirs []model.Directory
 	var peopleScores []float64
 	if sf.wantPeople {
@@ -4486,7 +4595,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	for i := range res {
 		scores[res[i].Key.String()] = titleSearchScore(&res[i], i, len(res)+len(peopleDirs))
 	}
-	res = filterOpenable(res)
+	res = openable
 	kwByKey := make(map[frontend.RatingKey]frontend.Title, len(res))
 	totalRanked := len(res) + len(peopleDirs)
 	entries := make([]librarySearchEntry, 0, totalRanked)

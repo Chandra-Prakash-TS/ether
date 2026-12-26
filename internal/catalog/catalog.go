@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/flight"
+	"github.com/braedonsaunders/ether/internal/itemtotal"
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
 	"github.com/braedonsaunders/ether/internal/lru"
@@ -247,11 +248,15 @@ type tmdbRef struct{ client TMDB }
 
 // Catalog implements core.Catalog.
 type Catalog struct {
+	startedAt             int64            // unix time of New
+	datesAsked            sync.Map         // movie key -> whether TMDB has answered for its dates since then
 	dashboardTallies      dashboardTallies // guarded by cacheMu
 	tallySnapshot         tallySnapshot    // guarded by cacheMu
 	localMediaNodeID      string
 	ownerCollectionLabels bool
-	commonWordTitles      int // see minCommonWordTitles
+	searchFile            searchFile
+	viewerSets            viewerSets
+	searchJudge           searchJudgeLimits
 	libraryMembership     libraryMembershipCache
 	networkPresenceMemo   networkPresenceCache
 	playbackPins          atomic.Pointer[func(core.RatingKey) bool]
@@ -267,6 +272,10 @@ type Catalog struct {
 	consoleEvidencePolicy atomic.Pointer[func() string]
 	consoleGatePolicies   atomic.Pointer[func() (string, string)]
 	consoleGateFilter     atomic.Pointer[func() core.Filter]
+	seasonParts           atomic.Pointer[SeasonParts]
+	otherTitles           *otherTitles
+	seasonPartsMu         sync.Mutex
+	seasonPartsWanted     map[int64]time.Time // from when each TMDB ID is asked for; guarded by seasonPartsMu
 	// consoleGateGen counts hidden-set publications. Only release-gate
 	// filters read the current sets directly, so it keys their caches
 	// instead of invalidating the whole catalogue.
@@ -298,7 +307,6 @@ type Catalog struct {
 	visibility               *libraryfilter.Filter // every rule: browsing and discovery
 	searchVis                *libraryfilter.Filter // rules scoped everywhere: explicit search
 	pgSearchReady            atomic.Bool
-	personRankReady          atomic.Bool
 	// Release staging of the library tallies (tally_pending.go).
 	tallyPendingLiveDone  atomic.Bool
 	tallyPendingReadyDone atomic.Bool
@@ -335,12 +343,8 @@ type Catalog struct {
 	refreshMiss   map[string]refreshFailure
 
 	// hydrating holds the TMDB refreshes running behind reads (hydrate.go).
-	hydrationHold     hydrationHold // no refresh starts before the server listens (hydration_hold.go)
-	storedSearchReady atomic.Bool   // the stored search index covers the whole catalogue (StoredSearchReady)
-	storedSearchCheck sync.Mutex    // concurrent first StoredSearchReady checks share one read
-	storedRankDone    atomic.Bool   // every stored posting carries its stored rank (storedRankReady)
-
-	storedSearchAwaited bool // storedSearchCheck; an upgrade was still filling the stored search
+	hydrationHold hydrationHold // no refresh starts before the server listens (hydration_hold.go)
+	searchAwaited atomic.Bool   // a search was answered without the file
 
 	hydrateMu          sync.Mutex
 	hydrating          map[string]*hydration
@@ -400,6 +404,7 @@ type Catalog struct {
 	// retryCatalogWrite ran again (a deadlock, a serialization failure or
 	// a raced insert).
 	abortedWrites atomic.Int64
+	slowTitle     sync.Once // noteSlowTitle
 	// writeRuns are the catalogue write runs in flight; a write that was
 	// aborted waits for the ones it overlapped before it runs again.
 	writeRuns        catalogWriteRuns
@@ -434,10 +439,12 @@ type Catalog struct {
 	browseCache      *lru.Cache[string, cachedBrowse]
 	titleUnionCounts *lru.Cache[titleUnionCountKey, int]
 	titleUnionReads  flight.Group[titleUnionCountKey, int]
+	itemTotals       itemtotal.Kept
 	titleUnionRanks  *lru.Cache[titleUnionWindowKey, []titleUnionRow]
 	titleUnionGates  *lru.Cache[titleUnionCountKey, titleUnionGate]
 	browseBoundary   browseBoundaryMemo
 	showEpisodes     *lru.Cache[core.RatingKey, *showEpisodes]
+	lateCounts       lateCounts
 	// showVersionsAbsent is when the database was last found without versions.
 	showVersionsAbsent time.Time
 	browseShuffles     map[string]browseShuffle
@@ -469,9 +476,6 @@ type Catalog struct {
 	tier tierMigrationState
 	// rankReady is set once the popularity rank (rank.go) has been built.
 	rankReady atomic.Bool
-	// fillSliceDone, set by tests, runs after each slice of the stored
-	// search fill; its error stops the fill there, as a stopped server does.
-	fillSliceDone func(stage string, stageDone bool) error
 	// titleIndexesMissing holds the indexes an upgrade has still to build,
 	// nil once all are in (title_indexes.go).
 	titleIndexesMissing atomic.Pointer[map[string]bool]
@@ -523,6 +527,8 @@ func WithOnMetadataError(fn func(MetadataErrorEvent)) Option {
 // SaferRatingSQL is the optional Plex overlay predicate for viewer limits.
 type SaferRatingSQL interface {
 	HideExceeding(keyColumn string, maxRank int) (string, []any)
+	// ExceedingKeys selects the keys from first on that HideExceeding can hide.
+	ExceedingKeys(first string, maxRank int) (string, []any)
 }
 
 func WithSaferRatingSQL(f SaferRatingSQL) Option {
@@ -746,7 +752,7 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 		staleAfter: stale, listTTL: 15 * time.Minute, yearGap: 100 * time.Millisecond, yearAhead: make(chan core.RatingKey, 256),
 		genres: map[string]map[int]string{}, listCache: map[string]listEntry{},
 		titleCache: map[core.RatingKey]cachedStoredTitle{}, countCache: map[string]cachedCount{},
-		browseCache: newBrowseCache(), showEpisodes: newShowEpisodesCache(), grandCache: map[core.RatingKey]cachedBrowse{}, facetCache: map[string]cachedFacet{},
+		browseCache: newBrowseCache(), showEpisodes: newShowEpisodesCache(), otherTitles: newOtherTitles(), grandCache: map[core.RatingKey]cachedBrowse{}, facetCache: map[string]cachedFacet{},
 		episodeWalks:   lru.New(lru.Options[episodeWalkKey, episodeWalkCursor]{MaxEntries: 512}),
 		titlePageWalks: lru.New(lru.Options[titlePageScope, []titlePageCursor]{MaxEntries: 64}),
 		personHydrated: map[int64]time.Time{}, listMirrored: map[string]time.Time{}}
@@ -801,6 +807,7 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 		c.pgSearchReady.Store(ready)
 	}
 	c.startupContext = nil
+	c.startedAt = c.now().Unix()
 	return c, nil
 }
 

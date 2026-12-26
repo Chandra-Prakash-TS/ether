@@ -198,7 +198,10 @@ const (
 	// standsBackAtMost is how long a build stands back in all. A server where somebody
 	// always opens a page has suggestions, too.
 	standsBackAtMost = 2 * time.Minute
-	pausesAtMost     = 5 * time.Second
+	// standsBackFirst is the same for somebody who has none of their own yet: until then
+	// all their pages show what anybody's do.
+	standsBackFirst = 15 * time.Second
+	pausesAtMost    = 5 * time.Second
 	// The rest of the shared suggestions takes the longest. Pages have the first ones.
 	sharedPausesAtMost = 20 * time.Second
 	standsBackLook     = 50 * time.Millisecond
@@ -217,12 +220,15 @@ func (e *Engine) neededLocked(id int64, f *flight) bool {
 func (e *Engine) standBack(ctx context.Context, id int64, f *flight) {
 	tick := time.NewTicker(standsBackLook)
 	defer tick.Stop()
-	until := time.Now().Add(standsBackAtMost)
+	begun := time.Now()
 	for {
 		e.mu.Lock()
-		needed := e.neededLocked(id, f)
+		needed, atMost := e.neededLocked(id, f), standsBackAtMost
+		if id != genericID && e.models[id] == nil {
+			atMost = standsBackFirst
+		}
 		e.mu.Unlock()
-		if needed || !e.somebodyWaits() || !time.Now().Before(until) {
+		if needed || !e.somebodyWaits() || time.Since(begun) >= atMost {
 			e.enqueueModel(id)
 			return
 		}
@@ -242,6 +248,7 @@ type pauses struct {
 	id     int64
 	left   time.Duration
 	needed func() bool
+	apart  bool // it has no worker that another build could need
 }
 
 // pause waits between two steps of a build. It ends when the build itself is needed, or
@@ -253,7 +260,7 @@ func (e *Engine) pause(ctx context.Context) {
 	}
 	tick := time.NewTicker(standsBackLook)
 	defer tick.Stop()
-	for since := time.Now(); build.left > 0 && e.somebodyWaits() && !build.needed() && !e.workerNeeded(build.id); {
+	for since := time.Now(); build.left > 0 && e.somebodyWaits() && !build.needed() && (build.apart || !e.workerNeeded(build.id)); {
 		select {
 		case <-tick.C:
 			now := time.Now()
@@ -379,7 +386,7 @@ func (e *Engine) buildAndPublish(ctx context.Context, userID int64, requestedAt 
 	start := time.Now()
 	ctx = homeBuildDB(ctx, true)
 	lockCtx, cancelLock := context.WithTimeout(ctx, e.opts.BuildTimeout)
-	unlock, err := store.SessionLock(lockCtx, e.opts.DB, "home-model:"+modelOutputScope(userID))
+	unlock, err := store.HomeSessionLock(lockCtx, e.opts.DB, "home-model:"+modelOutputScope(userID))
 	cancelLock()
 	if err != nil {
 		return nil, err
@@ -1035,17 +1042,61 @@ func (e *Engine) refreshViewerStatsIfNeeded(ctx context.Context) {
 // buildModel gathers a viewer's evidence, builds the taste model and runs
 // every generator.
 func (e *Engine) buildModel(ctx context.Context, user core.User, generic bool) (*userModel, error) {
-	return e.buildModelOf(ctx, user, generic, false)
+	return e.buildModelOf(ctx, user, generic, nil)
 }
 
-// quickRows is a model of what the stored titles alone give. It is never stored.
-func (e *Engine) quickRows(user core.User) (*userModel, error) {
-	ctx, cancel := context.WithTimeout(homeBuildDB(e.ctx, true), e.opts.BuildTimeout)
+// quickRows is a model of what the stored titles alone give. It is never stored. Unless a
+// page waits for them, they stand back while one is built: they read from the same disk.
+// It is nil when nobody needs them any more.
+func (e *Engine) quickRows(user core.User, own *ownRows) (*userModel, error) {
+	stand := &pauses{id: user.ID, left: standsBackAtMost, apart: true, needed: func() bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return own.pages > 0
+	}}
+	ctx := context.WithValue(store.WithClientWaiting(homeBuildDB(e.ctx, true), stand.needed), pausesKey{}, stand)
+	e.pause(ctx)
+	e.mu.Lock()
+	needed := e.models[user.ID] == nil && e.ownRows[user.ID] == own
+	e.mu.Unlock()
+	if !needed {
+		return nil, nil
+	}
+	stand.left = min(stand.left, sharedPausesAtMost)
+	ctx, cancel := context.WithTimeout(ctx, e.opts.BuildTimeout)
 	defer cancel()
-	return e.buildModelOf(ctx, user, false, true)
+	begun, left := time.Now(), stand.left
+	made, all := 0, len(generators)
+	for _, g := range generators {
+		if slices.Contains(slowGenerators, g.kind) {
+			all--
+		}
+	}
+	// Right after a start nobody knows yet how fast the disk is. When a third of the time
+	// has gone and not a third of the rows is made, the page doesn't wait for the rest.
+	look := time.AfterFunc(e.ownRowsLimit()/3, func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if own.waiting && 3*made < all {
+			own.by = time.Now()
+			close(own.vain)
+		}
+	})
+	defer look.Stop()
+	m, err := e.buildModelOf(ctx, user, false, func() { e.mu.Lock(); made++; e.mu.Unlock() })
+	if e.ctx.Err() == nil {
+		took := time.Since(begun) - (left - stand.left)
+		e.mu.Lock()
+		if e.ownRowsLate++; took <= e.ownRowsLimit() {
+			e.ownRowsLate = 0
+		}
+		e.mu.Unlock()
+	}
+	return m, err
 }
 
-func (e *Engine) buildModelOf(ctx context.Context, user core.User, generic, quick bool) (*userModel, error) {
+// quick is called after each generator of the quick rows, and nil for a whole model.
+func (e *Engine) buildModelOf(ctx context.Context, user core.User, generic bool, quick func()) (*userModel, error) {
 	var librarySource libraryCandidateSource
 	var sharedGate [2]string
 	readSources := func(ctx context.Context) {
@@ -1114,9 +1165,9 @@ func (e *Engine) buildModelOf(ctx context.Context, user core.User, generic, quic
 		}
 		return rows, nil
 	}
-	if quick {
+	if quick != nil {
 		b.stored = true
-		rows, err := generate(core.WithLocalResponse(ctx), b, slowGenerators, func(int, []*candRow) {})
+		rows, err := generate(core.WithLocalResponse(ctx), b, slowGenerators, func(int, []*candRow) { quick() })
 		if err != nil {
 			return nil, err
 		}
@@ -1137,6 +1188,7 @@ func (e *Engine) buildModelOf(ctx context.Context, user core.User, generic, quic
 		// What each generator has given so far. A row of the build below takes
 		// the place of the same generator's first one, so none is there twice.
 		made := make([][]*candRow, len(generators))
+		begun := time.Now()
 		rows, err := generate(core.WithLocalResponse(ctx), first, slowGenerators, func(i int, rows []*candRow) {
 			made[i] = rows
 			e.offerFirstRows(model(slices.Concat(made...), true))
@@ -1144,6 +1196,7 @@ func (e *Engine) buildModelOf(ctx context.Context, user core.User, generic, quic
 		if err != nil {
 			return nil, err
 		}
+		e.sharedRowsTook(time.Since(begun))
 		draft := model(rows, true)
 		draft.partial = e.firstModelUnfinished(ctx, draft)
 		e.installFirstModel(draft)
@@ -1421,13 +1474,15 @@ func (e *Engine) awaitFirstModel(ctx context.Context, viewer int64) {
 	}
 }
 
-// ownRows are the quick rows of a viewer with limits who has no model yet. All but done
-// is guarded by Engine.mu.
+// ownRows are the quick rows of a viewer who has no model yet. All but the
+// channels is guarded by Engine.mu.
 type ownRows struct {
 	done    chan struct{}
-	limits  string    // that they were chosen with
-	by      time.Time // no page waits longer. Zero while they stand in line
+	vain    chan struct{} // closes when they won't be there in time
+	limits  string        // that they were chosen with
+	by      time.Time     // no page waits longer. Zero while they stand in line
 	used    time.Time
+	pages   int        // that wait for them now
 	waiting bool       // they are being made, or stand in line for it
 	model   *userModel // nil when there are none
 	// page is model with what it lacks from the shared model pageOf.
@@ -1482,6 +1537,37 @@ func (o *ownRows) with(shared *userModel) *userModel {
 // library, and after an update everybody with limits needs some.
 const ownRowsAtOnce = 2
 
+// ownRowsWithin is how long a page waits for them: as for any other row that is late.
+const ownRowsWithin = 3 * time.Second
+
+func (e *Engine) ownRowsLimit() time.Duration { return min(e.opts.FirstModelWait, ownRowsWithin) }
+
+// ownRowsBy is when a page stops waiting for rows that are begun now. When they took longer
+// than anybody waits twice in a row, on a slow disk half a minute, it doesn't wait at all.
+// Once says nothing: the first ones after a start take ten times as long as the others.
+// The caller holds e.mu.
+func (e *Engine) ownRowsBy(now time.Time) time.Time {
+	if e.ownRowsLate > 1 {
+		return now
+	}
+	return now.Add(e.ownRowsLimit())
+}
+
+// ownRowsAfter is how many times longer than a page waits for a viewer's quick rows the shared
+// ones may have taken. They are made of the same titles, a few seconds earlier and in a third
+// of the time, but right after a start with everything else beside them.
+const ownRowsAfter = 4
+
+// sharedRowsTook tells how fast the disk is before anybody waits for rows of their own. On a
+// slow one the page would have waited for nothing, with them reading beside it.
+func (e *Engine) sharedRowsTook(took time.Duration) {
+	if took > ownRowsAfter*e.ownRowsLimit() {
+		e.mu.Lock()
+		e.ownRowsLate = 2
+		e.mu.Unlock()
+	}
+}
+
 // viewerLimits is "" for a viewer who may see everything.
 func viewerLimits(user core.User) string {
 	if user.MaxContentRating == "" && len(user.AllowedLibraries) == 0 {
@@ -1492,15 +1578,16 @@ func viewerLimits(user core.User) string {
 	return fmt.Sprintf("%q%v", user.MaxContentRating, libraries)
 }
 
-// awaitOwnRows gives a viewer with limits rows of their own before their model is
-// built, which takes half a minute and longer after an update. The shared rows are made
-// for somebody who may see everything: a child would find three to eight titles left on
-// each. The titles that are stored give full ones within a second or two. All questions
-// of a viewer share one wait. Who finds no place gets the shared rows, and full ones at
-// the next opening.
+// awaitOwnRows gives a viewer rows of their own before their model is built, which takes
+// half a minute and longer after an update. The shared rows know nothing of what somebody
+// has watched, and they are made for one who may see everything: a child would find three
+// to eight titles left on each. Without limits and without a history they are right.
+// The titles that are stored give full ones within a second or two, unless the disk
+// is slow. All questions of a viewer share one wait. Who finds no place, or would wait in
+// vain, gets the shared rows, and full ones at the next opening.
 func (e *Engine) awaitOwnRows(ctx context.Context, user core.User) {
 	limits := viewerLimits(user)
-	if e.opts.FirstModelWait <= 0 || user.ID <= 0 || limits == "" {
+	if e.opts.FirstModelWait <= 0 || user.ID <= 0 {
 		return
 	}
 	now := time.Now()
@@ -1510,15 +1597,26 @@ func (e *Engine) awaitOwnRows(ctx context.Context, user core.User) {
 		return
 	}
 	own := e.ownRows[user.ID]
+	if limits == "" && (own == nil || own.limits != "") {
+		e.mu.Unlock()
+		if !e.hasHistory(ctx, user.ID) {
+			return
+		}
+		e.mu.Lock()
+		if own = e.ownRows[user.ID]; e.closed || e.models[user.ID] != nil {
+			e.mu.Unlock()
+			return
+		}
+	}
 	if own == nil || own.limits != limits {
-		own = &ownRows{done: make(chan struct{}), limits: limits, waiting: true}
+		own = &ownRows{done: make(chan struct{}), vain: make(chan struct{}), limits: limits, waiting: true}
 		if e.ownRows == nil {
 			e.ownRows = map[int64]*ownRows{}
 		}
 		e.ownRows[user.ID] = own
 		if e.ownRowsMade < ownRowsAtOnce {
 			e.ownRowsMade++
-			own.by = now.Add(e.opts.FirstModelWait)
+			own.by = e.ownRowsBy(now)
 			e.work.Add()
 			e.wg.Go(func() { e.makeOwnRows(user, own) })
 		} else {
@@ -1527,10 +1625,13 @@ func (e *Engine) awaitOwnRows(ctx context.Context, user core.User) {
 	}
 	own.used = now
 	wait := own.by.Sub(now)
-	e.mu.Unlock()
 	if deadline, ok := ctx.Deadline(); ok {
 		wait = min(wait, deadline.Sub(now)/2)
 	}
+	if wait > 0 {
+		own.pages++
+	}
+	e.mu.Unlock()
 	if wait <= 0 {
 		return
 	}
@@ -1538,9 +1639,24 @@ func (e *Engine) awaitOwnRows(ctx context.Context, user core.User) {
 	defer timer.Stop()
 	select {
 	case <-own.done:
+	case <-own.vain:
 	case <-timer.C:
 	case <-ctx.Done():
 	}
+	e.mu.Lock()
+	own.pages--
+	ready := !own.waiting
+	e.mu.Unlock()
+	e.log.DebugContext(ctx, "personalize: a page waited for the first rows of a viewer", "user", user.ID, "ready", ready, "took", time.Since(now))
+}
+
+// hasHistory reports whether anything is known of what somebody has watched.
+func (e *Engine) hasHistory(ctx context.Context, viewer int64) bool {
+	if e.state == nil {
+		return false
+	}
+	seen, err := e.state.History(ctx, viewer, time.Time{}, 1)
+	return err == nil && len(seen) > 0
 }
 
 type ownRowsWaiter struct {
@@ -1552,7 +1668,7 @@ type ownRowsWaiter struct {
 func (e *Engine) makeOwnRows(user core.User, own *ownRows) {
 	defer e.work.Done()
 	for {
-		m, err := e.quickRows(user)
+		m, err := e.quickRows(user, own)
 		if err != nil && e.ctx.Err() == nil {
 			e.log.Debug("personalize: first rows of a viewer failed", "user", user.ID, "err", err)
 		}
@@ -1569,18 +1685,31 @@ func (e *Engine) makeOwnRows(user core.User, own *ownRows) {
 		if next.rows == nil {
 			e.ownRowsMade--
 		} else {
-			next.rows.by = time.Now().Add(e.opts.FirstModelWait)
+			next.rows.by = e.ownRowsBy(time.Now())
 		}
 		e.mu.Unlock()
 		if m != nil {
 			e.log.Debug("personalize: first rows ready", "user", user.ID, "rows", len(m.rows), "took", e.now().Sub(m.builtAt))
 			core.HomeWorkSettled()
+			if e.opts.OnBuilt != nil {
+				e.opts.OnBuilt(user.ID)
+			}
 		}
 		if next.rows == nil {
 			return
 		}
 		user, own = next.user, next.rows
 	}
+}
+
+// OwnModelComing reports that somebody who has watched something, or has limits, has no
+// suggestions of their own yet, and that they are being made. What their pages show until
+// then is what anybody's do. Somebody new has none coming: those rows are theirs.
+func (e *Engine) OwnModelComing(viewer int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	own := e.ownRows[viewer]
+	return own != nil && e.models[viewer] == nil && (own.waiting || e.flights[viewer] != nil)
 }
 
 // ownRowsPending reports whether a page has the shared rows although the viewer's own

@@ -39,7 +39,6 @@ func TestStoredSearchWithoutTotalGivesTheSamePage(t *testing.T) {
 	if err := c.upsertMany(ctx, titles, upsertOpts{detail: true, browsable: true}); err != nil {
 		t.Fatal(err)
 	}
-	c.RunPostgresStoredLexicon(ctx)
 	types := []core.MediaType{core.TypeMovie, core.TypeShow}
 	all := []core.Filter{{Type: core.TypeMovie}, {Type: core.TypeShow}}
 	limited := []core.Filter{{Type: core.TypeMovie, MaxContentRating: "PG"}, {Type: core.TypeShow, MaxContentRating: "PG"}}
@@ -110,6 +109,9 @@ func TestStoredSearchReadsNoListItDoesNotNeed(t *testing.T) {
 		if _, err := c.db.ExecContext(ctx, "ANALYZE"); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := findByName(c, ctx, "office", []core.MediaType{core.TypeMovie}, UnmatchedTitleName, 1); err != nil {
+			t.Fatal(err) // the names are read once, before anybody searches
+		}
 		store.CaptureStatementArgs(true)
 		defer store.CaptureStatementArgs(false)
 		measured, stats := store.WithQueryStats(core.WithSearchLocalOnly(ctx))
@@ -120,7 +122,7 @@ func TestStoredSearchReadsNoListItDoesNotNeed(t *testing.T) {
 		}
 		var total int64
 		for _, stmt := range stats.Statements() {
-			if !strings.Contains(stmt.SQL, "stored_scored") && !strings.Contains(stmt.SQL, "catalog_search_postings") {
+			if !strings.Contains(stmt.SQL, "catalog_titles t") {
 				continue
 			}
 			n, err := store.SQLiteStatementSteps(ctx, c.db, stmt.SQL, stmt.Args[0])

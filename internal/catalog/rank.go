@@ -275,6 +275,10 @@ var rankBuildHook func()
 // waits for at most one chunk.
 const rankChunk = 5000
 
+// rankPendingRows is how many keys that changed during a build one transaction
+// applies.
+var rankPendingRows = rankChunk
+
 // RebuildRank refreshes every title's rank from its current popularity:
 // it rebuilds the idle copy and makes it the live one. Writers never wait
 // on it for longer than one short transaction: while the copy is being
@@ -324,11 +328,11 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 	if pg {
 		bigint, float = "BIGINT", rankFloatPG
 		// One rebuild at a time across a cluster's nodes.
-		conn, err := store.WorkDB(ctx, c.db).Conn(ctx)
+		conn, done, err := store.LockConn(ctx, c.db)
 		if err != nil {
 			return out, err
 		}
-		defer conn.Close()
+		defer done()
 		var got bool
 		if err := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtext('ether:catalog-rank-rebuild'))`).Scan(&got); err != nil {
 			return out, err
@@ -413,6 +417,12 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 	if rankBuildHook != nil {
 		rankBuildHook()
 	}
+	if c.rankReady.Load() {
+		// Without an order that pages can use, this one is needed now.
+		if err := store.AwaitQuietMoment(ctx, store.WorkDB(ctx, c.db), out.Rows); err != nil {
+			return abandon(err)
+		}
+	}
 	for _, ix := range strings.Split(strings.TrimSuffix(rankIndexSQL(idle), ";"), ";\n") {
 		if pg {
 			if err := exec(ix); err != nil {
@@ -434,6 +444,25 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 	// this commits may still record a key; the passes after it apply
 	// those to the now-live copy (which the triggers already write).
 	catchUp := rankCatchUp(t)
+	// Much can have changed while the build waited for a quiet moment. All but the
+	// last of it is applied in short transactions before the swap.
+	rankPendingPart := fmt.Sprintf(`(SELECT key FROM catalog_rank_pending ORDER BY key LIMIT %d)`, rankPendingRows)
+	for !pg {
+		var pending int
+		if err := store.WorkDB(ctx, c.db).QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_rank_pending`).Scan(&pending); err != nil {
+			return abandon(err)
+		}
+		if pending <= rankPendingRows {
+			break
+		}
+		var part []string
+		for _, s := range catchUp[:2] {
+			part = append(part, strings.Replace(s, `(SELECT key FROM catalog_rank_pending)`, rankPendingPart, 1))
+		}
+		if err := exec(append(part, `DELETE FROM catalog_rank_pending WHERE key IN `+rankPendingPart)...); err != nil {
+			return abandon(err)
+		}
+	}
 	finish := []string{`UPDATE catalog_meta SET v='' WHERE k='rank_building'`, `UPDATE catalog_meta SET v='` + idle + `' WHERE k='rank_side'`,
 		`INSERT INTO catalog_meta(k,v) VALUES('rank_built','` + fmt.Sprint(start.Unix()) + `') ON CONFLICT(k) DO UPDATE SET v=excluded.v`}
 	if !pg {

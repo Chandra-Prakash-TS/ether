@@ -56,6 +56,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 		AddonSecrets:           a.deliveryProtectedAddonData,
 		AugmentMedia:           a.enrichSubtitles,
 		OnDetailTracks:         a.prepareDetailTracks,
+		OnUpNext:               a.fetchNextMarkers,
 		OnPlayTracks:           a.beginPlayTracks,
 		OnPageMeasured:         a.notifyPageMeasured,
 		NativeProbe: func(ctx context.Context, src core.MediaSource) (*core.MediaInfo, error) {
@@ -269,6 +270,9 @@ func (a *App) buildPlaybackPresentation() {
 			}, true
 		},
 	})
+	if a.state != nil {
+		a.trackprefs.KeepWaiting(a.state)
+	}
 	a.markers = markers.New(markers.Options{DB: a.db, Logger: log.With("component", "markers"), Config: func() markers.Lookup {
 		c := a.cfg.Read().Markers
 		return markers.Lookup{Enabled: c.TheIntroDB, APIKey: c.APIKey, IntroOff: !c.OfferIntro(), CreditsOff: !c.OfferCredits(), SourceOrder: append([]string(nil), c.SourceOrder...), SkipDB: c.SkipDB, SkipDBAPIKey: c.SkipDBAPIKey}

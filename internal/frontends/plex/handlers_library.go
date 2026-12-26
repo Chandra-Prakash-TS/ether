@@ -2081,7 +2081,10 @@ func (s *Server) sectionFacet(w http.ResponseWriter, r *http.Request, sec Sectio
 	} else {
 		pr := FromContext(ctx)
 		sf, scoped := s.sectionBrowseScope(ctx, sec, pr.User, frontend.Filter{Type: t})
-		if years, ok := s.catalog().(frontend.YearFacetCatalog); ok && (facet == "year" || facet == "decade") && (t == frontend.TypeMovie || t == frontend.TypeShow) {
+		if reader, ok := s.exp().(frontend.FilterFacetReader); ok && slices.Contains([]string{"genre", "studio", "country", "contentRating"}, facet) && s.viewerRestricted(pr.User) {
+			// What the viewer's own rules leave of the library, as in Jellyfin.
+			vals, err = reader.FilterFacets(ctx, pr.User, plexDevice(pr), sec.IDString(), facet)
+		} else if years, ok := s.catalog().(frontend.YearFacetCatalog); ok && (facet == "year" || facet == "decade") && (t == frontend.TypeMovie || t == frontend.TypeShow) {
 			if !scoped {
 				sf = frontend.Filter{Type: t}
 			}

@@ -16,6 +16,12 @@ import (
 // or none, logos, groups, catch-up addresses with a key in them, headers, several lines
 // with one guide, and channels that a second list has too.
 func TestAnUnchangedListWritesNoChannel(t *testing.T) {
+	for _, merges := range []bool{false, true} {
+		t.Run(fmt.Sprint("the owner merges channels ", merges), func(t *testing.T) { testUnchangedList(t, merges) })
+	}
+}
+
+func testUnchangedList(t *testing.T, merges bool) {
 	db := store.OpenTest(t)
 	s := testService(t, Options{DB: db, Sealer: upgradedSealer(t)})
 	event := -1 // where a channel comes in between
@@ -71,6 +77,38 @@ func TestAnUnchangedListWritesNoChannel(t *testing.T) {
 		for _, src := range sources {
 			if _, err := s.ImportSource(t.Context(), src); err != nil {
 				t.Fatal(err)
+			}
+		}
+	}
+	if merges { // one channel takes ten others of both lists as inputs, and one is renamed
+		var ids []string
+		for _, name := range []string{"Channel 3", "Channel 4"} {
+			var id string
+			if err := db.QueryRowContext(t.Context(), `SELECT id FROM livetv_channels WHERE `+store.JSONText(store.DialectOf(db), "data", "sourceId")+`='first' AND `+store.JSONText(store.DialectOf(db), "data", "name")+`=?`, name).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, id)
+		}
+		c, err := s.Channel(t.Context(), ids[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.InputMerge = &ChannelInputMerge{Match: "all", Rules: []OwnerGroupRule{{Field: "name", Op: "matches", Value: "^Channel 1[0-9]$"}}}
+		if _, err := s.SaveChannel(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		if c, err = s.Channel(t.Context(), ids[1]); err != nil {
+			t.Fatal(err)
+		}
+		c.Name, c.Favorite, c.Number = "The owner's own", true, "900"
+		if _, err := s.SaveChannel(t.Context(), c); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			for _, src := range sources {
+				if _, err := s.ImportSource(t.Context(), src); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 	}

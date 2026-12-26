@@ -222,8 +222,8 @@ type Options struct {
 	ImpressionBuffer int           // queued impressions before dropping (default 4096)
 	FlushEvery       time.Duration // impression write interval (default 2s)
 	Ranker           RankerOptions // learned ranker (ranker.go)
-	// OnBuilt runs after a viewer model is stored. It must return quickly
-	// and must not build another model.
+	// OnBuilt runs after a viewer model is stored, and when the first rows of
+	// one are there. It must return quickly and must not build another model.
 	OnBuilt func(userID int64)
 }
 
@@ -304,6 +304,8 @@ type Engine struct {
 	ownRows      map[int64]*ownRows // by viewer, until their model is there
 	ownRowsLine  []ownRowsWaiter    // in line for ownRowsAtOnce
 	ownRowsMade  int                // how many are being made
+	ownRowsLate  int                // how many in a row took longer than anybody waits
+	showcases    showcaseWindows
 	// firstModelBy ends the wait for a first model, zero before it begins.
 	// firstModel closes when there is one; firstRows is what a build has of it.
 	firstModelBy    time.Time
@@ -876,6 +878,11 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		switch {
 		case m == nil || m.partial:
 			reportRecommendationPending(ctx)
+		case m.generic && e.OwnModelComing(u.ID):
+			// These are the rows of the server. An app that keeps the list has theirs from
+			// before the start, or gets it when they are ready.
+			core.ReportHomeWorkLater(ctx)
+			responseexpiry.From(ctx).MarkPartial()
 		case (m.first || shared != nil && shared.first || e.ownRowsPending(u.ID)) && !core.KeptHome(ctx):
 			// The stored titles alone fill the page. The charts from the provider
 			// come half a minute later.
@@ -946,6 +953,10 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 		}
 		m = &model
 	}
+	wantedPicks, picks := picksOnly(ctx)
+	if picks {
+		m = m.forPicks(wantedPicks)
+	}
 	layoutVer := e.layoutVersion()
 	observe := core.ObserveSkippedRowTitles(ctx)
 	var variants map[string]string
@@ -954,8 +965,12 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	} else {
 		observe = nil
 	}
-	owner, ownerVer := e.ownerRows(ctx, &u, hc, section, pl, wait, m)
-	if e.refillHomeCollections(ctx, &u, hc, section, pl, m, owner, wait) {
+	var owner []*candRow
+	var ownerVer int64
+	if !picks {
+		owner, ownerVer = e.ownerRows(ctx, &u, hc, section, pl, wait, m)
+	}
+	if !picks && e.refillHomeCollections(ctx, &u, hc, section, pl, m, owner, wait) {
 		// Watch changes can move the window independently of the saved collection.
 		ownerVer = -1
 	}
@@ -974,7 +989,12 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 			core.ReportHomeWorkPending(ctx)
 		})
 	}
-	derived := e.pageRows(pageCtx, pl, m, owner, &u, section, scopedLibrary)
+	var derived []*candRow
+	var additions uint64
+	if !picks {
+		derived = e.pageRows(pageCtx, pl, m, owner, &u, section, scopedLibrary)
+		additions = e.trimAdditions(ctx, &u, hc, derived)
+	}
 	owner = append(owner, derived...)
 	useUnwatchedHomeCollections(pl, owner)
 	day := dayOf(hc.Now, e.loc)
@@ -987,7 +1007,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if inLibrary && !hc.HomeScoped && pl.skipHome() {
 		lead = e.homeLeadFor(ctx, &u, hc, libraryCardWindow, wait, allow)
 	}
-	key := memoKey{user: u.ID, page: pl.key, section: section, homeScoped: hc.HomeScoped, bucket: hc.Bucket(), day: day, hour: hc.Now.Hour(), limit: limit, model: m.version, chart: chartVersion,
+	key := memoKey{user: u.ID, page: pl.key, section: section, homeScoped: hc.HomeScoped, bucket: hc.Bucket(), day: day, hour: hc.Now.Hour(), limit: limit, model: m.version, chart: chartVersion, additions: additions,
 		libraryCandidates: libraryCandidates, layout: layoutVer, stats: int64(stats.revision), owner: ownerVer, cw: progressSig(inprog, wait), nextUp: nextUp.String(),
 		limits: u.MaxContentRating + "|" + fmt.Sprint(u.AllowedLibraries, u.IsOwner) + libraryViewer, intent: intentVer, tuning: tune.key(), exclusions: exclusionSig}
 	if m.first || shared != nil && shared.first {
@@ -1021,6 +1041,7 @@ func (e *Engine) homeWithPolicy(ctx context.Context, user *core.User, hc core.Hu
 	if _, counted := ctx.Value(countedPageKey{}).(countedPage); counted {
 		draft = true // nobody sees it: it leaves no trace, as a preview doesn't
 	}
+	draft = draft || picks
 	var policyContinue []candItem
 	if allow != nil && !inLibrary {
 		policyContinue = e.continueFrom(ctx, inprog)
@@ -1241,6 +1262,7 @@ type memoKey struct {
 	pluginCandidates  uint64 // ordered candidates from live plugin shelves on Home
 	model             uint64
 	chart             uint64
+	additions         uint64 // the taste that Recently Added was trimmed with (trimAdditions)
 	layout            uint64
 	stats             int64
 	owner             int64

@@ -97,6 +97,7 @@ type Request struct {
 	configuredSlots      bool               // configured identities, independent of discovery
 	versionErr           error
 	continueLost         *atomic.Bool // Continue Watching could not be read for this screen
+	cardsUnread          *atomic.Bool // cards of it could not be read
 	episodeBrowse        bool
 	episodeBrowsePartial bool
 	path                 string

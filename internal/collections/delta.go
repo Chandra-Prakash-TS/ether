@@ -695,14 +695,14 @@ func (s *Service) deltaPosition(ctx context.Context) (epoch, pos int64, err erro
 }
 
 // onlySnapshot reads a delta's titles.
-func (s *Service) onlySnapshot(ctx context.Context, keys []core.RatingKey, now time.Time) (*snapshot, error) {
+func (s *Service) onlySnapshot(ctx context.Context, keys []core.RatingKey, withCredits bool, now time.Time) (*snapshot, error) {
 	var catKeys []core.RatingKey
 	for _, k := range keys {
 		if !k.IsPluginKey() && (k.Kind() == core.KindMovie || k.Kind() == core.KindShow) {
 			catKeys = append(catKeys, k)
 		}
 	}
-	items, err := s.namedCatalogue(ctx, catKeys, now, true)
+	items, err := s.namedCatalogue(ctx, catKeys, now, withCredits)
 	if err != nil {
 		return nil, err
 	}

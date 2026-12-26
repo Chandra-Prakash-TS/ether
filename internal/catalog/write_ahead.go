@@ -48,21 +48,13 @@ func (c *Catalog) readTitlesAhead(ctx context.Context, titles []savedTitle) {
 		return
 	}
 	defer rows.Close()
-	var stored, moved []any
+	var stored []any
 	for rows.Next() {
 		var had savedTitle
 		if err := rows.Scan(&had.key, &had.title, &had.originalTitle, &had.year, &had.popularity, &had.votes); err != nil {
 			return
 		}
 		stored = append(stored, int64(had.key))
-		now := saved[had.key]
-		if now.votes < 0 {
-			now.votes = had.votes
-		}
-		if now.title != "" && now.title != had.title || now.originalTitle != "" && now.originalTitle != had.originalTitle || now.year != 0 && now.year != had.year ||
-			quantizeSearchImpactRank(now.popularity, now.votes) != quantizeSearchImpactRank(had.popularity, had.votes) {
-			moved = append(moved, int64(had.key))
-		}
 	}
 	rows.Close()
 	if rows.Err() != nil || len(stored) == 0 {
@@ -77,10 +69,7 @@ func (c *Catalog) readTitlesAhead(ctx context.Context, titles []savedTitle) {
 		}
 		readAhead(ctx, db, `SELECT SUM(n) FROM (`+strings.Join(parts, " UNION ALL ")+`)`, args)
 	}
-	if len(moved) > 0 {
-		// Each entry of these in the search moves. year is only in the entry itself.
-		readAhead(ctx, db, `SELECT SUM(year) FROM catalog_search_postings WHERE key IN `+in(len(moved)), moved)
-	}
+
 }
 
 func readAhead(ctx context.Context, db *sql.DB, query string, args []any) {

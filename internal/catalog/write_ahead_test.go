@@ -43,8 +43,7 @@ func TestSlowBackgroundWritesRest(t *testing.T) {
 	})
 }
 
-// Before its turn a sync reads what tells it that a title is as it was. The search's
-// entries of a title are many, and only read when they will move.
+// Before its turn a sync reads what tells it that a title is as it was.
 func TestSyncReadsBeforeItsTurn(t *testing.T) {
 	c := newChunkTestCatalog(t)
 	if store.DialectOf(c.db) != store.SQLite {
@@ -54,7 +53,7 @@ func TestSyncReadsBeforeItsTurn(t *testing.T) {
 	if err := c.upsertMany(t.Context(), stored, upsertOpts{browsable: true}); err != nil {
 		t.Fatal(err)
 	}
-	ahead := func(ctx context.Context, votes int) (facts, search bool) {
+	ahead := func(ctx context.Context, votes int) (facts bool) {
 		t.Helper()
 		ctx, stats := store.WithQueryStats(ctx)
 		stats.TrackAllStatements()
@@ -66,18 +65,16 @@ func TestSyncReadsBeforeItsTurn(t *testing.T) {
 		c.readTitlesAhead(ctx, titles)
 		for _, statement := range stats.Statements() {
 			facts = facts || strings.Contains(statement.SQL, "catalog_release_names")
-			search = search || strings.Contains(statement.SQL, "catalog_search_postings")
 		}
-		return facts, search
+		return facts
 	}
 	background := store.WithSQLiteBackgroundWriter(t.Context())
-	if facts, search := ahead(background, 0); !facts || search {
-		t.Errorf("as they were: read their facts %t, their entries in the search %t", facts, search)
+	for _, votes := range []int{0, 5000} {
+		if !ahead(background, votes) {
+			t.Errorf("with %d more votes their facts are not read before the turn", votes)
+		}
 	}
-	if facts, search := ahead(background, 5000); !facts || !search {
-		t.Errorf("with many more votes: read their facts %t, their entries in the search %t", facts, search)
-	}
-	if facts, _ := ahead(t.Context(), 0); facts {
+	if ahead(t.Context(), 0) {
 		t.Error("somebody's own write reads everything twice")
 	}
 }

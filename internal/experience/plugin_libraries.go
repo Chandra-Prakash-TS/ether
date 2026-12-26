@@ -1677,15 +1677,18 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			return core.Page{}, err
 		}
 		if indexed {
-			q.Filter.Query = ""
-			q.SearchView = strconv.FormatInt(int64(lib.ID), 10)
-			if q.Limit <= 0 {
-				q.Limit = 200
+			stored := q
+			stored.Filter.Query = ""
+			stored.SearchView = strconv.FormatInt(int64(lib.ID), 10)
+			if stored.Limit <= 0 {
+				stored.Limit = 200
 			}
 			page, _, err := s.searchJoiningLive(ctx, func(ctx context.Context) (frontend.SearchPage, bool, error) {
-				return s.searchStoredPage(ctx, v, query, q.Types, lib, q, true)
+				return s.searchStoredPage(ctx, v, query, stored.Types, lib, stored, true)
 			})
-			return page.Page, err
+			if !s.searchedLive(ctx, err) {
+				return page.Page, err
+			}
 		}
 		if exactTotal {
 			reader, ok := s.d.PluginLibraries.(interface {
@@ -1779,7 +1782,22 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	sqlCtx := s.pluginProjectedBrowseContext(ctx, v, lib, q)
 	// Fast O(limit) keyset path when the store applies every predicate in
 	// SQL, viewer predicates included (pluginBrowseQuery folded them in).
-	if sqlQ, ok := s.pluginBrowseQuery(sqlCtx, v, lib, q); ok && q.Limit > 0 {
+	sqlQ, inSQL := s.pluginBrowseQuery(sqlCtx, v, lib, q)
+	nearest := 0 // up to this offset the pages before it are read instead of counted
+	if !inSQL && q.Limit > 0 && !q.SeekOnly && q.PluginScanLimit == 0 {
+		// A share limited to a label, or a rule of the viewer's own. The store mostly knows
+		// them all as one condition; without it every item is built and judged below.
+		if scoped, compiled, err := s.pluginViewerPredicate(ctx, v, lib, q); compiled && err == nil {
+			split := q
+			if split.PluginTitleFilter == nil {
+				split.PluginTitleFilter, split.Filter = core.SplitPluginTitleFilter(split.Filter)
+			}
+			if sqlQ, inSQL = s.pluginBrowseQuery(scoped, v, lib, split); inSQL {
+				sqlCtx, nearest = scoped, 5_000
+			}
+		}
+	}
+	if inSQL && q.Limit > 0 {
 		ctx, q = sqlCtx, sqlQ
 		viewerID := int64(0)
 		if v != nil {
@@ -1807,7 +1825,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			stepQ.NoTotal = true
 			stepQ.CheapTotal = false
 			skipper, _ := s.d.PluginLibraries.(PluginBrowseSkipper)
-			if skipper != nil && curOffset < offset {
+			if skipper != nil && offset-curOffset > nearest {
 				next, skipped, ok, err := skipper.SkipBrowse(ctx, lib, stepQ, cursor, offset-curOffset)
 				if err != nil {
 					return core.Page{}, err
@@ -2450,6 +2468,9 @@ func (s *Service) pluginLibraryFacetsAtLevel(ctx context.Context, viewer *core.V
 		return []core.FacetValue{}, nil
 	}
 	var values []core.FacetValue
+	if ctx, err = s.pluginFacetScope(ctx, v, lib); err != nil {
+		return nil, err
+	}
 	if lf, ok := s.d.PluginLibraries.(PluginLevelFacetLibraries); ok && level != "" {
 		values, err = lf.FacetsAtLevel(ctx, lib, level, name)
 	} else {
@@ -2754,6 +2775,9 @@ func (s *Service) LibraryFacetBucketsAtLevel(ctx context.Context, viewer *core.V
 		return nil, core.ErrNotFound
 	}
 	var buckets []frontend.FacetBucket
+	if ctx, err = s.pluginFacetScope(ctx, v, lib); err != nil {
+		return nil, err
+	}
 	if lf, ok := s.d.PluginLibraries.(PluginLevelFacetLibraries); ok && level != "" {
 		buckets, err = lf.FacetBucketsAtLevel(ctx, lib, level, field)
 	} else {
@@ -2790,6 +2814,9 @@ func (s *Service) LibraryFacetCollections(ctx context.Context, viewer *core.View
 			return frontend.FacetCollectionPage{}, core.ErrNotFound
 		}
 		var out frontend.FacetCollectionPage
+		if ctx, err = s.pluginFacetScope(ctx, v, lib); err != nil {
+			return frontend.FacetCollectionPage{}, err
+		}
 		if page.Level != "" {
 			if lf, ok := s.d.PluginLibraries.(PluginLevelFacetLibraries); ok {
 				out, err = lf.FacetCollectionsAtLevel(ctx, lib, page.Level, field, order, page.Query, page.Offset, page.Limit)
@@ -2925,6 +2952,9 @@ func (s *Service) LibraryFacetPeople(ctx context.Context, viewer *core.Viewer, _
 			return frontend.FacetPersonPage{}, core.ErrNotFound
 		}
 		var raw PluginFacetPeoplePage
+		if ctx, err = s.pluginFacetScope(ctx, v, lib); err != nil {
+			return frontend.FacetPersonPage{}, err
+		}
 		if page.Level != "" {
 			if lf, ok := s.d.PluginLibraries.(PluginLevelFacetLibraries); ok {
 				raw, err = lf.FacetPeopleAtLevel(ctx, lib, page.Level, field, order, page.Query, page.Offset, page.Limit)

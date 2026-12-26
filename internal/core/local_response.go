@@ -157,6 +157,24 @@ func DuringPublicationWait(ctx context.Context, wait func() error) error {
 	return wait()
 }
 
+type placeBackKey struct{}
+
+// WithPlaceBack tells how the request of ctx gives its place at the server back for good.
+// Only a wait that others may use the place for asks for it (DuringListCount): after
+// most waits a page still has much to do, and the places keep that apart.
+func WithPlaceBack(ctx context.Context, back func()) context.Context {
+	return context.WithValue(ctx, placeBackKey{}, back)
+}
+
+// DuringListCount runs wait, in which a page waits for the number of its list. It gives
+// everything back that others may be waiting for, and comes back to the viewer's own.
+func DuringListCount(ctx context.Context, wait func() error) error {
+	if back, ok := ctx.Value(placeBackKey{}).(func()); ok {
+		back()
+	}
+	return DuringPublicationWait(ctx, wait)
+}
+
 type waitingCountKey struct{}
 
 // WithWaitingCount tells how the request of ctx leaves a count of those who wait for a page,
@@ -271,6 +289,20 @@ func WithCompleteEpisodeList(ctx context.Context, show RatingKey) context.Contex
 
 func CompleteEpisodeList(ctx context.Context, show RatingKey) bool {
 	requested, ok := ctx.Value(completeEpisodeListKey{}).(RatingKey)
+	return ok && requested == show
+}
+
+type unlistedEpisodesKey struct{}
+
+// WithUnlistedEpisodes adds the stored episodes of seasons the series no longer lists to
+// all its episodes. A mark on the whole series is for them, too: they stay in the library
+// and go on as the next one.
+func WithUnlistedEpisodes(ctx context.Context, show RatingKey) context.Context {
+	return context.WithValue(ctx, unlistedEpisodesKey{}, show)
+}
+
+func UnlistedEpisodes(ctx context.Context, show RatingKey) bool {
+	requested, ok := ctx.Value(unlistedEpisodesKey{}).(RatingKey)
 	return ok && requested == show
 }
 

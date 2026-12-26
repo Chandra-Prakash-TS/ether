@@ -23,5 +23,6 @@ func ReadPages(ctx context.Context, db *sql.DB, query string, keys []core.Rating
 			return
 		}
 		keys = keys[n:]
+		core.NoteProgress(ctx, 0) // it is slow and not stuck
 	}
 }

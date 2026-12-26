@@ -3,6 +3,7 @@ package collections
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -170,5 +171,81 @@ func TestADescriptionReadsNoTitleOfItsList(t *testing.T) {
 	}
 	if at := earliest(); at.Valid {
 		t.Errorf("a hidden list has the date %v", at)
+	}
+}
+
+// A list whose save takes too long gives the database back, and somebody's save beside it is
+// stored. Nobody sees a part of the list, and the tries have an end.
+func TestAListThatIsNotSavedInItsTurnLetsOthersSave(t *testing.T) {
+	turns := saveTurns
+	defer func() { saveTurns = turns }()
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	s := &Service{db: db, now: time.Now}
+	spec := core.CollectionSpec{Name: "Long", MediaType: MediaMovie, Refresh: RefreshDaily,
+		Sources: []core.CollectionSource{{Kind: "titles", Keys: []string{core.MovieKey(1).String()}}}}
+	row, err := s.insertRow(ctx, spec, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := spec
+	other.Name = "Other"
+	beside, err := s.insertRow(ctx, other, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(ctx context.Context, keys ...core.RatingKey) error {
+		_, err := s.saveBuild(ctx, row.id, row.rawSpec, row.rawSpec, keys, nil, len(keys), nil, "of "+keys[0].String(), time.Now())
+		return err
+	}
+	stored := func() (keys []core.RatingKey) {
+		t.Helper()
+		rows, err := readMemberRows(ctx, db, row.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			keys = append(keys, row.key)
+		}
+		return keys
+	}
+	before, after := []core.RatingKey{core.MovieKey(1), core.MovieKey(2)}, []core.RatingKey{core.MovieKey(3), core.MovieKey(1), core.MovieKey(2), core.MovieKey(4)}
+	if err := save(ctx, before...); err != nil {
+		t.Fatal(err)
+	}
+	// The last title takes a disk many times as long as any turn.
+	if _, err := db.ExecContext(ctx, `CREATE TRIGGER slow_disk AFTER INSERT ON collections_members WHEN NEW.key=`+core.MovieKey(4).String()+` BEGIN
+		UPDATE collections_members SET key=NEW.key WHERE pos=(WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200000000) SELECT -MAX(i) FROM n); END`); err != nil {
+		t.Fatal(err)
+	}
+	saveTurns = []time.Duration{50 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond}
+	counted, stats := store.WithQueryStats(ctx)
+	done := make(chan error, 1)
+	go func() { done <- save(counted, after...) }()
+	for stats.WriteTransactions() == 0 && len(done) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	other.Description = "said beside it"
+	if err := s.updateRow(ctx, beside.id, other, true); err != nil {
+		t.Errorf("a save beside the list: %v", err)
+	}
+	if err := <-done; !errors.Is(err, errSlowSave) {
+		t.Errorf("the list ended with %v, want %v", err, errSlowSave)
+	}
+	if tries := stats.WriteTransactions(); tries != int64(len(saveTurns)) {
+		t.Errorf("%d tries, want %d", tries, len(saveTurns))
+	}
+	if got := stored(); !slices.Equal(got, before) {
+		t.Errorf("the list has %v, want the one from before: %v", got, before)
+	}
+	saveTurns = turns
+	if _, err := db.ExecContext(ctx, `DROP TRIGGER slow_disk`); err != nil {
+		t.Fatal(err)
+	}
+	if err := save(ctx, after...); err != nil {
+		t.Fatal(err)
+	}
+	if got := stored(); !slices.Equal(got, after) {
+		t.Errorf("the list has %v, want %v", got, after)
 	}
 }

@@ -783,12 +783,31 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 			}
 		}
 	}
-	s.readAhead(ctx, id, keys, unshared, save.sortKeys)
+	changes := s.readAhead(ctx, id, keys, unshared, save.sortKeys)
+	return s.inShortTurns(ctx, changes, func(ctx context.Context, turn time.Duration) (time.Time, []string, error) {
+		return s.writeBuild(ctx, turn, id, expected, resolved, keys, unshared, itemCount, wj, hash, at, incomplete || partial, partial, save, pluginIDs)
+	})
+}
+
+// writeBuild is one try of saveBuildWithRefs. It is undone when it holds the database for
+// longer than turn, or goes on for as long as it takes when turn is 0.
+func (s *Service) writeBuild(ctx context.Context, turn time.Duration, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []byte, hash string, at time.Time, onlyFirst, partial bool, save memberSave, pluginIDs map[core.RatingKey]PluginItemIdentity) (_ time.Time, _ []string, err error) {
 	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return time.Time{}, nil, err
 	}
 	defer finish()
+	if turn > 0 {
+		whole := ctx
+		var end context.CancelFunc
+		ctx, end = context.WithTimeout(ctx, turn)
+		defer end()
+		defer func() {
+			if err != nil && ctx.Err() != nil && whole.Err() == nil {
+				err = errTurnOver
+			}
+		}()
+	}
 	// This takes the row, and nothing follows a column that stays as it is.
 	q := `UPDATE collections_specs SET change_spec=change_spec`
 	var args []any
@@ -802,7 +821,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 		q, args = `UPDATE collections_specs SET `+columns, documentArgs
 	}
 	q += ` WHERE id=? AND spec_json=?`
-	if incomplete || partial {
+	if onlyFirst {
 		// The row can acquire a build after it was read, including on another
 		// node. Check before changing the spec, member rows or report.
 		q += ` AND last_built_at=0`
@@ -814,7 +833,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	if n, err := result.RowsAffected(); err != nil {
 		return time.Time{}, nil, err
 	} else if n != 1 {
-		if incomplete || partial {
+		if onlyFirst {
 			return time.Time{}, nil, errIncompleteBuild
 		}
 		return time.Time{}, nil, errBuildSuperseded
@@ -827,7 +846,7 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	// between them (member_positions.go).
 	plan := planMembers(old, keys, unshared, save.sortKeys)
 	report := buildReport{
-		hash: hash, at: at, itemCount: itemCount, warnings: wj,
+		hash: hash, at: at, itemCount: itemCount, warnings: warnings,
 		partial: partial, membersPlain: plainMembers(keys, unshared),
 		changeEpoch: save.changeEpoch, changePos: save.changePos,
 		memberCount: len(keys), changeSpec: specDigest(resolved),

@@ -191,8 +191,7 @@ func pluginSearchTitleRankPolicy(ctx context.Context, rec pluginitems.KindRecord
 			}
 		}
 	}
-	flat := flatAudioQuery(rec.Decl, lib.Present, q)
-	policy.SearchFlatAudio = flat
+	withFlatAlbumSongs(&policy, rec, lib, q)
 	for _, level := range rec.Decl.Levels {
 		title := pluginitems.Project(core.KindItem{Key: core.PluginKey(1), Level: level.Key}, rec.Decl, lib.Present)
 		if title.Type == core.TypeSeason {
@@ -204,15 +203,24 @@ func pluginSearchTitleRankPolicy(ctx context.Context, rec pluginitems.KindRecord
 		if title.MediaClass == core.MediaClassMusic && title.MediaRole == core.MediaRoleTrack {
 			policy.MusicTrackLevels = append(policy.MusicTrackLevels, level.Key)
 		}
-		if flat {
-			incarnation := flatAlbumIncarnation(title)
-			if q.MatchesItemTypes(incarnation) {
-				policy.LevelTypes[title.Type] = append(policy.LevelTypes[title.Type], level.Key)
-				policy.MusicLevels[incarnation.MediaRole] = append(policy.MusicLevels[incarnation.MediaRole], level.Key)
-			}
-		}
 	}
 	return policy
+}
+
+// withFlatAlbumSongs lets policy, made for q, take the albums that are played as one
+// piece where q asks for songs: each stands there once more as its own song.
+func withFlatAlbumSongs(policy *pluginitems.TitleRankPolicy, rec pluginitems.KindRecord, lib core.Library, q frontend.ItemQuery) {
+	if policy.SearchFlatAudio = flatAudioQuery(rec.Decl, lib.Present, q); !policy.SearchFlatAudio {
+		return
+	}
+	for _, level := range rec.Decl.Levels {
+		title := pluginitems.Project(core.KindItem{Key: core.PluginKey(1), Level: level.Key}, rec.Decl, lib.Present)
+		song := flatAlbumIncarnation(title)
+		if q.MatchesItemTypes(song) {
+			policy.LevelTypes[title.Type] = append(policy.LevelTypes[title.Type], level.Key)
+			policy.MusicLevels[song.MediaRole] = append(policy.MusicLevels[song.MediaRole], level.Key)
+		}
+	}
 }
 
 func (c *KindCatalog) StoredSearchTitles(ctx context.Context, q frontend.ItemQuery, keys []core.RatingKey) (map[core.RatingKey]experience.PluginItemView, error) {

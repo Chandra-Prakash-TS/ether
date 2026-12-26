@@ -59,7 +59,7 @@ func (l library) check(t *testing.T, ix *Index) {
 	counts := map[string]int{}
 	for key, title := range l.titles {
 		ord, _ := s.Find(key)
-		if s.Kind(ord) != title.Kind || s.Year(ord) != title.Year || s.Rank(ord) != title.Rank || s.Series(ord) != title.Series || s.Rating(ord) != title.Rating {
+		if s.Kind(ord) != title.Kind || s.Year(ord) != title.Year || s.Rank(ord) != title.Rank || s.Series(ord) != title.Series || s.Rating(ord) != title.Rating || s.Popularity(ord) != PopularityOf(title.Popularity) {
 			t.Fatalf("title %d is kept as kind %d, year %d, rank %d, series %d; want %+v", key, s.Kind(ord), s.Year(ord), s.Rank(ord), s.Series(ord), title)
 		}
 		_, names := kept(title)
@@ -137,7 +137,7 @@ func randomTitle(rng *rand.Rand, key int64) Title {
 		}
 		return strings.Join(out, " ")
 	}
-	t := Title{Key: key, Kind: Kind(1 << rng.IntN(4)), Year: 1950 + rng.IntN(80), Rank: rng.IntN(150), Rating: rng.IntN(7), Own: []string{name(), name()}}
+	t := Title{Key: key, Kind: Kind(1 << rng.IntN(4)), Year: 1950 + rng.IntN(80), Rank: rng.IntN(150), Rating: rng.IntN(7), Popularity: rng.Float64() * 900, Own: []string{name(), name()}}
 	for range rng.IntN(4) {
 		t.Other = append(t.Other, name())
 	}
@@ -447,5 +447,20 @@ func TestNewFileAnswersWhileItIsFilled(t *testing.T) {
 	}
 	if !slices.Equal(seen, []int{showFirst, roots}) || ix.Snapshot().Len() != all {
 		t.Errorf("it answered with %v titles, and has %d", seen, ix.Snapshot().Len())
+	}
+}
+
+// A higher popularity is never less, and one a little higher already more.
+func TestPopularityKeepsItsOrder(t *testing.T) {
+	last := -1
+	for p := 0.0001; p < 100_000; p *= 1.001 {
+		if n := PopularityOf(p); n <= last {
+			t.Fatalf("%v is %d, a lower one %d", p, n, last)
+		} else {
+			last = n
+		}
+	}
+	if PopularityOf(0) != 0 || PopularityOf(-3) != 0 || PopularityOf(1e30) < last {
+		t.Error("none, or a very high one, is out of order")
 	}
 }

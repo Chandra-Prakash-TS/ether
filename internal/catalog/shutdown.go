@@ -78,6 +78,5 @@ func (c *Catalog) Close() {
 	if idle := c.BackgroundIdle(); idle != nil {
 		<-idle
 	}
-	c.personPopularity.close()
 	c.closeSearchFile()
 }

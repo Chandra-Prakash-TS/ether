@@ -2,6 +2,7 @@ package searchfile
 
 import (
 	"cmp"
+	"math"
 	"math/bits"
 	"slices"
 	"sort"
@@ -21,6 +22,7 @@ type Snapshot struct {
 	rank   []uint16
 	series []int64
 	rating []uint8
+	known  []uint16 // popularity alone, on a scale of its own (popular)
 	words  *vocabulary
 	names  uint64 // another number for other names or ordinals
 
@@ -47,6 +49,19 @@ func (s *Snapshot) Rank(ord uint32) int     { return int(s.rank[ord]) }
 func (s *Snapshot) Series(ord uint32) int64 { return s.series[ord] }
 func (s *Snapshot) Rating(ord uint32) int   { return int(s.rating[ord]) }
 
+// Popularity puts titles in the order of their popularity: more for a higher one. A
+// step is a twentieth of a percent.
+func (s *Snapshot) Popularity(ord uint32) int { return int(s.known[ord]) }
+
+// PopularityOf is Snapshot.Popularity of a title that is not in the file.
+func PopularityOf(popularity float64) int { return int(popular(popularity)) }
+
+// popular is a popularity as five bits of exponent and eleven of fraction.
+func popular(p float64) uint16 {
+	const lowest = (127 - 14) << 11
+	return uint16(min(max(int64(math.Float32bits(float32(max(p, 0)))>>12)-lowest, 0), math.MaxUint16))
+}
+
 // Applied is the position in the database's journal before which every change is in
 // the snapshot.
 func (s *Snapshot) Applied() int64 { return s.applied }
@@ -69,7 +84,7 @@ func (s *Snapshot) Find(key int64) (uint32, bool) {
 
 // Bytes is about how much memory the snapshot takes.
 func (s *Snapshot) Bytes() int {
-	return len(s.keys)*(8+1+2+2+8+1) + len(s.words.text) + len(s.words.masks)*(4+1+4+4)
+	return len(s.keys)*(8+1+2+2+8+1+2) + len(s.words.text) + len(s.words.masks)*(4+1+4+4)
 }
 
 func small(n int) uint16 { return uint16(min(max(n, 0), 1<<16-1)) }
@@ -111,11 +126,12 @@ func (s *Snapshot) with(changes []Title, words *vocabulary, namesMoved bool) *Sn
 		out.rank = changed(s, s.rank, changes, func(t Title) uint16 { return small(t.Rank) })
 		out.series = changed(s, s.series, changes, func(t Title) int64 { return t.Series })
 		out.rating = changed(s, s.rating, changes, func(t Title) uint8 { return tiny(t.Rating) })
+		out.known = changed(s, s.known, changes, func(t Title) uint16 { return popular(t.Popularity) })
 		return out
 	}
 	n := len(s.keys) + len(changes)
 	out.keys, out.kind, out.year = make([]int64, 0, n), make([]Kind, 0, n), make([]uint16, 0, n)
-	out.rank, out.series, out.rating = make([]uint16, 0, n), make([]int64, 0, n), make([]uint8, 0, n)
+	out.rank, out.series, out.rating, out.known = make([]uint16, 0, n), make([]int64, 0, n), make([]uint8, 0, n), make([]uint16, 0, n)
 	at := 0
 	copyTo := func(end int) {
 		out.keys = append(out.keys, s.keys[at:end]...)
@@ -124,6 +140,7 @@ func (s *Snapshot) with(changes []Title, words *vocabulary, namesMoved bool) *Sn
 		out.rank = append(out.rank, s.rank[at:end]...)
 		out.series = append(out.series, s.series[at:end]...)
 		out.rating = append(out.rating, s.rating[at:end]...)
+		out.known = append(out.known, s.known[at:end]...)
 		at = end
 	}
 	for _, t := range changes {
@@ -139,6 +156,7 @@ func (s *Snapshot) with(changes []Title, words *vocabulary, namesMoved bool) *Sn
 			out.rank = append(out.rank, small(t.Rank))
 			out.series = append(out.series, t.Series)
 			out.rating = append(out.rating, tiny(t.Rating))
+			out.known = append(out.known, popular(t.Popularity))
 		}
 	}
 	copyTo(len(s.keys))

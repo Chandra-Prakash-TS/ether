@@ -428,6 +428,7 @@ func (ix *Index) Fill(ctx context.Context, state State, series map[int64]string,
 				s.rank = append(s.rank, small(t.Rank))
 				s.series = append(s.series, t.Series)
 				s.rating = append(s.rating, tiny(t.Rating))
+				s.known = append(s.known, popular(t.Popularity))
 			}
 			return nil
 		}); err != nil {
@@ -506,7 +507,7 @@ func (s *Snapshot) parts() ([]part, error) {
 	for i := range counts {
 		counts[i] = s.words.before[i+1] - s.words.before[i]
 	}
-	parts := []part{{name: "keys", of: s.keys}, {name: "kind", of: s.kind}, {name: "year", of: s.year}, {name: "rank", of: s.rank}, {name: "series", of: s.series}, {name: "rating", of: s.rating},
+	parts := []part{{name: "keys", of: s.keys}, {name: "kind", of: s.kind}, {name: "year", of: s.year}, {name: "rank", of: s.rank}, {name: "series", of: s.series}, {name: "rating", of: s.rating}, {name: "popularity", of: s.known},
 		{name: "words", of: []byte(s.words.text)}, {name: "offsets", of: s.words.offsets}, {name: "names", of: counts}}
 	for i, p := range parts {
 		var err error
@@ -602,16 +603,16 @@ func (ix *Index) LoadMemory(ctx context.Context) error {
 		return parts[name].Len()
 	}
 	n, w := size("keys")/8, size("names")/4
-	if size("kind") != n || size("year") != 2*n || size("rank") != 2*n || size("series") != 8*n || size("rating") != n || size("offsets") != 4*(w+1) {
+	if size("kind") != n || size("year") != 2*n || size("rank") != 2*n || size("series") != 8*n || size("rating") != n || size("popularity") != 2*n || size("offsets") != 4*(w+1) {
 		return errors.New("searchfile: the saved numbers do not fit together")
 	}
-	s := &Snapshot{keys: make([]int64, n), kind: make([]Kind, n), year: make([]uint16, n), rank: make([]uint16, n), series: make([]int64, n), rating: make([]uint8, n),
+	s := &Snapshot{keys: make([]int64, n), kind: make([]Kind, n), year: make([]uint16, n), rank: make([]uint16, n), series: make([]int64, n), rating: make([]uint8, n), known: make([]uint16, n),
 		names: namesNumber.Add(1)}
 	offsets, counts := make([]uint32, w+1), make([]uint32, w)
 	for _, part := range []struct {
 		name string
 		to   any
-	}{{"keys", s.keys}, {"kind", s.kind}, {"year", s.year}, {"rank", s.rank}, {"series", s.series}, {"rating", s.rating}, {"offsets", offsets}, {"names", counts}} {
+	}{{"keys", s.keys}, {"kind", s.kind}, {"year", s.year}, {"rank", s.rank}, {"series", s.series}, {"rating", s.rating}, {"popularity", s.known}, {"offsets", offsets}, {"names", counts}} {
 		if parts[part.name] == nil {
 			continue
 		}

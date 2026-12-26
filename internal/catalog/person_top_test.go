@@ -1,12 +1,11 @@
 package catalog
 
 import (
-	"context"
 	"database/sql"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -55,7 +54,7 @@ func creditedByRows(t *testing.T, db *sql.DB, person int64, types string, limit 
 	return out
 }
 
-func TestPersonTitlesComeInTheDailyOrder(t *testing.T) {
+func TestPersonTitlesComeInTheOrderOfTheirPopularity(t *testing.T) {
 	c, db, exec := openTopCatalog(t)
 	ctx := t.Context()
 	add := func(key core.RatingKey, typ core.MediaType, popularity float64, adult int, people ...int64) {
@@ -100,45 +99,24 @@ func TestPersonTitlesComeInTheDailyOrder(t *testing.T) {
 			}
 		}
 	}
-	compare("before the daily popularity is built")
-	if _, err := c.RebuildRank(ctx); err != nil {
-		t.Fatal(err)
-	}
-	compare("with the daily popularity")
-	// A title that came since is in its place, without a new popularity.
-	loaded := c.personPopularity.order
+	compare("at first")
 	add(core.MovieKey(2000), core.TypeMovie, 1000, 0, 1, 9)
 	compare("with a new title")
-	if c.personPopularity.order != loaded {
-		t.Error("read the popularity again for one new title")
-	}
-	// Many new ones have it read again, but not for every person that is opened.
-	c.personPopularity.order.loaded = c.now().Add(-2 * popularityStale)
-	for i := range int64(2 * popularityUnknown) {
-		add(core.MovieKey(3000+i), core.TypeMovie, float64(500+i), 0, 1, 9)
-	}
-	compare("with many new titles")
-	if c.personPopularity.order == loaded {
-		t.Error("many new titles are looked up one by one for ever")
-	}
-	// Until the next daily popularity a title keeps its place, as on every other page.
 	exec(`UPDATE catalog_titles SET popularity=5000 WHERE key=?`, core.MovieKey(1001))
-	if got, err := c.PersonCreditKeys(ctx, 9, all, 1); err != nil || got[0] == core.MovieKey(1001) {
-		t.Errorf("before the next daily popularity: %v, %v", got, err)
-	}
-	c.SetNow(func() time.Time { return time.Now().Add(24 * time.Hour) })
-	if _, err := c.RebuildRank(ctx); err != nil {
-		t.Fatal(err)
-	}
-	compare("a day later")
-	if c.personPopularity.close(); c.personPopularity.order != nil {
-		t.Error("the popularity stays in memory")
-	}
+	exec(`UPDATE catalog_titles SET adult=1 WHERE key=?`, core.MovieKey(1002))
+	compare("with another popularity")
+	// While the search file is opened or made, the titles themselves are asked.
+	c.searchFile.onDisk = true
+	ix := c.searchFile.index.Swap(nil)
+	compare("without the search file")
+	c.searchFile.index.Store(ix)
+	add(core.MovieKey(2001), core.TypeMovie, 2000, 0, 1, 9)
+	compare("with a title that the search file has not heard of")
 }
 
-// A person in many episodes and few films, asked for films and series: the episodes' keys
-// say already that they are not wanted, so nothing is looked up for them.
-func TestPersonTitlesReadNoUnwantedEpisodes(t *testing.T) {
+// Whoever opens a person or searches for one waits for the person's own credits, and not
+// for a single title or the popularity of all of them.
+func TestPersonTitlesAreOrderedWithoutReadingAny(t *testing.T) {
 	c, _, exec := openTopCatalog(t)
 	add := func(key core.RatingKey, typ core.MediaType, popularity float64) {
 		t.Helper()
@@ -151,91 +129,35 @@ func TestPersonTitlesReadNoUnwantedEpisodes(t *testing.T) {
 	for i := range 600 {
 		add(core.EpisodeKey(50, 1+i/30, 1+i%30), core.TypeEpisode, 0)
 	}
-	if _, err := c.RebuildRank(t.Context()); err != nil {
+	ix, err := c.namesIndex(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, stats := store.WithQueryStats(t.Context())
-	if _, err := c.popularity(ctx, 0, nil); err != nil {
+	if err := c.catchUpSearch(t.Context(), ix); err != nil {
 		t.Fatal(err)
 	}
-	loaded, before := c.personPopularity.order, stats.Reads()
-	got, err := c.PersonCreditKeys(ctx, 7, []core.MediaType{core.TypeMovie, core.TypeShow}, 24)
-	if err != nil || len(got) != 5 {
-		t.Fatalf("got %v, %v", got, err)
+	for _, whole := range []bool{true, false} {
+		c.searchFile.onDisk = true // no search takes in changes
+		if !whole {
+			c.searchFile.index.Store(nil)
+		}
+		ctx, stats := store.WithQueryStats(t.Context())
+		stats.TrackAllStatements()
+		got, err := c.PersonCreditKeys(ctx, 7, []core.MediaType{core.TypeMovie, core.TypeShow}, 24)
+		if err != nil || len(got) != 5 || got[0] != core.MovieKey(104) {
+			t.Fatalf("got %v, %v", got, err)
+		}
+		titles := int64(0)
+		for _, q := range stats.Statements() {
+			if strings.Contains(q.SQL, "catalog_rank") {
+				t.Errorf("the popularity of all titles is read: %s", q.SQL)
+			}
+			if strings.Contains(q.SQL, "catalog_titles t WHERE t.key=w.id") {
+				titles += q.Rows
+			}
+		}
+		if want := map[bool]int64{true: 0, false: 5}[whole]; titles != want {
+			t.Errorf("with the search file %v: %d titles are read, want %d", whole, titles, want)
+		}
 	}
-	// The person's credits, and which popularity is built.
-	if reads := stats.Reads() - before; reads != 2 {
-		t.Errorf("%d reads, want 2", reads)
-	}
-	if c.personPopularity.order != loaded {
-		t.Error("the popularity was read again")
-	}
-	if got, err = c.PersonCreditKeys(ctx, 7, []core.MediaType{core.TypeMovie, core.TypeEpisode}, 24); err != nil || len(got) != 24 {
-		t.Errorf("with episodes: %d titles, %v", len(got), err)
-	}
-}
-
-// Who leaves while the popularity is read neither waits for the end nor ends it for the
-// others.
-func TestPopularityIsReadOnceForEverybody(t *testing.T) {
-	c, _, exec := openTopCatalog(t)
-	exec(`INSERT INTO catalog_titles(key,type,title,popularity,browsable) VALUES(?,'movie','T',3,1)`, core.MovieKey(1))
-	if _, err := c.RebuildRank(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	reading := &popularityReading{done: make(chan struct{})}
-	c.personPopularity.reading = reading
-	leaves, leave := context.WithCancel(t.Context())
-	left, stayed := make(chan error), make(chan *popularityOrder)
-	go func() { _, err := c.popularity(leaves, 0, nil); left <- err }()
-	go func() { order, _ := c.popularity(t.Context(), 0, nil); stayed <- order }()
-	leave()
-	if err := <-left; err == nil {
-		t.Fatal("who left has an answer that is not read yet")
-	}
-	if !c.beginBackground() {
-		t.Fatal("closed")
-	}
-	c.readPopularityOnce(leaves, reading) // begun by the one who left
-	if order := <-stayed; order == nil || order != reading.order {
-		t.Fatalf("who stayed: %v, %v", order, reading.err)
-	}
-	if _, _, ok := c.personPopularity.order.of(core.MovieKey(1)); !ok {
-		t.Error("the title is missing")
-	}
-}
-
-// The page of a person has little time. While the popularity is still being read it
-// goes out by what is known of these titles alone, or by the order of the day before.
-func TestPersonTitlesDoNotWaitForAPopularityBeingRead(t *testing.T) {
-	c, _, exec := openTopCatalog(t)
-	want := make([]core.RatingKey, 0, 100)
-	for i := range 100 {
-		key := core.MovieKey(int64(1 + i))
-		exec(`INSERT INTO catalog_titles(key,type,title,popularity,browsable) VALUES(?,'movie','T',?,1)`, key, 1+i)
-		exec(`INSERT INTO catalog_credits(key,kind,ord,name,person_tmdb) VALUES(?,'cast',1,'Somebody',7)`, key)
-		want = append(want, key)
-	}
-	slices.Reverse(want)
-	if _, err := c.RebuildRank(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	types := []core.MediaType{core.TypeMovie}
-	begun := &popularityReading{done: make(chan struct{})} // nobody ends it
-	c.personPopularity.reading = begun
-	if got, err := c.PersonCreditKeys(t.Context(), 7, types, 100); err != nil || !slices.Equal(got, want) {
-		t.Fatalf("after a start: %v, %v", got, err)
-	}
-	c.personPopularity.reading = nil
-	if _, err := c.popularity(t.Context(), 0, nil); err != nil {
-		t.Fatal(err)
-	}
-	// The next daily order, still being read.
-	exec(`UPDATE catalog_titles SET popularity=1000 WHERE key=?`, core.MovieKey(1))
-	exec(`UPDATE catalog_meta SET v='later' WHERE k='rank_built'`)
-	c.personPopularity.reading = begun
-	if got, err := c.PersonCreditKeys(t.Context(), 7, types, 100); err != nil || !slices.Equal(got, want) {
-		t.Fatalf("with the order of the day before: %v, %v", got, err)
-	}
-	c.personPopularity.reading = nil
 }

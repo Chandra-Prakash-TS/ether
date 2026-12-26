@@ -90,7 +90,7 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 	if err != nil {
 		return nil, nil, err
 	}
-	pairs, scores := []byte{'['}, map[personKey]float32{}
+	pairs, scores := []byte{'['}, map[personKey]int{}
 	for person, list := range top {
 		for _, title := range list {
 			if len(pairs) > 1 {
@@ -127,7 +127,7 @@ func (c *Catalog) personCredits(ctx context.Context, persons []int64, types []co
 	args := append(append([]any{}, gateArgs...), string(pairs))
 	type rankedCredit struct {
 		credit     core.PersonCredit
-		popularity float32
+		popularity int
 		order      int64
 	}
 	ranked := make(map[int64][]rankedCredit)

@@ -42,7 +42,7 @@ const (
 
 // form is the version of the tables. A file of another form, or whose names
 // were folded by other rules (Language.Form), is built anew.
-const form = "4"
+const form = "5"
 
 // Kind is what a title is, as a bit.
 type Kind uint8
@@ -75,8 +75,10 @@ type Title struct {
 	Rank   int   // popularity, in thousandths of a score
 	Series int64 // the collection a film belongs to
 	Rating int   // its certificate as a number, 0 for none
-	Own    []string
-	Other  []string
+	// Popularity alone, as the catalogue has it.
+	Popularity float64
+	Own        []string
+	Other      []string
 }
 
 // Language tells the index what only the catalogue's folding of names knows.

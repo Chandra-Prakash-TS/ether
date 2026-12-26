@@ -451,8 +451,7 @@ func (c *Catalog) readSearchTitles(ctx context.Context, where string, args ...an
 		var t searchfile.Title
 		var kind, title, original, english string
 		var adult, votes int
-		var popularity float64
-		if err := rows.Scan(&t.Key, &kind, &adult, &t.Year, &popularity, &votes, &t.Series, &t.Rating, &title, &original, &english); err != nil {
+		if err := rows.Scan(&t.Key, &kind, &adult, &t.Year, &t.Popularity, &votes, &t.Series, &t.Rating, &title, &original, &english); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
@@ -470,7 +469,7 @@ func (c *Catalog) readSearchTitles(ctx context.Context, where string, args ...an
 		if t.Kind&rootKinds == 0 {
 			t.Rating = 0 // a season or episode has its series', too
 		}
-		t.Rank = int(quantizeSearchImpactRank(popularity, votes))
+		t.Rank = int(quantizeSearchImpactRank(t.Popularity, votes))
 		t.Own = []string{foldedSearchName(title), foldedSearchName(original), foldedSearchName(english)}
 		titles = append(titles, t)
 	}

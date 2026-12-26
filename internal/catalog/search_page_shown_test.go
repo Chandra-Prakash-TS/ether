@@ -338,3 +338,36 @@ func TestPageKnowsTheOtherNamesOfItsTitles(t *testing.T) {
 		}
 	}
 }
+
+// The file has the other names of a title as folded words. A name of each kind answers
+// a query exactly as it does written as it is.
+func TestFoldedNamesAnswerAsTheyAreWritten(t *testing.T) {
+	names := []string{"Fast & Furious", "Fast and Furious", "Rocky II", "Rocky 2", "Rocky Two", "Se7en", "M*A*S*H", "Spider-Man: No Way Home", "Amélie", "L'Été", "WALL·E", "Ærøskøbing Straße",
+		"Москва слезам не верит", "千と千尋の神隠し", "기생충", "สวัสดี โลก", "The Godfather Part II", "Alien³", "½ Mensch", "(500) Days of Summer", "Ocean's Eleven", "Ocean's 11", "X-Men", "AT&T", "Nº 5", "I, Robot", "1", "$9.99", "Ringu", "The", "A", "9½ Weeks"}
+	queries := append(slices.Clone(names), "rocky", "seven", "spiderman no way home", "spider man", "amelie", "lete", "mash", "wall e", "strasse", "godfather 2", "alien 3", "oceans eleven", "oceans 11", "xmen", "x men", "at t", "fast furious", "500 days of summer", "神隠し")
+	exact, compared := 0, 0
+	for _, query := range queries {
+		match := TitleNameMatcher(query)
+		q := parseSearchQuery(query)
+		q.literalSequels = true
+		for _, name := range names {
+			written := core.Title{Type: core.TypeMovie, Title: "Quiet Harbour", AlternativeTitles: []string{name}}
+			folded := written
+			folded.AlternativeTitles = []string{foldedSearchName(name)}
+			if a, b := match(written), match(folded); a != b {
+				t.Errorf("%q answers %q with %v, folded with %v", name, query, a, b)
+			}
+			var scratch []int
+			a, b := scoreName(q, searchWords(name), &scratch), scoreName(q, searchWords(foldedSearchName(name)), &scratch)
+			if a != b {
+				t.Errorf("%q answers %q with %v, folded with %v", name, query, a, b)
+			}
+			if compared++; a == 1 {
+				exact++
+			}
+		}
+	}
+	if exact < len(names) {
+		t.Errorf("of %d comparisons only %d are exact", compared, exact)
+	}
+}

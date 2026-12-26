@@ -3,287 +3,72 @@ package catalog
 import (
 	"cmp"
 	"context"
-	"errors"
 	"slices"
-	"sync"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/searchfile"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // A person's best known titles. The credits are read by the person's own range of an
-// index, and the order comes from the popularity every page has (catalog_rank), which
-// is built once a day. It is kept in memory, because the busiest person's titles lie on
-// 250 pages of that table: 1.7 s from a cold slow disk. A copy of the popularity beside
-// every credit was 135 MB and wrote 77 KB for each one that changed.
-
-// popularityUnused is how long the popularity stays in memory after the last person.
-const popularityUnused = time.Hour
-
-// popularityOrder is catalog_rank in memory, 12 bytes a title.
-type popularityOrder struct {
-	version string
-	loaded  time.Time
-	types   map[core.MediaType]*popularityList
-}
-
-type popularityList struct {
-	keys  []int64 // ascending
-	score []float32
-}
-
-// adultScore marks a title that no person's page lists.
-const adultScore = -1
-
-func (o *popularityOrder) of(key core.RatingKey) (typ core.MediaType, score float32, ok bool) {
-	for typ, list := range o.types {
-		if i, found := slices.BinarySearch(list.keys, int64(key)); found {
-			return typ, list.score[i], true
-		}
-	}
-	return "", 0, false
-}
-
-type popularityMemory struct {
-	mu      sync.Mutex
-	order   *popularityOrder
-	reading *popularityReading
-	forget  *time.Timer
-}
-
-// popularityReading is one reading that everybody who needs it waits for.
-type popularityReading struct {
-	done  chan struct{} // closed when order and err are set
-	order *popularityOrder
-	err   error
-}
-
-// close lets go of the popularity and of the timer that would.
-func (m *popularityMemory) close() {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.order = nil
-	if m.forget != nil {
-		m.forget.Stop()
-	}
-}
-
-// The page of a person has 4 seconds for everything (experience.peopleReadBudget), and
-// from a cold slow disk the reading alone takes two. So a page waits popularityWait for
-// it, goes on without, and gives its own reading of the titles the same time.
-const popularityWait = time.Second
-
-// popularityInTime is popularity for a page. When the reading takes too long it returns
-// the order before it, or an empty one, and whole is false.
-func (c *Catalog) popularityInTime(ctx context.Context, wait <-chan time.Time) (order *popularityOrder, whole bool, err error) {
-	order, err = c.popularity(ctx, 0, wait)
-	if !errors.Is(err, errPopularityLate) {
-		return order, true, err
-	}
-	m := &c.personPopularity
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.order != nil {
-		return m.order, false, nil
-	}
-	return &popularityOrder{}, false, nil
-}
-
-var errPopularityLate = errors.New("catalog: the popularity is still being read")
-
-// popularity returns the daily popularity, read from the database when it is not in
-// memory, when a new one has been built, or, with stale, when it is an older one. The
-// reading belongs to the server: who leaves neither ends it nor waits for it. When wait
-// fires first the error is errPopularityLate; nil waits for as long as ctx lets it.
-func (c *Catalog) popularity(ctx context.Context, stale time.Duration, wait <-chan time.Time) (*popularityOrder, error) {
-	m := &c.personPopularity
-	for {
-		version, err := c.popularityVersion(ctx)
-		if err != nil {
-			return nil, err
-		}
-		m.mu.Lock()
-		if m.order != nil && m.order.version == version && (stale == 0 || c.now().Sub(m.order.loaded) < stale) {
-			defer m.mu.Unlock()
-			m.keep()
-			return m.order, nil
-		}
-		reading := m.reading
-		if reading == nil {
-			if !c.beginBackground() {
-				m.mu.Unlock()
-				return nil, context.Canceled // the server stops
-			}
-			reading = &popularityReading{done: make(chan struct{})}
-			m.reading = reading
-			go c.readPopularityOnce(ctx, reading)
-		}
-		m.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-wait:
-			return nil, errPopularityLate
-		case <-reading.done:
-		}
-		if reading.err != nil {
-			return nil, reading.err
-		}
-		if reading.order.version == version {
-			return reading.order, nil // however long it took
-		}
-	}
-}
-
-// keep lets the popularity stay for a while after its last use. The lock is held.
-func (m *popularityMemory) keep() {
-	if m.forget != nil {
-		m.forget.Reset(popularityUnused)
-		return
-	}
-	m.forget = time.AfterFunc(popularityUnused, func() {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		m.order = nil
-	})
-}
-
-// popularityVersion names the daily popularity that is built.
-func (c *Catalog) popularityVersion(ctx context.Context) (version string, err error) {
-	err = c.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(CASE WHEN k='rank_side' THEN v END),'') || '/' || COALESCE(MAX(CASE WHEN k='rank_built' THEN v END),'')
-		FROM catalog_meta WHERE k IN ('rank_side','rank_built')`).Scan(&version)
-	return version, err
-}
-
-func (c *Catalog) readPopularityOnce(ctx context.Context, reading *popularityReading) {
-	defer c.background.Done()
-	ctx, stop := c.publicationLifecycleContext(ctx)
-	defer stop()
-	loaded := c.now()
-	version, err := c.popularityVersion(ctx)
-	if err == nil {
-		reading.order, err = c.readPopularity(ctx)
-	}
-	reading.err = err
-	m := &c.personPopularity
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err == nil {
-		reading.order.version, reading.order.loaded = version, loaded
-		m.order = reading.order
-		m.keep()
-	}
-	m.reading = nil
-	close(reading.done)
-}
-
-// readPopularity reads catalog_rank whole. Without an order SQLite takes the smallest
-// index that has these columns, which lies in one piece as the daily build wrote it.
-func (c *Catalog) readPopularity(ctx context.Context) (*popularityOrder, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT key,type,adult,CAST(-rk AS DOUBLE PRECISION) FROM catalog_rank`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	read := map[string][]personTitle{}
-	for rows.Next() {
-		var key, adult int64
-		var typ string
-		var score float64
-		if err := rows.Scan(&key, &typ, &adult, &score); err != nil {
-			return nil, err
-		}
-		if adult != 0 {
-			score = adultScore
-		}
-		read[typ] = append(read[typ], personTitle{core.RatingKey(key), float32(score)})
-	}
-	order := &popularityOrder{types: map[core.MediaType]*popularityList{}}
-	for typ, titles := range read {
-		slices.SortFunc(titles, func(a, b personTitle) int { return cmp.Compare(a.key, b.key) })
-		list := &popularityList{keys: make([]int64, len(titles)), score: make([]float32, len(titles))}
-		for i, title := range titles {
-			list.keys[i], list.score[i] = int64(title.key), title.score
-		}
-		order.types[core.MediaType(typ)] = list
-	}
-	return order, rows.Err()
-}
+// index, and the order comes from the popularity that the search file has in memory for
+// every title. A copy of the popularity beside every credit was 135 MB and wrote 77 KB
+// for each one that changed.
 
 // personTitle is a title that credits a person.
 type personTitle struct {
 	key   core.RatingKey
-	score float32
+	score int
 }
 
-// popularityStale is how old the popularity in memory may be when many of a person's
-// titles are not in it: a new server gets all its titles after the first person is
-// opened.
-const (
-	popularityStale   = time.Minute
-	popularityUnknown = 32
-)
-
 // personTopTitles returns each person's most popular credited titles of types, at most
-// limit, in the order of the daily popularity and then by key. Titles opened on demand
-// (not browsable) are among them.
+// limit, in the order of popularity and then by key. Titles opened on demand (not
+// browsable) are among them.
 func (c *Catalog) personTopTitles(ctx context.Context, persons []int64, types []core.MediaType, limit int) (map[int64][]personTitle, error) {
 	credited, err := c.personCreditedKeys(ctx, persons)
 	if err != nil || len(credited) == 0 {
 		return nil, err
 	}
-	wait := time.NewTimer(popularityWait)
-	defer wait.Stop()
-	order, whole, err := c.popularityInTime(ctx, wait.C)
+	var kinds searchfile.Kind
+	for _, typ := range types {
+		kinds |= searchKinds[string(typ)]
+	}
+	s := c.wholeSnapshot(ctx)
+	out := make(map[int64][]personTitle, len(credited))
+	rest := map[int64][]core.RatingKey{}
+	unknown := map[core.RatingKey]bool{}
+	for person, keys := range credited {
+		for _, key := range keys {
+			if s != nil {
+				if ord, ok := s.Find(int64(key)); ok {
+					if s.Kind(ord)&kinds != 0 {
+						out[person] = append(out[person], personTitle{key, s.Popularity(ord)})
+					}
+					continue
+				}
+			}
+			if creditedAs(key, types) {
+				rest[person] = append(rest[person], key)
+			}
+		}
+		for _, key := range rest[person] {
+			// Seasons and episodes have no popularity: they come last, and are
+			// read only for a person with too few films and series.
+			if kind := key.Kind(); kind != core.KindSeason && kind != core.KindEpisode || len(out[person]) < limit {
+				unknown[key] = true
+			}
+		}
+	}
+	found, err := c.titlePopularity(ctx, unknown, types)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[int64][]personTitle, len(credited))
-	for retried := false; ; retried = true {
-		unknown := map[core.RatingKey]bool{}
-		clear(out)
-		rest := map[int64][]core.RatingKey{}
-		for person, keys := range credited {
-			for _, key := range keys {
-				typ, score, ok := order.of(key)
-				switch {
-				case ok && score != adultScore && slices.Contains(types, typ):
-					out[person] = append(out[person], personTitle{key, score})
-				case !ok && creditedAs(key, types):
-					rest[person] = append(rest[person], key)
-				}
-			}
-			for _, key := range rest[person] {
-				// Seasons and episodes have no popularity: they come last, and are
-				// read only for a person with too few films and series.
-				if kind := key.Kind(); kind != core.KindSeason && kind != core.KindEpisode || len(out[person]) < limit {
-					unknown[key] = true
-				}
+	for person, keys := range rest {
+		for _, key := range keys {
+			if score, ok := found[key]; ok {
+				out[person] = append(out[person], personTitle{key, score})
 			}
 		}
-		if whole && !retried && len(unknown) > popularityUnknown {
-			newer, err := c.popularity(ctx, popularityStale, wait.C)
-			if err != nil && !errors.Is(err, errPopularityLate) {
-				return nil, err
-			}
-			if err == nil {
-				order = newer
-				continue
-			}
-		}
-		found, err := c.titlePopularity(ctx, unknown, types)
-		if err != nil {
-			return nil, err
-		}
-		for person, keys := range rest {
-			for _, key := range keys {
-				if score, ok := found[key]; ok {
-					out[person] = append(out[person], personTitle{key, score})
-				}
-			}
-		}
-		break
 	}
 	for person, titles := range out {
 		slices.SortFunc(titles, func(a, b personTitle) int {
@@ -292,6 +77,22 @@ func (c *Catalog) personTopTitles(ctx context.Context, persons []int64, types []
 		out[person] = slices.Clip(titles[:min(len(titles), limit)])
 	}
 	return out, nil
+}
+
+// wholeSnapshot is what the search file has in memory, or nil while it is opened or
+// made: then the titles are asked one by one.
+func (c *Catalog) wholeSnapshot(ctx context.Context) *searchfile.Snapshot {
+	ix := c.searchFile.index.Load()
+	if !c.searchFile.onDisk {
+		var err error
+		if ix, err = c.namesIndex(ctx); err != nil || ix != nil && c.catchUpSearch(ctx, ix) != nil {
+			return nil
+		}
+	}
+	if ix == nil || ix.Snapshot().Part() {
+		return nil
+	}
+	return ix.Snapshot()
 }
 
 // creditedAs reports whether key can be a title of types, from the key alone.
@@ -339,14 +140,9 @@ func (c *Catalog) personCreditedKeys(ctx context.Context, persons []int64) (map[
 	return out, rows.Err()
 }
 
-// popularityPart is how many titles titlePopularity reads at once.
-const popularityPart = 64
-
-// titlePopularity reads titles that the daily popularity doesn't have, films and series
-// first. It stops after popularityWait: without the daily popularity these are all of a
-// person's titles, and each can lie on a page of its own.
-func (c *Catalog) titlePopularity(ctx context.Context, keys map[core.RatingKey]bool, types []core.MediaType) (map[core.RatingKey]float32, error) {
-	out := map[core.RatingKey]float32{}
+// titlePopularity reads titles that the search file doesn't have.
+func (c *Catalog) titlePopularity(ctx context.Context, keys map[core.RatingKey]bool, types []core.MediaType) (map[core.RatingKey]int, error) {
+	out := map[core.RatingKey]int{}
 	if len(keys) == 0 {
 		return out, nil
 	}
@@ -355,17 +151,6 @@ func (c *Catalog) titlePopularity(ctx context.Context, keys map[core.RatingKey]b
 		list = append(list, key)
 	}
 	slices.Sort(list)
-	for began := time.Now(); len(list) > 0 && (len(out) == 0 || time.Since(began) < popularityWait); {
-		part := list[:min(len(list), popularityPart)]
-		if err := c.readTitlePopularity(ctx, part, types, out); err != nil {
-			return nil, err
-		}
-		list = list[len(part):]
-	}
-	return out, nil
-}
-
-func (c *Catalog) readTitlePopularity(ctx context.Context, list []core.RatingKey, types []core.MediaType, out map[core.RatingKey]float32) error {
 	wanted, arg := store.IntegerKeyRows(store.DialectOf(c.db), list)
 	query := `WITH wanted(id) AS (` + wanted + `) SELECT t.key,t.type,t.popularity FROM wanted w CROSS JOIN catalog_titles t WHERE t.key=w.id AND t.adult=0`
 	if store.DialectOf(c.db) == store.Postgres {
@@ -374,7 +159,7 @@ func (c *Catalog) readTitlePopularity(ctx context.Context, list []core.RatingKey
 	}
 	rows, err := store.QueryRead(ctx, c.db, query, arg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -382,11 +167,11 @@ func (c *Catalog) readTitlePopularity(ctx context.Context, list []core.RatingKey
 		var typ string
 		var popularity float64
 		if err := rows.Scan(&key, &typ, &popularity); err != nil {
-			return err
+			return nil, err
 		}
 		if slices.Contains(types, core.MediaType(typ)) {
-			out[core.RatingKey(key)] = float32(popularity)
+			out[core.RatingKey(key)] = searchfile.PopularityOf(popularity)
 		}
 	}
-	return rows.Err()
+	return out, rows.Err()
 }

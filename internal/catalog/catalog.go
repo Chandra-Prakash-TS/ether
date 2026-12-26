@@ -307,7 +307,6 @@ type Catalog struct {
 	visibility               *libraryfilter.Filter // every rule: browsing and discovery
 	searchVis                *libraryfilter.Filter // rules scoped everywhere: explicit search
 	pgSearchReady            atomic.Bool
-	personPopularity         popularityMemory
 	// Release staging of the library tallies (tally_pending.go).
 	tallyPendingLiveDone  atomic.Bool
 	tallyPendingReadyDone atomic.Bool

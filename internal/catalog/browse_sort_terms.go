@@ -299,9 +299,29 @@ func (c *Catalog) indexedBrowseSort(ctx context.Context, q core.BrowseQuery, ali
 }
 
 func (c *Catalog) readIndexedSortPage(ctx context.Context, alias, where string, args []any, sort indexedSortPage, offset, limit int) ([]core.Title, error) {
+	if sort.index == "catalog_season_premiere_desc" && store.DialectOf(c.db) == store.SQLite && !strings.Contains(c.indexedBy(sort.index), sort.index) {
+		return c.readSeasonsLatestFirst(ctx, where, args, sort, offset, limit)
+	}
 	query := "SELECT " + prefixedCols(alias) + " FROM " + c.sortPageFrom(alias, sort.index) +
 		" WHERE " + where + " ORDER BY " + sort.order + " LIMIT ? OFFSET ?"
 	return c.queryPagedTitles(ctx, query, append(append([]any{}, args...), limit, offset)...)
+}
+
+// readSeasonsLatestFirst reads the order by premiere, latest first and those without one
+// last, from the index that has the earliest first: it holds the two groups the other way
+// round, so they are read apart.
+func (c *Catalog) readSeasonsLatestFirst(ctx context.Context, where string, args []any, sort indexedSortPage, offset, limit int) ([]core.Title, error) {
+	var parts []string
+	var bind []any
+	for _, premiered := range []string{"(s.season_premiere_ts=0)=0", "(s.season_premiere_ts=0)=1"} {
+		_, dates, _ := strings.Cut(sort.order, ", ") // within a group the first term is the same
+		parts = append(parts, "SELECT * FROM (SELECT s.key,s.season_premiere_ts FROM "+c.sortPageFrom("s", sort.index)+
+			" WHERE "+where+" AND "+premiered+" ORDER BY "+dates+" LIMIT ?)")
+		bind = append(append(bind, args...), offset+limit)
+	}
+	query := "SELECT " + prefixedCols("s") + " FROM (SELECT s.key FROM (" + strings.Join(parts, " UNION ALL ") + ") s ORDER BY " + sort.order +
+		" LIMIT ? OFFSET ?) keys CROSS JOIN catalog_titles s WHERE s.key=keys.key ORDER BY " + sort.order
+	return c.queryPagedTitles(ctx, query, append(bind, limit, offset)...)
 }
 
 func (c *Catalog) browseSortTermPage(ctx context.Context, q core.BrowseQuery, alias, from, where string, args []any, offset, limit int) ([]core.Title, error) {

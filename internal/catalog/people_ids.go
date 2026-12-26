@@ -209,10 +209,11 @@ func (c *Catalog) newPeopleOf(ctx context.Context, ix *searchfile.Index, keys []
 
 // peopleInFile returns those of the name run together, those with words that begin
 // with terms, and where these are more than limit, those with the whole words: the
-// most credited of each. ok is false where there is no file yet.
+// most credited of each. ok is false until the file has them all.
 func (c *Catalog) peopleInFile(ctx context.Context, terms namematch.Terms, limit int) (people []PersonMatch, ok bool, _ error) {
 	ix, err := c.namesIndex(ctx)
-	if err != nil || ix == nil {
+	if err != nil || ix == nil || ix.Snapshot().Part() {
+		// People come last into a new file.
 		return nil, false, err
 	}
 	if err := c.catchUpSearch(ctx, ix); err != nil {

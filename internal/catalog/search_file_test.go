@@ -3,6 +3,7 @@ package catalog
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -586,18 +587,78 @@ func TestSaveInTheMiddleOfASearch(t *testing.T) {
 	}
 }
 
-// While the file is being made nobody is told that there is nothing, or how much.
+// While the file is being made nobody is told that there is nothing, or how much, or
+// that a title is not in the library: not by the page, not by who looks for people or
+// picks a title, and also where it was finished in the middle of the search.
 func TestSearchWhileTheFileIsMadeSaysThatMoreIsComing(t *testing.T) {
 	s := startSearchServer(t, t.TempDir())
 	defer s.stop()
-	s.add(movie(1), "Pine")
-	s.follow()
-	s.searchFile.filling.Store(true)
-	for query, want := range map[string]int{"pine": 1, "river": 0} {
-		ctx, pending := core.WithSearchPending(core.WithSearchLocalOnly(core.WithCatalogViewer(t.Context(), &core.User{ID: 7})))
-		page, handled, err := s.StoredRootSearchPage(ctx, query, []core.MediaType{core.TypeMovie}, []core.Filter{{Type: core.TypeMovie}}, core.SearchPageOrder{}, 0, 10, nil, nil, nil, nil)
-		if err != nil || !handled || len(page.Items) != want || !page.NoTotal || !pending.Pending() {
-			t.Errorf("%q: %d titles, without a total %v, more is coming %v, %v", query, len(page.Items), page.NoTotal, pending.Pending(), err)
+	s.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<12000)
+		INSERT INTO catalog_titles(key,type,title,year,popularity,released_ts,browsable,detail) SELECT 1000000000000000+i,'movie','Pine '||i,1990,3,1000000000,1,1 FROM n`)
+	s.exec(`INSERT INTO catalog_credits(key,person_tmdb,name) VALUES(?,77,'Pine Someone')`, movie(12000))
+	whole := s.searchFile.index.Load()
+	checked := 0
+	partly := func(ix *searchfile.Index) {
+		checked++
+		s.searchFile.index.Store(ix)
+		defer s.searchFile.index.Store(whole)
+		types := []core.MediaType{core.TypeMovie}
+		var last *titleMatches
+		for query, want := range map[string]int{"pine 1": 5, "pine 11999": 0} {
+			ctx, pending := core.WithSearchPending(core.WithSearchLocalOnly(core.WithCatalogViewer(t.Context(), &core.User{ID: 7})))
+			page, handled, err := s.StoredRootSearchPage(ctx, query, types, []core.Filter{{Type: core.TypeMovie}}, core.SearchPageOrder{}, 0, 5, nil, nil, nil, nil)
+			if err != nil || !handled || len(page.Items) < want || !page.NoTotal || !pending.Pending() {
+				t.Errorf("%q: %d titles, without a total %v, more is coming %v, %v", query, len(page.Items), page.NoTotal, pending.Pending(), err)
+			}
+			if last, err = s.matchTitles(ctx, parseSearchQuery(query), types, false, false); err != nil {
+				t.Fatal(err)
+			}
 		}
+		if people, err := s.MatchPeople(t.Context(), []string{"someone"}, 5); err != nil || len(people) != 1 {
+			t.Errorf("the people found are %v, %v", people, err)
+		}
+		picked, err := s.Search(WithTitlePicker(t.Context()), "pine 11999", types, 5)
+		if err != nil || len(picked) == 0 || picked[0].Key != movie(11999) {
+			t.Errorf("picked are %d titles, %v", len(picked), err)
+		}
+		if s.notStored(context.WithValue(t.Context(), titleMatchesKey{}, last))(movie(11999)) {
+			t.Error("a title that is not in the file yet is taken for not stored")
+		}
+	}
+	other, err := searchfile.Open(t.Context(), filepath.Join(t.TempDir(), "other.db"), searchLanguage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := other.Fill(t.Context(), searchfile.State{Word: 1, Next: 2}, nil, func(ctx context.Context, after int64) ([]searchfile.Title, error) {
+		titles, _, err := s.readSearchTitles(ctx, "t.key>? ORDER BY t.key LIMIT ?", after, 2000)
+		return titles, err
+	}, s.everybodyCredited, func() {
+		if checked == 0 {
+			partly(other)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if checked == 0 || other.Snapshot().Part() {
+		t.Errorf("looked at %d times, at the end more is coming: %v", checked, other.Snapshot().Part())
+	}
+}
+
+// A search that runs while the file is given up goes the other way, and does not end in
+// an error.
+func TestSearchWhoseFileIsGivenUpIsNotHandled(t *testing.T) {
+	s := startSearchServer(t, t.TempDir())
+	defer s.stop()
+	s.add(movie(1), "Pine")
+	ix := s.follow()
+	ctx := core.WithSearchLocalOnly(core.WithCatalogViewer(t.Context(), &core.User{ID: 7}))
+	gone := func(context.Context, bool, int) ([]core.Title, error) {
+		s.searchFile.index.Store(nil)
+		return nil, errors.Join(errors.New("sql: database is closed"), ix.Close())
+	}
+	_, handled, err := s.StoredRootSearchPage(ctx, "pine", []core.MediaType{core.TypeMovie}, []core.Filter{{Type: core.TypeMovie}}, core.SearchPageOrder{}, 0, 5, nil, nil, gone, nil)
+	if err != nil || handled {
+		t.Errorf("handled %v, %v", handled, err)
 	}
 }

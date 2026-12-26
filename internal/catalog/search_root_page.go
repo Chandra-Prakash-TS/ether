@@ -1119,10 +1119,21 @@ func (c *Catalog) rankLiveSearchRoots(ctx context.Context, query string, live []
 // It does not hide anything from a viewer by itself: the caller's check decides
 // about every stored title, also one outside the browsable catalogue.
 func (c *Catalog) StoredRootSearchPage(ctx context.Context, query string, types []core.MediaType, filters []core.Filter, order core.SearchPageOrder, offset, limit int,
+	pluginRanks []core.StoredPluginSearchRank, pluginLive []core.Title, leading core.SearchLeadingResults, authorizeLive func(context.Context, []core.Title) ([]core.Title, error)) (core.CanonicalSearchPage, bool, error) {
+	ix := c.searchFile.index.Load()
+	page, handled, err := c.storedRootSearchPage(ctx, query, types, filters, order, offset, limit, pluginRanks, pluginLive, leading, authorizeLive)
+	if err != nil && ctx.Err() == nil && (errors.Is(err, errSearchNotReady) || ix != nil && c.searchFile.index.Load() != ix) {
+		// The file was given up meanwhile: the disk is full, or it is damaged.
+		return core.CanonicalSearchPage{}, false, nil
+	}
+	return page, handled, err
+}
+
+func (c *Catalog) storedRootSearchPage(ctx context.Context, query string, types []core.MediaType, filters []core.Filter, order core.SearchPageOrder, offset, limit int,
 	pluginRanks []core.StoredPluginSearchRank, pluginLive []core.Title, leading core.SearchLeadingResults, authorizeLive func(context.Context, []core.Title) ([]core.Title, error)) (page core.CanonicalSearchPage, handled bool, _ error) {
 	began := time.Now()
 	perftrace.CatalogueBranchPhase(ctx, "index_candidates")
-	if c.searchFile.filling.Load() {
+	if c.searchFileInPart() {
 		// It answers with what is in the file so far: more is coming, also where that is
 		// nothing yet.
 		order.NoTotal = true

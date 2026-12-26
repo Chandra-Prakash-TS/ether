@@ -25,6 +25,7 @@ type Snapshot struct {
 	names  uint64 // another number for other names or ordinals
 
 	applied int64 // every change before this position is in it
+	part    bool  // the file is still being filled
 }
 
 // namesNumber counts the states of names that this process has seen, of every
@@ -49,6 +50,10 @@ func (s *Snapshot) Rating(ord uint32) int   { return int(s.rating[ord]) }
 // Applied is the position in the database's journal before which every change is in
 // the snapshot.
 func (s *Snapshot) Applied() int64 { return s.applied }
+
+// Part reports that more titles are coming, and all people: the file was being filled
+// when this was taken.
+func (s *Snapshot) Part() bool { return s.part }
 
 func (s *Snapshot) at(applied int64) *Snapshot {
 	out := *s

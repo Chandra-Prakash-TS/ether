@@ -84,7 +84,6 @@ type searchFile struct {
 
 	// opening ends when the file answers, or cannot. It is nil before the first try.
 	opening atomic.Pointer[chan struct{}]
-	filling atomic.Bool // it answers with what is in it so far
 
 	doubtful  atomic.Bool  // the file may be ahead of the database (readDoubtfulTitles)
 	released  atomic.Int64 // the journal before this position is not needed any more
@@ -141,7 +140,7 @@ func (c *Catalog) namesIndex(ctx context.Context) (*searchfile.Index, error) {
 		return nil, nil
 	}
 	if ix := f.index.Load(); ix != nil {
-		return ix, nil
+		return c.sayWhetherWhole(ctx, ix), nil
 	}
 	if f.onDisk {
 		c.startSearchFile(ctx)
@@ -153,7 +152,7 @@ func (c *Catalog) namesIndex(ctx context.Context) (*searchfile.Index, error) {
 		// answer would take longer beside that.
 		select {
 		case <-*opening:
-			return f.index.Load(), nil
+			return c.sayWhetherWhole(ctx, f.index.Load()), nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
@@ -170,6 +169,21 @@ func (c *Catalog) namesIndex(ctx context.Context) (*searchfile.Index, error) {
 		return nil, err
 	}
 	return f.index.Load(), nil
+}
+
+// sayWhetherWhole lets whoever asks a file that is still being filled know that more is
+// coming.
+func (c *Catalog) sayWhetherWhole(ctx context.Context, ix *searchfile.Index) *searchfile.Index {
+	if ix != nil && ix.Snapshot().Part() {
+		core.SearchPendingFrom(ctx).Mark()
+	}
+	return ix
+}
+
+// searchFileInPart reports that the file is still being filled.
+func (c *Catalog) searchFileInPart() bool {
+	ix := c.searchFile.index.Load()
+	return ix != nil && ix.Snapshot().Part()
 }
 
 // OpenSearchFile begins to open the search file, before other work of this start wants
@@ -276,10 +290,7 @@ func (c *Catalog) openSearchFile(ctx context.Context) error {
 			return err
 		}
 	}
-	f.filling.Store(true)
-	err = c.fillSearchFile(ctx, ix)
-	f.filling.Store(false)
-	if err != nil {
+	if err := c.fillSearchFile(ctx, ix); err != nil {
 		f.index.Store(nil)
 		_ = ix.Close()
 		if f.path != "" {

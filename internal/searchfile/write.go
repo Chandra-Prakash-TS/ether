@@ -387,7 +387,7 @@ func (ix *Index) Fill(ctx context.Context, state State, series map[int64]string,
 			return err
 		}
 		part := *s
-		part.words, part.names = words, namesNumber.Add(1)
+		part.words, part.names, part.part = words, namesNumber.Add(1), true
 		ix.snap.Store(&part)
 		shown()
 		return nil

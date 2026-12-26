@@ -574,7 +574,8 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		if err != nil {
 			return nil, err
 		}
-		picker = ready
+		// Whoever picks a title asks once, and has to hear of every one there is.
+		picker = ready && !c.searchFileInPart()
 	}
 	if picker {
 		waitSearchLoads(ctx, nil, c.startTailLoad())

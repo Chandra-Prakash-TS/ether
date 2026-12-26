@@ -21,6 +21,11 @@ const (
 	// believes the first number never asks for the titles behind it, so one slow
 	// first page is the smaller harm.
 	patience = 3 * time.Second
+	// firstPatience is how long the owner's first page in Infuse waits, which tells the
+	// size of the whole library without a total. Of the time the request has, making
+	// is left for the page itself.
+	firstPatience = 10 * time.Second
+	making        = 4 * time.Second
 	// places is how many counts run at once that somebody waits for, and how many
 	// more behind the pages.
 	places = 2
@@ -79,7 +84,7 @@ func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count f
 		return 0, false, false
 	}
 	kept, found := k.get(key)
-	patience := cmp.Or(k.Patience, patience)
+	patience := cmp.Or(k.Patience, waits(ctx, first))
 	if key == "" {
 		if !first {
 			return 0, false, false
@@ -143,6 +148,18 @@ func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count f
 	defer stop()
 	total, err := k.reads.DoDetached(wait, key, read(true))
 	return total, err == nil, err == nil
+}
+
+// waits is how long a page waits for a list that nobody has counted.
+func waits(ctx context.Context, first bool) time.Duration {
+	if !first || !core.FirstPageItemTotal(ctx) {
+		return patience
+	}
+	longest := firstPatience
+	if end, ok := ctx.Deadline(); ok {
+		longest = min(longest, time.Until(end)-making)
+	}
+	return max(patience, longest)
 }
 
 // enter takes a place for a count. One that somebody waits for never stands behind those

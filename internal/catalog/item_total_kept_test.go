@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -320,8 +322,63 @@ func TestTheSecondPageKnowsTheNumberLater(t *testing.T) {
 		if err != nil || second.Total != first.Total {
 			t.Errorf("%s: %d titles on the first page, %d on the second, %v", name, first.Total, second.Total, err)
 		}
-		c.itemTotals.Patience = 0
+		c.itemTotals.Patience = time.Hour
 	}
+}
+
+// A count can take long. The owner's first page waits for it, and when that takes too long
+// it tells how many titles there are at most, so that Infuse leaves none out. The next
+// one tells the list's own number.
+func TestTheOwnersFirstPageOfASlowCount(t *testing.T) {
+	for name, takes := range map[string]time.Duration{"waits": 5 * time.Second, "too long": time.Minute} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, lists, _ := movingLists(t)
+				c.itemTotals.Patience = 0 // as in the app
+				delete(lists, "not kept") // the same titles as all libraries, so the same number
+				owner := core.WithFirstPageItemTotal(core.WithBoundedItemTotals(core.WithCatalogViewer(t.Context(), &core.User{ID: 1, IsOwner: true})))
+				q := core.BrowseQuery{Sort: core.SortTitle, Limit: 50}
+				for list, read := range lists {
+					free := holdCounts(t, c, list)
+					ctx, cancel := context.WithTimeout(owner, 15*time.Second)
+					time.AfterFunc(takes, free)
+					begun := time.Now()
+					first, err := read(ctx, q)
+					waited := time.Since(begun)
+					cancel()
+					want, wait := first.Total < 2400, takes
+					if takes > 10*time.Second {
+						want, wait = first.Total >= 2400, 10*time.Second
+					}
+					if err != nil || !want || first.Total <= itemTotalCap || len(first.Items) != 50 || waited != wait {
+						t.Errorf("%s: %d titles (%d on the page) after %v, %v", list, first.Total, len(first.Items), waited, err)
+					}
+					time.Sleep(takes)
+					synctest.Wait()
+					next, err := read(owner, q)
+					if err != nil || next.Total <= itemTotalCap || next.Total >= 2400 || takes < 10*time.Second && next.Total != first.Total {
+						t.Errorf("%s: %d titles at first, %d the next time, %v", list, first.Total, next.Total, err)
+					}
+				}
+			})
+		})
+	}
+}
+
+// holdCounts takes all places for counts until free is called.
+func holdCounts(t *testing.T, c *Catalog, name string) (free func()) {
+	t.Helper()
+	release := make(chan struct{})
+	for i := range 4 {
+		_, _, ok := c.itemTotals.Exact(t.Context(), fmt.Sprint("held for ", name, i), "", true, func(context.Context) (int, error) {
+			<-release
+			return 0, nil
+		})
+		if ok {
+			t.Fatal("a number from a count that is held")
+		}
+	}
+	return sync.OnceFunc(func() { close(release) })
 }
 
 // Infuse believes the first page. The owner's lists tell their own number there, also

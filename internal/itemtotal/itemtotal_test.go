@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -50,6 +51,52 @@ func TestOneCountServesEverybody(t *testing.T) {
 	}
 	if n := counts.Load(); n != 1 {
 		t.Fatalf("%d counts, want one for everybody", n)
+	}
+}
+
+// The owner's first page in Infuse would tell the size of the whole library without the
+// number, so it waits longer than others, but never so long that the request ends first.
+func TestTheOwnersFirstPageWaitsLonger(t *testing.T) {
+	for name, tc := range map[string]struct {
+		owner, later bool
+		spent, count time.Duration
+		waited       time.Duration
+		told         bool
+	}{
+		"quick":                         {owner: true, count: time.Second, waited: time.Second, told: true},
+		"after five seconds":            {owner: true, count: 5 * time.Second, waited: 5 * time.Second, told: true},
+		"too slow":                      {owner: true, count: time.Minute, waited: 10 * time.Second},
+		"too slow, little time is left": {owner: true, spent: 6 * time.Second, count: time.Minute, waited: 5 * time.Second},
+		"too slow, no time is left":     {owner: true, spent: 12 * time.Second, count: time.Minute, waited: 3 * time.Second},
+		"somebody else":                 {count: 5 * time.Second, waited: 3 * time.Second},
+		"a later page":                  {owner: true, later: true, count: 5 * time.Second, waited: 3 * time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var k Kept
+				counts := 0
+				count := func(context.Context) (int, error) {
+					counts++
+					time.Sleep(tc.count)
+					return 7000, nil
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				defer cancel()
+				if tc.owner {
+					ctx = core.WithFirstPageItemTotal(ctx)
+				}
+				time.Sleep(tc.spent)
+				begun := time.Now()
+				total, _, ok := k.Exact(ctx, "list", "one", !tc.later, count)
+				if waited := time.Since(begun); waited != tc.waited || ok != tc.told || ok && total != 7000 {
+					t.Errorf("%d (there %t) after %v, want one (%t) after %v", total, ok, waited, tc.told, tc.waited)
+				}
+				time.Sleep(time.Minute)
+				if total, _, ok := k.Exact(t.Context(), "list", "one", true, count); total != 7000 || !ok || counts != 1 {
+					t.Errorf("%d (there %t) the next time after %d counts, want 7000 after one", total, ok, counts)
+				}
+			})
+		})
 	}
 }
 

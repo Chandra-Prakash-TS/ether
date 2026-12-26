@@ -83,6 +83,7 @@ type homeBuild struct {
 	awaited       bool     // such an input was one of Ether's own, which will be ready soon
 	lacks         []string // what these are, for the log
 	continueLost  bool     // with something unread: it is Continue Watching
+	cardsUnread   bool     // likewise: it is cards of a row
 	deferredShelf bool
 
 	posterRatings *posterRatingPage
@@ -473,11 +474,13 @@ func (s *Server) buildHomeScreen(r *http.Request, build homeBuildFunc) homeBuild
 	ctx, posterRatings := s.withPosterRatingPage(ctx)
 	pr := FromContext(ctx)
 	if pr != nil {
-		pr.continueLost = new(atomic.Bool)
+		pr.continueLost, pr.cardsUnread = new(atomic.Bool), new(atomic.Bool)
 	}
 	b := build(ctx, r.WithContext(ctx))
 	b.lacks = work.Lacks()
-	b.continueLost = pr != nil && pr.continueLost.Load()
+	if pr != nil {
+		b.continueLost, b.cardsUnread = pr.continueLost.Load(), pr.cardsUnread.Load()
+	}
 	if b.awaited = work.Awaited(); work.Pending() {
 		// Stored like any screen, under a check that holds until pending
 		// work finishes (responseexpiry, core.HomeWorkSettled). Rebuilding

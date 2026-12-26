@@ -458,8 +458,9 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 			// Rows are missing that may be there in time. Those of a plugin have had
 			// their time: one that is stuck must not keep the others.
 			if short == nil || len(work.b.mc.Hub) >= len(short.b.mc.Hub) {
-				short = work
-				publishHomePartial(r, work.e.body)
+				if short = work; !work.b.nothingRead() {
+					publishHomePartial(r, work.e.body)
+				}
 			}
 			if due != nil && until.Before(dueAt) {
 				dueAt = until
@@ -527,6 +528,12 @@ func (s *Server) serveHomeBuild(w http.ResponseWriter, r *http.Request, shape ho
 			lacks = b.lacks
 		}
 		s.log.InfoContext(ctx, "Plex Home had rows that were not ready", "route", shape.route, "waited", waited, "for", strings.Join(lacks, ", "), "came", !b.short())
+	}
+	if b.nothingRead() {
+		// The app asks again.
+		w.Header().Set("Retry-After", "1")
+		writeHTTPError(w, http.StatusServiceUnavailable)
+		return
 	}
 	publishHomePartial(r, e.body)
 	if b.short() || e.partial {
@@ -610,6 +617,10 @@ const (
 	// to do. Without any row, or without Continue Watching, it waits as for a whole screen.
 	homeRowsWithin = 3 * time.Second
 )
+
+// nothingRead reports a screen without a row because its cards could not be read. That is
+// no empty Home.
+func (b homeBuild) nothingRead() bool { return b.cardsUnread && len(b.mc.Hub) == 0 }
 
 // short reports a screen that lacks rows.
 func (b homeBuild) short() bool { return b.skipCache || b.partial || b.outcome == homeFailed }

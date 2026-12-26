@@ -12,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
@@ -67,9 +68,10 @@ func TestCardThatCouldNotBeReadComesLater(t *testing.T) {
 		then, later int // films shown
 	}{
 		{"read", &friend, 0, 0, 2, 2},
-		{"the identity could not be read", &friend, 1, 0, 0, 2},
-		{"the title could not be read", &friend, 0, 1, 1, 2},
-		{"the owner", &ownerUser, 1, 1, 2, 2},
+		{"the identity could not be read", &friend, 2, 0, 0, 2},
+		{"the title could not be read", &friend, 0, 2, 1, 2},
+		{"the identity could be read the second time", &friend, 1, 0, 2, 2},
+		{"the owner", &ownerUser, 2, 2, 2, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(func(d *testServerDeps) {
@@ -99,50 +101,108 @@ func TestCardThatCouldNotBeReadComesLater(t *testing.T) {
 			}
 			guidFails, metaFails = tc.guids, tc.meta
 			ctx := withRequest(t.Context(), &Request{User: tc.user})
-			if got := f.srv.plexMetaRatingAllowed(ctx, tc.user, &titles[0]); got != (tc.user == &ownerUser || tc.guids+tc.meta == 0) {
+			if got := f.srv.plexMetaRatingAllowed(ctx, tc.user, &titles[0]); got != (tc.user == &ownerUser || tc.guids+tc.meta < 2) {
 				t.Errorf("opened by itself: %t", got)
 			}
 		})
 	}
 }
 
-// A Home that lacks a card that could not be read is not kept. The card is there as soon as
-// it can be read, also for who waits for the page.
-func TestHomeIsNotKeptWithoutACardThatCouldNotBeRead(t *testing.T) {
+// One failed read can take every card of a Home. The whole one comes once it can be read,
+// and never an empty one, whether there is one from before or not: that one can't be checked
+// either.
+func TestHomeWhoseCardsCouldNotBeRead(t *testing.T) {
 	friend := frontend.User{ID: 3, Username: "friend", MaxContentRating: "PG"}
-	synctest.Test(t, func(t *testing.T) {
-		use, none, fails := true, 0, 1
-		h := newHomeBuildFixture(t, func(d *testServerDeps) {
-			setDepsConfig(d, func() config.Config {
-				c := config.Config{}
-				c.Plex.Claimed, c.Plex.UsePlexMetadata = true, &use
-				return c
+	for _, tc := range []struct {
+		name   string
+		before bool // there is a finished one
+		saved  bool // from before the start
+		fails  int
+		code   int
+	}{
+		{"once", false, false, 1, http.StatusOK},
+		{"twice", false, false, 2, http.StatusOK},
+		{"always", false, false, 1000, http.StatusServiceUnavailable},
+		{"once, with one from before", true, false, 1, http.StatusOK},
+		{"twice, with one from before", true, false, 2, http.StatusOK},
+		{"always, with one from before", true, false, 1000, http.StatusServiceUnavailable},
+		{"once, with a saved one", true, true, 1, http.StatusOK},
+		{"twice, with a saved one", true, true, 2, http.StatusOK},
+		{"always, with a saved one", true, true, 1000, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				use, none, fails := true, 0, 0
+				h := newHomeBuildFixture(t, func(d *testServerDeps) {
+					setDepsConfig(d, func() config.Config {
+						c := config.Config{}
+						c.Plex.Claimed, c.Plex.UsePlexMetadata = true, &use
+						return c
+					})
+				})
+				defer h.srv.Close()
+				key := core.MovieKey(1)
+				overlay := frontend.CachedMetadataOverlay{GUID: "plex://movie/1", FetchedAt: time.Now()}
+				overlay.ContentRating, overlay.Summary = "G", "A film."
+				h.srv.setPlexGUID(failingGUIDs{of: map[frontend.RatingKey]string{key: "plex://movie/1"}, fails: &none})
+				h.srv.setPlexMeta(failingMetadata{of: map[frontend.RatingKey]frontend.CachedMetadataOverlay{key: overlay}, fails: &fails})
+				get := func() *httptest.ResponseRecorder {
+					ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+					defer cancel()
+					ctx = withRequest(ctx, &Request{User: &friend, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"})
+					w := httptest.NewRecorder()
+					h.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted?count=12", nil), "hubs/promoted", func(ctx context.Context, _ *http.Request) homeBuild {
+						mc := &model.MediaContainer{}
+						for _, title := range h.srv.visibleTitles(ctx, &friend, []frontend.Title{h.catalog.titles[key]}) {
+							mc.Hub = append(mc.Hub, model.Hub{HubIdentifier: "row", Metadata: []model.Metadata{{RatingKey: title.Key.String(), Title: "The film"}}})
+						}
+						return homeBuild{mc: mc}
+					})
+					return w
+				}
+				if tc.before {
+					get()
+					if c := h.srv.homeCache(); tc.saved {
+						c.mu.Lock()
+						for _, e := range c.entries {
+							e.saved, e.opened, e.hard.titles = true, &homeOpened{}, "saved"
+						}
+						c.mu.Unlock()
+					}
+					h.changeRev(func(r *experience.HomeRevision) { r.Policy++; r.MovieHubs.Visibility++ })
+				}
+				fails = tc.fails
+				if w := get(); w.Code != tc.code || (w.Code == http.StatusOK) != strings.Contains(w.Body.String(), "The film") {
+					t.Errorf("HTTP %d: %s", w.Code, w.Body)
+				}
+				time.Sleep(20 * time.Second)
+				fails = 0
+				if w := get(); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "The film") {
+					t.Errorf("afterwards HTTP %d: %s", w.Code, w.Body)
+				}
 			})
 		})
-		defer h.srv.Close()
-		key := core.MovieKey(1)
-		overlay := frontend.CachedMetadataOverlay{GUID: "plex://movie/1", FetchedAt: time.Now()}
-		overlay.ContentRating, overlay.Summary = "G", "A film."
-		h.srv.setPlexGUID(failingGUIDs{of: map[frontend.RatingKey]string{key: "plex://movie/1"}, fails: &none})
-		h.srv.setPlexMeta(failingMetadata{of: map[frontend.RatingKey]frontend.CachedMetadataOverlay{key: overlay}, fails: &fails})
-		builds := 0
-		for i := range 2 {
-			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-			ctx = withRequest(ctx, &Request{User: &friend, Format: model.JSON, Product: "Plex for Apple TV", Platform: "tvOS"})
-			w := httptest.NewRecorder()
-			h.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted?count=12", nil), "hubs/promoted", func(ctx context.Context, _ *http.Request) homeBuild {
-				builds++
-				row := model.Hub{HubIdentifier: "row", Metadata: []model.Metadata{{RatingKey: core.MovieKey(9).String(), Title: "Other"}}}
-				for _, title := range h.srv.visibleTitles(ctx, &friend, []frontend.Title{h.catalog.titles[key]}) {
-					row.Metadata = append(row.Metadata, model.Metadata{RatingKey: title.Key.String(), Title: "The film"})
-				}
-				return homeBuild{mc: &model.MediaContainer{Hub: []model.Hub{row}}}
-			})
-			cancel()
-			if !strings.Contains(w.Body.String(), "The film") || builds != 2 {
-				t.Errorf("opening %d after %d builds: %s", i+1, builds, w.Body)
-			}
-			time.Sleep(time.Second)
-		}
-	})
+	}
+}
+
+// A row that was cut while cards could not be read is not kept, or its later pages would
+// lack them for as long as the cut lives.
+func TestRowIsNotKeptWithoutCardsThatCouldNotBeRead(t *testing.T) {
+	f := newFixture()
+	defer f.srv.Close()
+	pr := &Request{User: &ownerUser}
+	hub := frontend.Hub{ID: "row"}
+	film := func(id int64) frontend.Title { return frontend.Title{Key: core.MovieKey(id), Type: core.TypeMovie} }
+	cut := func(ctx context.Context, titles ...frontend.Title) (int, string) {
+		kept, generation := f.srv.shelfSnapshot(withRequest(ctx, pr), pr, hub, hubCtx{}, func(context.Context) ([]frontend.Title, []model.Metadata) {
+			return titles, shelfIdentities(titles)
+		})
+		return len(kept), generation
+	}
+	if n, generation := cut(context.WithValue(t.Context(), plexMetaCtxKey{}, plexMetaBatch{rowsUnread: true}), film(1)); n != 1 || generation != "" {
+		t.Errorf("%d cards, kept as %q", n, generation)
+	}
+	if n, generation := cut(t.Context(), film(1), film(2)); n != 2 || generation == "" {
+		t.Errorf("then %d cards, kept as %q", n, generation)
+	}
 }

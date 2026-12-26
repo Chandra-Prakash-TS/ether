@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
 
@@ -19,6 +20,8 @@ type plexMetaBatch struct {
 	// known.
 	guidsUnread, rowsUnread bool
 }
+
+func (b plexMetaBatch) incomplete() bool { return b.guidsUnread || b.rowsUnread }
 
 // unread reports whether what Plex says of a title could not be read.
 func (b plexMetaBatch) unread(key frontend.RatingKey) bool {
@@ -135,8 +138,17 @@ func (s *Server) withCachedPlexMeta(ctx context.Context, titles []frontend.Title
 	return context.WithValue(ctx, plexMetaCtxKey{}, s.readPlexTitles(ctx, renderTitleKeys(titles)))
 }
 
-// readPlexTitles reads what Plex says of titles whose identity is proven.
+// readPlexTitles reads what Plex says of titles whose identity is proven. A read that
+// fails is tried once more: a whole page hangs on it.
 func (s *Server) readPlexTitles(ctx context.Context, keys []frontend.RatingKey) plexMetaBatch {
+	batch := s.readPlexTitlesOnce(ctx, keys)
+	if batch.incomplete() && ctx.Err() == nil {
+		batch = s.readPlexTitlesOnce(ctx, keys)
+	}
+	return batch
+}
+
+func (s *Server) readPlexTitlesOnce(ctx context.Context, keys []frontend.RatingKey) plexMetaBatch {
 	var guids map[frontend.RatingKey]string
 	var err error
 	if source := s.libraryGUIDs(); source != nil {
@@ -185,9 +197,16 @@ func (s *Server) plexMetaRatingAllowed(ctx context.Context, u *frontend.Viewer, 
 		ctx = context.WithValue(ctx, plexMetaCtxKey{}, batch)
 	}
 	if batch.unread(t.Key) {
-		// The page is read again.
+		// The page is read again, and so is a row that is cut from it
+		// (shelfSnapshotRevision).
 		if buildingHomeScreen(ctx) {
+			if pr := FromContext(ctx); pr != nil && pr.cardsUnread != nil {
+				pr.cardsUnread.Store(true)
+			}
 			homeRowLeftOut(ctx, 0)
+		} else {
+			responseexpiry.From(ctx).MarkUnread()
+			responseexpiry.Note(ctx, responseexpiry.Never)
 		}
 		return false
 	}

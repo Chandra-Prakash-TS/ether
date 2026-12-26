@@ -664,6 +664,8 @@ func (s *Server) allowedCollection(ctx context.Context, u *frontend.User, key fr
 	return true
 }
 
+var errCardsUnread = errors.New("plex: titles could not be read")
+
 // allowedHomeTitles reads titles again, with the limits that hold now, and
 // returns those the viewer may see.
 func (s *Server) allowedHomeTitles(ctx context.Context, pr *Request, keys []frontend.RatingKey) (map[frontend.RatingKey]bool, error) {
@@ -700,6 +702,10 @@ func (s *Server) allowedHomeTitles(ctx context.Context, pr *Request, keys []fron
 			titles[i] = rows[key] // a merged title answers under the key asked for
 		}
 		ctx := s.withSeriesRows(s.withRatingBatch(ctx, pr.User, titles), pr.User, titles)
+		if read, _ := ctx.Value(plexMetaCtxKey{}).(plexMetaBatch); read.incomplete() {
+			// Nothing would be left of the screen. A new one reads it again.
+			return nil, errCardsUnread
+		}
 		ctx = s.visibilityCtx(ctx).PrepareTitles(ctx, pr.User, titles)
 		for i, key := range keys {
 			allowed[key] = s.playableTitle(ctx, pr.User, &titles[i])

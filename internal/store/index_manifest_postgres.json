@@ -351,7 +351,6 @@
 {"name":"livetv_catchup_watch_start","table":"livetv_catchup_watch","def":"ON livetv_catchup_watch USING btree (start_ms)"},
 {"name":"livetv_channel_assets_digest","table":"livetv_channel_assets","def":"ON livetv_channel_assets USING btree (digest, channel_id)"},
 {"name":"livetv_archive_channels","table":"livetv_channels","def":"ON livetv_channels USING btree (id) WHERE ((((data)::jsonb -\u003e\u003e 'kind'::text) = 'iptv'::text) AND (((((data)::jsonb -\u003e 'archive'::text) -\u003e\u003e 'days'::text))::integer \u003e 0))"},
-{"name":"livetv_channel_guid","table":"livetv_channels","def":"ON livetv_channels USING btree (ether_channel_guid(id))"},
 {"name":"livetv_channels_enabled","table":"livetv_channels","def":"ON livetv_channels USING btree (id) WHERE (((data)::jsonb -\u003e\u003e 'enabled'::text) = 'true'::text)"},
 {"name":"livetv_search_channel_guide","table":"livetv_channels","def":"ON livetv_channels USING btree (COALESCE(NULLIF(((data)::jsonb -\u003e\u003e 'guideSourceId'::text), ''::text), ((data)::jsonb -\u003e\u003e 'sourceId'::text)), (((data)::jsonb -\u003e\u003e 'guideId'::text)))"},
 {"name":"livetv_search_channels","table":"livetv_channels","def":"ON livetv_channels USING gin (to_tsvector('simple'::regconfig, livetv_channel_search_text(((data)::jsonb -\u003e\u003e 'name'::text), ((data)::jsonb -\u003e\u003e 'number'::text), ((data)::jsonb -\u003e\u003e 'guideId'::text))))"},

@@ -805,45 +805,37 @@ func (s surfaceLiveTV) ResolveChannelGUID(ctx context.Context, v *core.Viewer, g
 		return frontend.LiveChannel{}, core.ErrNotAvailable
 	}
 	ctx = s.app.livetv.WithOwnerGroupIndex(ctx)
-	matched, err := s.app.livetv.ChannelsByGUID(ctx, normalized)
-	if err != nil {
+	c, found, more, err := s.app.livetv.ChannelByGUID(ctx, normalized)
+	switch {
+	case err != nil:
 		return frontend.LiveChannel{}, err
-	}
-	if len(matched) > 1 {
+	case more:
 		return frontend.LiveChannel{}, core.ErrUnauthorized
+	case !found:
+		return frontend.LiveChannel{}, core.ErrNotFound
 	}
 	var cached func(context.Context, core.RatingKey) (*core.Title, error)
 	if s.app.catalog != nil {
 		cached = s.app.catalog.CachedGet
 	}
-	var found *frontend.LiveChannel
-	for _, c := range matched {
-		if err := s.app.livetv.AllowedChannelCached(ctx, viewer, c.ID, cached); err != nil {
-			if errors.Is(err, core.ErrNotFound) || errors.Is(err, core.ErrUnauthorized) {
-				continue
-			}
-			return frontend.LiveChannel{}, err
+	if err := s.app.livetv.AllowedChannelCached(ctx, viewer, c.ID, cached); err != nil {
+		if errors.Is(err, core.ErrNotFound) || errors.Is(err, core.ErrUnauthorized) {
+			err = core.ErrNotFound
 		}
-		if found != nil {
-			return frontend.LiveChannel{}, core.ErrUnauthorized
-		}
-		row, err := s.liveChannel(ctx, viewer, c)
-		if err != nil {
-			return frontend.LiveChannel{}, err
-		}
-		favorites, err := s.app.livetv.ChannelFavorites(ctx, viewer)
-		if err != nil {
-			return frontend.LiveChannel{}, err
-		}
-		if !row.PINRequired {
-			row.Favorite = favorites[c.ID]
-		}
-		found = &row
+		return frontend.LiveChannel{}, err
 	}
-	if found == nil {
-		return frontend.LiveChannel{}, core.ErrNotFound
+	row, err := s.liveChannel(ctx, viewer, c)
+	if err != nil {
+		return frontend.LiveChannel{}, err
 	}
-	return *found, nil
+	favorites, err := s.app.livetv.ChannelFavorites(ctx, viewer)
+	if err != nil {
+		return frontend.LiveChannel{}, err
+	}
+	if !row.PINRequired {
+		row.Favorite = favorites[c.ID]
+	}
+	return row, nil
 }
 
 func (s surfaceLiveTV) ResolveProgrammeGUID(ctx context.Context, v *core.Viewer, guid string, q frontend.LiveGuideQuery) (frontend.LiveProgramme, error) {

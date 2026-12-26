@@ -344,7 +344,6 @@
 {"name":"livetv_catchup_watch_start","table":"livetv_catchup_watch","def":"ON livetv_catchup_watch(start_ms)"},
 {"name":"livetv_channel_assets_digest","table":"livetv_channel_assets","def":"ON livetv_channel_assets(digest,channel_id)"},
 {"name":"livetv_archive_channels","table":"livetv_channels","def":"ON livetv_channels(id) WHERE json_extract(data,'$.kind')='iptv' AND json_extract(data,'$.archive.days')\u003e0"},
-{"name":"livetv_channel_guid","table":"livetv_channels","def":"ON livetv_channels(ether_channel_guid(id))"},
 {"name":"livetv_channels_enabled","table":"livetv_channels","def":"ON livetv_channels(id) WHERE json_extract(data,'$.enabled')=1"},
 {"name":"livetv_search_channel_guide","table":"livetv_channels","def":"ON livetv_channels(coalesce(nullif(json_extract(data,'$.guideSourceId'),''),json_extract(data,'$.sourceId')),json_extract(data,'$.guideId'))"},
 {"name":"livetv_search_compact_fallback","table":"livetv_channels","def":"ON livetv_channels(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(replace(lower(coalesce(json_extract(data,'$.name'),'')),' ',''),char(9),''),char(10),''),char(13),''),'-',''),'_',''),'.',''),',',''),'\u0026',''),'|',''),'/',''),'\\\\',''),':',''),';',''),'''',''),'\"',''),'(',''),')',''),'[',''),']',''),'+',''),'!',''),'?',''),'*',''),'#',''),'@',''),'~',''))"},

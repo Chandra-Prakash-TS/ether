@@ -85,6 +85,7 @@ type Service struct {
 	running                bool
 	workWasAllowed         bool
 
+	guids                 atomic.Pointer[channelGUIDs]
 	readinessWake         chan struct{}
 	readiness             map[string]channelReadiness
 	readyTitles           map[core.RatingKey]bool

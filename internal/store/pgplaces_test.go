@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -256,7 +257,7 @@ func newSwallowingProxy(t *testing.T, server string) *swallowingProxy {
 	return p
 }
 
-// The network between Ether and PostgreSQL swallows everything for half a minute, and
+// The network between Ether and PostgreSQL swallows everything three times, and
 // PostgreSQL never hears that the connections of before were given up. Ether ends them
 // itself once it reaches PostgreSQL again: they would hold all places for hours.
 func TestPlacesComeBackAfterANetworkThatSwallowedEverything(t *testing.T) {
@@ -295,6 +296,12 @@ func TestPlacesComeBackAfterANetworkThatSwallowedEverything(t *testing.T) {
 		t.Fatalf("lock: %t, %v", held, err)
 	}
 	time.Sleep(2 * time.Second)
+	for range 2 {
+		proxy.away.Store(true)
+		time.Sleep(12 * time.Second)
+		proxy.away.Store(false)
+		time.Sleep(5 * time.Second)
+	}
 	proxy.away.Store(true)
 	time.Sleep(30 * time.Second)
 	proxy.away.Store(false)
@@ -339,15 +346,15 @@ func TestPlacesComeBackAfterANetworkThatSwallowedEverything(t *testing.T) {
 	}
 	defer admin.Close(context.Background())
 	for end := time.Now().Add(3 * time.Minute); ; time.Sleep(100 * time.Millisecond) {
-		var n int
-		if err := admin.QueryRow(t.Context(), `SELECT count(*) FROM pg_stat_activity WHERE application_name LIKE $1||'%'`, application).Scan(&n); err != nil {
+		var n, watching int
+		if err := admin.QueryRow(t.Context(), `SELECT count(*),count(*) FILTER (WHERE application_name LIKE '%-places') FROM pg_stat_activity WHERE application_name LIKE $1||'%'`, application).Scan(&n, &watching); err != nil {
 			t.Fatal(err)
 		}
-		if n <= 25+2 {
-			t.Logf("%d connections", n)
+		if n <= 25+1 && watching <= 1 {
+			t.Logf("%d connections, %d of the watch", n, watching)
 			break
 		} else if time.Now().After(end) {
-			t.Fatalf("%d connections are left", n)
+			t.Fatalf("%d connections are left, %d of the watch", n, watching)
 		}
 	}
 }
@@ -366,23 +373,31 @@ func TestOnlyWhatWasGivenUpIsEnded(t *testing.T) {
 	}
 	defer other.Close(context.Background())
 	var few atomic.Bool
-	began, err := identify(t.Context(), other, true, &few)
-	if err != nil || began == "" {
-		t.Fatalf("began %q, %v", began, err)
+	proc, err := identify(t.Context(), other, postgresSilence, &few)
+	if err != nil || proc.began == "" || proc.pooled {
+		t.Fatalf("process %+v, %v", proc, err)
 	}
-	var idle, unsent, looks string
-	if err := other.QueryRow(t.Context(), `SELECT current_setting('tcp_keepalives_idle'),current_setting('tcp_user_timeout'),current_setting('client_connection_check_interval')`).Scan(&idle, &unsent, &looks); err != nil {
+	var idle, looks string
+	if err := other.QueryRow(t.Context(), `SELECT current_setting('tcp_keepalives_idle'),current_setting('client_connection_check_interval')`).Scan(&idle, &looks); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("PostgreSQL asks after a silent client every %s s, waits %s for what is unsent, looks every %s; fewer settings: %t", idle, unsent, looks, few.Load()) // 0 over a local socket
+	t.Logf("PostgreSQL asks after a silent client every %s s, looks every %s; fewer settings: %t", idle, looks, few.Load()) // 0 over a local socket
 	pid := other.PgConn().PID()
-	if alive, err := (pgAskConn{ask}).end(t.Context(), []pgHeld{{pid: pid, began: "1.5"}}); err != nil || len(alive) != 0 {
+	asks := pgAskConn{Conn: ask}
+	if alive, err := asks.end(t.Context(), []pgProc{{pid: pid, began: "1.5"}}); err != nil || len(alive) != 0 {
 		t.Fatalf("one that began at another time: %v, %v", alive, err)
 	}
 	if err := other.Ping(t.Context()); err != nil {
 		t.Fatalf("it was ended: %v", err)
 	}
-	if alive, err := (pgAskConn{ask}).end(t.Context(), []pgHeld{{pid: pid, began: began}}); err != nil || !alive[pid] {
+	// It was given up before it was asked when it began: it is there, and stays.
+	if alive, err := asks.end(t.Context(), []pgProc{{pid: pid}}); err != nil || !alive[pid] {
+		t.Fatalf("one of which only the number is known: %v, %v", alive, err)
+	}
+	if err := other.Ping(t.Context()); err != nil {
+		t.Fatalf("it was ended by its number alone: %v", err)
+	}
+	if alive, err := asks.end(t.Context(), []pgProc{proc}); err != nil || !alive[pid] {
 		t.Fatalf("one that was given up: %v, %v", alive, err)
 	}
 	if err := other.Ping(t.Context()); err == nil {
@@ -416,6 +431,55 @@ func TestALongSilentStatementGoesOn(t *testing.T) {
 			}
 		})
 	}
+	pause := time.Duration(seconds * float64(time.Second))
+	for name, pool := range map[string]*sql.DB{"requests": db, "background": BackgroundDB(db)} {
+		pools.Go(func() {
+			// Whoever reads rests in the middle: PostgreSQL can't send, for nobody reads.
+			rows, err := pool.QueryContext(t.Context(), `SELECT repeat(md5(n::text),320) FROM generate_series(1,5000) n`) // 50 MB
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+				return
+			}
+			defer rows.Close()
+			n := 0
+			for ; rows.Next(); n++ {
+				if n == 1000 {
+					time.Sleep(pause)
+				}
+			}
+			if rows.Err() != nil || n != 5000 {
+				t.Errorf("%s: a reader that rested for %s got %d of 5000 rows: %v", name, pause, n, rows.Err())
+			}
+		})
+	}
+	pools.Go(func() {
+		// PostgreSQL rests in the middle: Ether can't send.
+		conn, err := BackgroundDB(db).Conn(t.Context())
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		err = conn.Raw(func(c any) error {
+			pg := c.(interface{ PgxConn() *pgx.Conn }).PgxConn()
+			for _, query := range []string{`CREATE TEMP TABLE rests (n INT, v TEXT)`,
+				`CREATE FUNCTION pg_temp.rests() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.n=10 THEN PERFORM pg_sleep(` + fmt.Sprint(seconds) + `); END IF; RETURN NEW; END $$`,
+				`CREATE TRIGGER rests BEFORE INSERT ON rests FOR EACH ROW EXECUTE FUNCTION pg_temp.rests()`} {
+				if _, err := pg.Exec(t.Context(), query); err != nil {
+					return err
+				}
+			}
+			value := strings.Repeat("0123456789", 1000)
+			n, err := pg.CopyFrom(t.Context(), pgx.Identifier{"rests"}, []string{"n", "v"}, pgx.CopyFromSlice(5000, func(i int) ([]any, error) { return []any{i, value}, nil }))
+			if err == nil && n != 5000 {
+				err = fmt.Errorf("%d of 5000 rows", n)
+			}
+			return err
+		})
+		if err != nil {
+			t.Errorf("a COPY that PostgreSQL rested in for %s: %v", pause, err)
+		}
+	})
 	pools.Wait()
 }
 
@@ -430,10 +494,14 @@ func (n *awayNet) reached() bool { n.mu.Lock(); defer n.mu.Unlock(); return !n.a
 
 type awayAsker struct {
 	net  *awayNet
-	dead bool // its connection is from before
+	dead bool   // its connection is from before
+	then func() // what happens while it asks
 }
 
-func (a *awayAsker) end(ctx context.Context, held []pgHeld) (map[uint32]bool, error) {
+func (a *awayAsker) end(ctx context.Context, held []pgProc) (map[uint32]bool, error) {
+	if a.then != nil {
+		defer a.then()
+	}
 	a.net.mu.Lock()
 	defer a.net.mu.Unlock()
 	if a.dead = a.dead || a.net.away; a.dead {
@@ -452,7 +520,46 @@ func (a *awayAsker) end(ctx context.Context, held []pgHeld) (map[uint32]bool, er
 	return alive, nil
 }
 
-func (a *awayAsker) close() {}
+func (a *awayAsker) close() pgProc { return pgProc{} }
+
+// A place that is given up while the watch asks about others wasn't in the question. It
+// isn't free for that: its process is ended first.
+func TestAPlaceGivenUpDuringTheQuestionIsAskedAbout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		network := &awayNet{alive: map[uint32]bool{1: true, 2: true}}
+		w := newPGWatch(&pgx.ConnConfig{}, nil)
+		places := newPGPlaces(2, w, "test")
+		first, err := places.take(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		second, err := places.take(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		asks := 0
+		w.connect = func(context.Context) (pgAsker, error) {
+			return &awayAsker{net: network, then: func() {
+				if asks++; asks == 2 { // the first question has nobody in it
+					w.hold(second, pgProc{pid: 2, began: "then"})
+				}
+			}}, nil
+		}
+		w.start()
+		synctest.Wait()
+		w.hold(first, pgProc{pid: 1, began: "then"})
+		for range 2 {
+			if _, err := places.take(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(network.alive) != 0 {
+			t.Errorf("both places are free, and %v lives on", network.alive)
+		}
+		places.close()
+		w.close()
+	})
+}
 
 // Whenever the network comes back, places that were given up are free within the sum of
 // what the watch waits for (pgWatchEvery), by a clock that the test moves.
@@ -485,7 +592,7 @@ func TestPlacesAreFreeSoonAfterTheNetworkIsBack(t *testing.T) {
 				network.mu.Lock()
 				network.alive[pid+1] = true
 				network.mu.Unlock()
-				w.hold(place, pid+1, "then")
+				w.hold(place, pgProc{pid: pid + 1, began: "then"})
 			}
 			time.Sleep(away)
 			network.mu.Lock()

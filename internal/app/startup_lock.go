@@ -26,7 +26,7 @@ func (a *App) withStartupMigrationLock(ctx context.Context, fn func() error) err
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	conn, err := a.db.Conn(ctx)
+	conn, err := store.LockPool(a.db).Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("startup migration lock: acquire connection: %w", err)
 	}

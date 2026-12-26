@@ -589,6 +589,7 @@ func importLogical(ctx context.Context, db *sql.DB, r io.Reader, digest string, 
 			return err
 		}
 		defer conn.Close()
+		defer takeTime(ctx, conn)()
 		run.conn = conn
 		unlock, err := run.lockRestore(ctx)
 		if err != nil {

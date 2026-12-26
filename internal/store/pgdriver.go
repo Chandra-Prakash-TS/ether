@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -54,6 +53,9 @@ type pgConnector struct {
 	name   string      // application_name
 	places *pgPlaces   // nil: not counted
 	few    atomic.Bool // see identify
+	// silence is how long PostgreSQL hears nothing from a client of this pool until it takes
+	// it for dead; 0 leaves that to PostgreSQL.
+	silence time.Duration
 	// watches: the watch of places is this connector's own and ends with it.
 	watches bool
 }
@@ -62,7 +64,7 @@ func newPGConnector(cfg *pgx.ConnConfig, onClose func() error, opts ...stdlib.Op
 	cfg = cfg.Copy()
 	cfg.DialFunc = notePGCalls(cfg.DialFunc)
 	domain := fmt.Sprintf("postgres:%s:%d/%s", cfg.Host, cfg.Port, cfg.Database)
-	return &pgConnector{inner: stdlib.GetConnector(*cfg, opts...), onClose: onClose, domain: domain, name: cfg.RuntimeParams["application_name"]}
+	return &pgConnector{silence: postgresSilence, inner: stdlib.GetConnector(*cfg, opts...), onClose: onClose, domain: domain, name: cfg.RuntimeParams["application_name"]}
 }
 
 var _ io.Closer = (*pgConnector)(nil)
@@ -101,7 +103,7 @@ func (c *pgConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		return nil, err
 	}
 	place.net = way
-	if place.began, err = identify(ctx, conn.Conn(), !strings.HasSuffix(c.name, postgresLockPool), &c.few); err != nil {
+	if place.proc, err = identify(ctx, conn.Conn(), c.silence, &c.few); err != nil {
 		_ = place.closeConn(conn)
 		return nil, err
 	}

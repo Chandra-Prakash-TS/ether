@@ -328,7 +328,7 @@ func (c *Catalog) rebuildRank(ctx context.Context) (RankRebuild, error) {
 	if pg {
 		bigint, float = "BIGINT", rankFloatPG
 		// One rebuild at a time across a cluster's nodes.
-		conn, err := store.WorkDB(ctx, c.db).Conn(ctx)
+		conn, err := store.LockPool(c.db).Conn(ctx)
 		if err != nil {
 			return out, err
 		}

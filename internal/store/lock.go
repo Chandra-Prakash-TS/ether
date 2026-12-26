@@ -82,14 +82,20 @@ func TryWorkerSessionLock(ctx context.Context, db *sql.DB, key string, shared bo
 	return sessionLock(ctx, db, key, shared)
 }
 
+// LockPool is the pool for connections that hold a session lock while the work runs on
+// others. PostgreSQL doesn't let go of theirs by itself when it hears nothing (identify).
+func LockPool(db *sql.DB) *sql.DB {
+	if pools, ok := postgresWorkers.Load(db); ok {
+		return pools.(postgresWorkPools).locks
+	}
+	return db
+}
+
 func sessionLock(ctx context.Context, db *sql.DB, key string, shared bool) (unlock func(), acquired bool, err error) {
 	if db == nil || DialectOf(db) != Postgres {
 		return nil, true, nil
 	}
-	if pools, ok := postgresWorkers.Load(db); ok {
-		db = pools.(postgresWorkPools).locks
-	}
-	conn, err := db.Conn(ctx)
+	conn, err := LockPool(db).Conn(ctx)
 	if err != nil {
 		return nil, false, err
 	}

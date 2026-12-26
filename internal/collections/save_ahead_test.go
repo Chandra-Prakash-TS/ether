@@ -174,13 +174,15 @@ func TestADescriptionReadsNoTitleOfItsList(t *testing.T) {
 	}
 }
 
-// A list whose save takes too long gives the database back, and somebody's save beside it is
-// stored. Nobody sees a part of the list, and the tries have an end.
+// While the save of a list takes long, somebody's save beside it is stored, and nobody sees a
+// part of the list. On SQLite the list gives the database back for that, and its tries have an
+// end. PostgreSQL stores both at once, so there the list has one try and all the time it needs.
 func TestAListThatIsNotSavedInItsTurnLetsOthersSave(t *testing.T) {
 	turns := saveTurns
 	defer func() { saveTurns = turns }()
 	ctx := t.Context()
 	db := store.OpenTest(t)
+	postgres := store.DialectOf(db) == store.Postgres
 	s := &Service{db: db, now: time.Now}
 	spec := core.CollectionSpec{Name: "Long", MediaType: MediaMovie, Refresh: RefreshDaily,
 		Sources: []core.CollectionSource{{Kind: "titles", Keys: []string{core.MovieKey(1).String()}}}}
@@ -213,37 +215,98 @@ func TestAListThatIsNotSavedInItsTurnLetsOthersSave(t *testing.T) {
 	if err := save(ctx, before...); err != nil {
 		t.Fatal(err)
 	}
-	// The last title takes a disk many times as long as any turn.
-	if _, err := db.ExecContext(ctx, `CREATE TRIGGER slow_disk AFTER INSERT ON collections_members WHEN NEW.key=`+core.MovieKey(4).String()+` BEGIN
-		UPDATE collections_members SET key=NEW.key WHERE pos=(WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200000000) SELECT -MAX(i) FROM n); END`); err != nil {
-		t.Fatal(err)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := core.MovieKey(4).String()
+	drop := `DROP TRIGGER slow_disk`
+	goOn := func() {}
+	if postgres {
+		// The last title takes until the test lets it go on.
+		const lock = `pg_advisory_xact_lock(hashtext(current_schema()), hashtext('slow disk'))`
+		exec(`CREATE FUNCTION slow_disk() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM ` + lock + `; RETURN NULL; END $$`)
+		exec(`CREATE TRIGGER slow_disk AFTER INSERT ON collections_members FOR EACH ROW WHEN (NEW.key=` + last + `) EXECUTE FUNCTION slow_disk()`)
+		drop += ` ON collections_members`
+		gate, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer gate.Rollback()
+		if _, err := gate.ExecContext(ctx, `SELECT `+lock); err != nil {
+			t.Fatal(err)
+		}
+		goOn = func() {
+			t.Helper()
+			if err := gate.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	} else {
+		// The last title takes a disk many times as long as any turn.
+		exec(`CREATE TRIGGER slow_disk AFTER INSERT ON collections_members WHEN NEW.key=` + last + ` BEGIN
+			UPDATE collections_members SET key=NEW.key WHERE pos=(WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<200000000) SELECT -MAX(i) FROM n); END`)
 	}
 	saveTurns = []time.Duration{50 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond}
 	counted, stats := store.WithQueryStats(ctx)
 	done := make(chan error, 1)
 	go func() { done <- save(counted, after...) }()
-	for stats.WriteTransactions() == 0 && len(done) == 0 {
+	// It has begun, and on PostgreSQL it is at its last title.
+	begun := func() bool {
+		if !postgres {
+			return stats.WriteTransactions() > 0
+		}
+		var waits bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted
+			AND classid=CAST(hashtext(current_schema()) AS oid) AND objid=CAST(hashtext('slow disk') AS oid))`).Scan(&waits); err != nil {
+			t.Fatal(err)
+		}
+		return waits
+	}
+	for !begun() && len(done) == 0 {
 		time.Sleep(time.Millisecond)
 	}
 	other.Description = "said beside it"
-	if err := s.updateRow(ctx, beside.id, other, true); err != nil {
+	// Two minutes are for a save that would wait for the list for ever.
+	inTime, end := context.WithTimeout(ctx, 2*time.Minute)
+	defer end()
+	if err := s.updateRow(inTime, beside.id, other, true); err != nil {
 		t.Errorf("a save beside the list: %v", err)
 	}
-	if err := <-done; !errors.Is(err, errSlowSave) {
-		t.Errorf("the list ended with %v, want %v", err, errSlowSave)
+	var said string
+	if err := db.QueryRowContext(ctx, `SELECT spec_json FROM collections_specs WHERE id=?`, beside.id).Scan(&said); err != nil || !strings.Contains(said, other.Description) {
+		t.Errorf("the save beside the list is not stored: %s (%v)", said, err)
 	}
-	if tries := stats.WriteTransactions(); tries != int64(len(saveTurns)) {
-		t.Errorf("%d tries, want %d", tries, len(saveTurns))
+	want, tries := errSlowSave, int64(len(saveTurns))
+	if postgres {
+		want, tries = nil, 1
+		if len(done) != 0 {
+			t.Error("the list did not wait for its last title")
+		}
+		if got := stored(); !slices.Equal(got, before) {
+			t.Errorf("while it is saved the list has %v, want the one from before: %v", got, before)
+		}
+		goOn()
 	}
-	if got := stored(); !slices.Equal(got, before) {
-		t.Errorf("the list has %v, want the one from before: %v", got, before)
+	if err := <-done; !errors.Is(err, want) {
+		t.Errorf("the list ended with %v, want %v", err, want)
+	}
+	if got := stats.WriteTransactions(); got != tries {
+		t.Errorf("%d tries, want %d", got, tries)
+	}
+	if !postgres {
+		if got := stored(); !slices.Equal(got, before) {
+			t.Errorf("the list has %v, want the one from before: %v", got, before)
+		}
 	}
 	saveTurns = turns
-	if _, err := db.ExecContext(ctx, `DROP TRIGGER slow_disk`); err != nil {
-		t.Fatal(err)
-	}
-	if err := save(ctx, after...); err != nil {
-		t.Fatal(err)
+	exec(drop)
+	if !postgres {
+		if err := save(ctx, after...); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got := stored(); !slices.Equal(got, after) {
 		t.Errorf("the list has %v, want %v", got, after)

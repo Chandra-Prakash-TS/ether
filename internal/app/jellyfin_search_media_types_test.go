@@ -22,8 +22,6 @@ func TestJellyfinSearchMediaTypes(t *testing.T) {
 		fixtureDisablePluginWriteChunkBudget: true,
 	})
 	a.catalog.SetTMDB(searchDown{})
-	if store.DialectOf(a.db) == store.Postgres {
-	}
 	if err := store.FinishOnlineUpgrade(ctx, a.db); err != nil {
 		t.Fatal(err)
 	}

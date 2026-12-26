@@ -89,6 +89,8 @@ func TestMediaBrowserDeepEpisodePaging(t *testing.T) {
 					{"/Users/" + uid + "/Items?IncludeItemTypes=Episode&Limit=1", len(keys)},
 					{"/Users/" + uid + "/Items?IncludeItemTypes=Episode&Recursive=true&Limit=1&Fields=Overview&EnableImages=false", len(keys)},
 					{"/Items?IncludeItemTypes=Movie,Episode&Limit=1", len(keys)},
+					{"/Items?IncludeItemTypes=Episode&Recursive=true&IsPlayed=false&Limit=1", len(keys)},
+					{"/Items?IncludeItemTypes=Episode&Recursive=true&Filters=IsUnplayed&Limit=1", len(keys)},
 					{"/Items?IncludeItemTypes=Episode&Limit=1&EnableTotalRecordCount=false", 0},
 				} {
 					r := httptest.NewRequest(http.MethodGet, tc.path, nil)

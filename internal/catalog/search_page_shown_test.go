@@ -98,3 +98,43 @@ func TestSearchLeavesOutATitleThatHasJustBecomeAdult(t *testing.T) {
 		}
 	}
 }
+
+// A search that joins a reading which is just being given up reads itself.
+func TestSearchThatJoinsAReadingGivenUpStillAnswers(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	if err := c.upsertMany(ctx, []core.Title{{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "Pine", ContentRating: "PG", Released: time.Unix(1_000_000_000, 0)}},
+		upsertOpts{detail: true, browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := c.StoredSearchReady(ctx); err != nil || !ready {
+		t.Fatalf("the search is not ready: %v", err)
+	}
+	child := core.WithSearchLocalOnly(core.WithCatalogViewer(ctx, &core.User{ID: 7, MaxContentRating: "PG"}))
+	filters := []core.Filter{{Type: core.TypeMovie, MaxContentRating: "PG"}}
+	policy, args, err := c.searchRootAdmission(child, filtersOf(filters, rootKinds), "t.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := c.policyKey(child, rootKinds, policy, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sets, givenUp := &c.viewerSets, &viewerReading{done: make(chan struct{})}
+	sets.reading, sets.sets = map[string]*viewerReading{key: givenUp}, map[string]*viewerSet{}
+	go func() {
+		for givenUp.wait.Load() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		sets.mu.Lock()
+		delete(sets.reading, key)
+		givenUp.err = context.Canceled
+		sets.mu.Unlock()
+		close(givenUp.done)
+	}()
+	c.searchJudge = searchJudgeLimits{oneByOne: -1, noExceptions: true}
+	page, _, err := c.StoredRootSearchPage(child, "pine", []core.MediaType{core.TypeMovie}, filters, core.SearchPageOrder{TotalWait: time.Minute}, 0, 5, nil, nil, nil, nil)
+	if err != nil || page.Total != 1 || len(page.Items) != 1 {
+		t.Fatalf("%d of %d titles, %v", len(page.Items), page.Total, err)
+	}
+}

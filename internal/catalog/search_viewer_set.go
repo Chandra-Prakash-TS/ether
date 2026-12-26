@@ -186,6 +186,15 @@ func (c *Catalog) viewerTitles(ctx context.Context, m *titleMatches, kinds searc
 	if !ok {
 		return read(ctx, m.snapshot)
 	}
+	titles, err := c.keptViewerTitles(ctx, m, kinds, policy, policyArgs, state, read, wait)
+	if errors.Is(err, context.Canceled) && ctx.Err() == nil {
+		// It joined a reading in the moment that nobody seemed to want it.
+		titles, err = c.keptViewerTitles(ctx, m, kinds, policy, policyArgs, state, read, wait)
+	}
+	return titles, err
+}
+
+func (c *Catalog) keptViewerTitles(ctx context.Context, m *titleMatches, kinds searchfile.Kind, policy string, policyArgs []any, state string, read func(context.Context, *searchfile.Snapshot) (titleSet, error), wait time.Duration) (titleSet, error) {
 	key, err := c.policyKey(ctx, kinds, policy, policyArgs)
 	if err != nil {
 		return nil, err

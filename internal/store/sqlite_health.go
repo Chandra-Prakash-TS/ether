@@ -258,8 +258,12 @@ func (g *writeGate) observeIO(err error) error {
 type ioRows struct {
 	rowsExtras
 	observe func(error) error
+	done    func()
 }
 
 func (r ioRows) NextResultSet() error           { return r.observe(r.rowsExtras.NextResultSet()) }
 func (r ioRows) Next(dest []driver.Value) error { return r.observe(r.Rows.Next(dest)) }
-func (r ioRows) Close() error                   { return r.observe(r.Rows.Close()) }
+func (r ioRows) Close() error {
+	defer r.done()
+	return r.observe(r.Rows.Close())
+}

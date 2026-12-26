@@ -463,6 +463,7 @@ func (p *sqliteConns) closeAbandonedWriter(conn *sqliteConn) error {
 // takeBack is put without the word to the WAL reclaimer. The reclaimer gives
 // its own connection back this way: its work is not a reader ending.
 func (p *sqliteConns) takeBack(conn *sqliteConn, keep bool) error {
+	conn.reading.Store(nil)
 	now := time.Now()
 	p.mu.Lock()
 	if !keep || p.closed || conn.mmapSuspended != p.suspendMmap.Load() {

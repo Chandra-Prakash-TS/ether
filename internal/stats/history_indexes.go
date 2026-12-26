@@ -33,8 +33,8 @@ CREATE INDEX stats_history_totals_by_viewer ON stats_plays(user_id,started,watch
 	store.RegisterDialect("stats", 32, store.Postgres, byViewer)
 
 	// Fresh databases of the first betas have these indexes with another predicate under
-	// the same steps. /39 drops those, and what is missing is built after the server
-	// listens. Everybody else has had them since v0.4.1.
+	// the same steps. They get them anew after the server listens; everybody else has had
+	// them since v0.4.1 and keeps them.
 	var sqlite, postgres strings.Builder
 	for _, schema := range []*strings.Builder{&sqlite, &postgres} {
 		schema.WriteString(recordedByStart + recordedByViewer)
@@ -44,24 +44,26 @@ CREATE INDEX stats_history_totals_by_viewer ON stats_plays(user_id,started,watch
 		sqlite.WriteString(create + `,user_id,watched_ms,completed) WHERE ` + historyRecorded + `;`)
 		postgres.WriteString(create + `) INCLUDE (user_id,watched_ms,completed) WHERE ` + historyRecorded + `;`)
 	}
+	// On SQLite /39 drops the stale ones, which reads no plays, and the step behind the
+	// start builds what is missing. Its drops are not declared (RegisterSQLiteSchemaChanges):
+	// /30 to /34 build none that is stale, so they may be built after it.
 	store.Register("stats", 39, "SELECT 1;")
-	var drops []string
+	store.RegisterSQLiteApply("stats", 39, dropStaleHistoryIndexes)
+	const component = "stats_history_indexes"
+	store.RegisterAfterVersion(component, 1, "stats", 39)
+	store.Register(component, 1, strings.ReplaceAll(sqlite.String(), "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS "))
+	// PostgreSQL replaces a stale one while it still serves.
+	var replace strings.Builder
 	for _, name := range historyRecordedIndexes() {
-		drops = append(drops, `DROP INDEX IF EXISTS `+name)
+		replace.WriteString("DROP INDEX IF EXISTS " + name + ";")
 	}
-	store.RegisterSQLiteApply("stats", 39, dropStaleHistoryIndexes(`SELECT sql FROM sqlite_schema WHERE type='index' AND name=?`,
-		func(definition string) bool { return !strings.HasSuffix(definition, ` WHERE `+historyRecorded) }))
-	store.RegisterSQLiteSchemaChanges("stats", 39, strings.Join(drops, ";"))
-	// PostgreSQL shows a predicate in its own spelling. The first betas' asks for the
-	// protocol too.
-	store.RegisterPostgresApply("stats", 39, dropStaleHistoryIndexes(`SELECT pg_get_indexdef(to_regclass(?))`,
-		func(definition string) bool { return strings.Contains(definition, "client_protocol") }))
-	build := func(schema *strings.Builder) string {
-		return strings.ReplaceAll(schema.String(), "CREATE INDEX ", "CREATE INDEX IF NOT EXISTS ")
-	}
-	store.RegisterAfterVersion("stats_history_indexes", 1, "stats", 39)
-	store.Register("stats_history_indexes", 1, build(&sqlite))
-	store.RegisterDialect("stats_history_indexes", 1, store.Postgres, build(&postgres))
+	store.RegisterDialect(component, 1, store.Postgres, replace.String()+postgres.String())
+	store.RegisterPostgresIndexReplacementCheck(component, 1, func(ctx context.Context, q store.Querier, name string) (bool, error) {
+		var definition sql.NullString
+		err := q.QueryRowContext(ctx, `SELECT pg_get_indexdef(to_regclass(?))`, name).Scan(&definition)
+		// It has a spelling of its own. The first betas' predicate asks for the protocol too.
+		return definition.Valid && !strings.Contains(definition.String, "client_protocol"), err
+	})
 }
 
 func historyRecordedIndexes() []string {
@@ -73,21 +75,21 @@ func historyRecordedIndexes() []string {
 }
 
 // dropStaleHistoryIndexes drops those that are defined with another predicate.
-func dropStaleHistoryIndexes(definitionOf string, stale func(definition string) bool) func(context.Context, *sql.Tx) error {
-	return func(ctx context.Context, tx *sql.Tx) error {
-		for _, name := range historyRecordedIndexes() {
-			var definition sql.NullString
-			if err := tx.QueryRowContext(ctx, definitionOf, name).Scan(&definition); err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return err
-			}
-			if definition.Valid && stale(strings.TrimSpace(definition.String)) {
-				if _, err := tx.ExecContext(ctx, `DROP INDEX `+name); err != nil {
-					return err
-				}
-			}
+func dropStaleHistoryIndexes(ctx context.Context, tx *sql.Tx) error {
+	for _, name := range historyRecordedIndexes() {
+		var definition string
+		err := tx.QueryRowContext(ctx, `SELECT sql FROM sqlite_schema WHERE type='index' AND name=?`, name).Scan(&definition)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && strings.HasSuffix(strings.TrimSpace(definition), ` WHERE `+historyRecorded) {
+			continue
 		}
-		return nil
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DROP INDEX `+name); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // historyIndexed reports whether SQLite has every index that the history names. Without

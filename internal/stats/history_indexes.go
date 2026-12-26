@@ -27,7 +27,9 @@ CREATE INDEX stats_history_totals_by_viewer ON stats_plays(user_id,started,watch
 	const refusedByViewer = `CREATE INDEX stats_history_refused_by_viewer ON stats_plays(user_id,started,watched_ms,completed) WHERE ` + historyRefused + `;`
 	const byStart = recordedByStart + refusedByStart
 	const byViewer = recordedByViewer + refusedByViewer
-	store.Register("stats", 30, byStart+byViewer)
+	// Each index reads every play, seconds with a million of them. PostgreSQL builds these
+	// after the server listens by itself; SQLite in the step below, with those of /31 and /34.
+	store.Register("stats", 30, `SELECT 1;`)
 	store.RegisterDialect("stats", 30, store.Postgres, byStart)
 	store.Register("stats", 32, `SELECT 1;`)
 	store.RegisterDialect("stats", 32, store.Postgres, byViewer)
@@ -36,17 +38,17 @@ CREATE INDEX stats_history_totals_by_viewer ON stats_plays(user_id,started,watch
 	// the same steps. They get them anew after the server listens; everybody else has had
 	// them since v0.4.1 and keeps them.
 	var sqlite, postgres strings.Builder
-	for _, schema := range []*strings.Builder{&sqlite, &postgres} {
-		schema.WriteString(recordedByStart + recordedByViewer)
-	}
+	sqlite.WriteString(byStart + byViewer)
+	postgres.WriteString(recordedByStart + recordedByViewer)
 	for _, dim := range historyDimensions {
 		create := `CREATE INDEX stats_history_search_` + dim.name + ` ON stats_plays(` + dim.expression("") + `,started DESC`
 		sqlite.WriteString(create + `,user_id,watched_ms,completed) WHERE ` + historyRecorded + `;`)
+		sqlite.WriteString(`CREATE INDEX stats_history_search_` + dim.name + `_refused ON stats_plays(` + dim.expression("") + `,started DESC,user_id,watched_ms,completed) WHERE ` + historyRefused + `;`)
 		postgres.WriteString(create + `) INCLUDE (user_id,watched_ms,completed) WHERE ` + historyRecorded + `;`)
 	}
 	// On SQLite /39 drops the stale ones, which reads no plays, and the step behind the
 	// start builds what is missing. Its drops are not declared (RegisterSQLiteSchemaChanges):
-	// /30 to /34 build none that is stale, so they may be built after it.
+	// no step before it builds any.
 	store.Register("stats", 39, "SELECT 1;")
 	store.RegisterSQLiteApply("stats", 39, dropStaleHistoryIndexes)
 	const component = "stats_history_indexes"
@@ -64,6 +66,15 @@ CREATE INDEX stats_history_totals_by_viewer ON stats_plays(user_id,started,watch
 		// It has a spelling of its own. The first betas' predicate asks for the protocol too.
 		return definition.Valid && !strings.Contains(definition.String, "client_protocol"), err
 	})
+}
+
+// historyIndexNames are all that the history names on SQLite.
+func historyIndexNames() []string {
+	names := append(historyRecordedIndexes(), "stats_history_refused_by_start", "stats_history_refused_by_viewer")
+	for _, dim := range historyDimensions {
+		names = append(names, `stats_history_search_`+dim.name+`_refused`)
+	}
+	return names
 }
 
 func historyRecordedIndexes() []string {
@@ -100,7 +111,7 @@ func (s *Service) historyIndexed(ctx context.Context, q interface {
 	if s.historyIndexesThere.Load() {
 		return true
 	}
-	names := historyRecordedIndexes()
+	names := historyIndexNames()
 	args := make([]any, len(names))
 	for i, name := range names {
 		args[i] = name

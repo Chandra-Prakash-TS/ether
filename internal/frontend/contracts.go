@@ -349,16 +349,15 @@ const (
 // Handle is an opaque, server-issued interaction capability scoped to the
 // viewer and device; it is not an account credential.
 type RowEntry struct {
-	DetailCollectionMember bool `json:"-"`
-	Watchlist              bool
-	Badge                  string
-	Kind                   RowEntryKind
-	Handle                 string
-	Title                  *core.Title
-	Collection             *core.Collection
-	Playlist               *core.Playlist
-	LiveChannel            *RowLiveChannel
-	Directory              *RowDirectory
+	Watchlist   bool
+	Badge       string
+	Kind        RowEntryKind
+	Handle      string
+	Title       *core.Title
+	Collection  *core.Collection
+	Playlist    *core.Playlist
+	LiveChannel *RowLiveChannel
+	Directory   *RowDirectory
 }
 
 // RowLiveChannel contains viewer-visible channel metadata, never source URLs.

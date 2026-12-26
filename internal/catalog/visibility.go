@@ -81,7 +81,7 @@ func (c *Catalog) SearchVisibleInScope(ctx context.Context, t *core.Title) bool 
 
 func (c *Catalog) visibleWithContext(ctx context.Context, f *libraryfilter.Filter, t *core.Title) bool {
 	cfg := c.config()
-	return !f.Hidden(ctx, t) && (core.DetailCollectionPolicy(ctx) || c.upcomingMovie(t) || cfg.ReleaseMode != config.ModeDigital ||
+	return !f.Hidden(ctx, t) && (c.upcomingMovie(t) || cfg.ReleaseMode != config.ModeDigital ||
 		c.homeVisibleAt(ctx, t, c.now(), cfg.HomeReleaseOffsetDays))
 }
 
@@ -557,7 +557,7 @@ func (c *Catalog) searchVisibilityMask(ctx context.Context, f *libraryfilter.Fil
 	custom := c.hasCustomViewerRules(viewer)
 	strict := !f.Passive() && (custom || core.CatalogViewerRestricted(ctx))
 	cfg, now := c.config(), c.now()
-	if cfg.ReleaseMode == config.ModeDigital && !core.DetailCollectionPolicy(ctx) {
+	if cfg.ReleaseMode == config.ModeDigital {
 		var pending []core.RatingKey
 		for i := range items {
 			title := &items[i]

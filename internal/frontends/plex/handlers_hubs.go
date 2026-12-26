@@ -360,10 +360,6 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		}
 	}
 	related := hc.related != 0
-	detailCollection := related && frontend.IsDetailCollectionRow(h.ID)
-	if detailCollection {
-		ctx = frontend.WithDetailCollectionPolicy(ctx)
-	}
 	// Hub management lists row definitions. Its response carries no media
 	// page, so it does not need to pin a shelf generation.
 	manage, _ := ctx.Value(manageSectionHubsKey{}).(bool)
@@ -414,7 +410,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 	snapshotPending := !windowed && generation == "" && (pinned || generated) && (!h.More || h.PublishedItems != nil)
 	// Shared rows publish only after the screen's availability batch has
 	// admitted their full membership, including cards beyond the preview.
-	batchSnapshot := snapshotPending && h.Key == 0 && !isWatchlist && !detailCollection && !local && !hc.pageItems
+	batchSnapshot := snapshotPending && h.Key == 0 && !isWatchlist && !local && !hc.pageItems
 	buildSnapshotItems := func() []frontend.Title {
 		previewItems := h.Items
 		if h.PublishedItems != nil {
@@ -428,7 +424,7 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		page, generation = s.shelfSnapshot(ctx, pr, shelfHub, shelfHC, func(ctx context.Context) ([]frontend.Title, []model.Metadata) {
 			sourceItems := buildSnapshotItems()
 			memberCtx := withStoredPolicy(ctx)
-			if isWatchlist || detailCollection {
+			if isWatchlist {
 				memberCtx = withShelfMembers(memberCtx, sourceItems)
 			}
 			members := s.openableTitlesWith(memberCtx, vis, pr.User, sourceItems, shelfContainsAll(memberCtx, sourceItems))
@@ -470,10 +466,6 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if frozen {
 			opts.listRender = len(page) > 1
 			opts.membershipChecked = true
-		} else if detailCollection {
-			memberCtx := withShelfMembers(ctx, page)
-			page = s.openableTitlesWith(memberCtx, vis, pr.User, page, true)
-			opts.membershipChecked = true
 		} else if !opts.membershipChecked {
 			page = s.hubPageTitles(ctx, pr, page, &opts)
 		} else {
@@ -491,11 +483,6 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if details, err := s.collectionSelectionDetails(ctx, h.Key, page); err == nil {
 			page = details
 		}
-	}
-	if detailCollection {
-		// Collection membership remains visible before playback is available.
-		// The renderer still checks the viewer's title and library policy.
-		opts.availabilityInSQL = true
 	}
 	var admit func(context.Context) hubAdmission
 	if batchSnapshot {
@@ -556,11 +543,8 @@ func (s *Server) prepareHub(ctx context.Context, pr *Request, hs hubSpec, hc hub
 		if local {
 			ctx = frontend.WithLibraryVisibilityScope(ctx, localScope)
 		}
-		if frozen || isWatchlist || detailCollection {
+		if frozen || isWatchlist {
 			ctx = withShelfMembers(ctx, page)
-		}
-		if detailCollection {
-			ctx = frontend.WithDetailCollectionPolicy(ctx)
 		}
 		var md []model.Metadata
 		if manage && frontend.SectionHubScopeFrom(ctx).Media == frontend.TypeMovie {
@@ -2502,6 +2486,15 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 		if err != nil && !errors.Is(err, frontend.ErrNotFound) {
 			s.log.Debug("related hubs", "key", key, "err", err)
 		}
+		for i := range hubs {
+			// Plex shows no coming film, so the series row mustn't promise one behind "more".
+			if h := &hubs[i]; frontend.IsDetailCollectionRow(h.ID) && h.PublishedItems != nil {
+				preview := len(h.Items)
+				h.PublishedItems = slices.DeleteFunc(slices.Clone(h.PublishedItems), func(t frontend.Title) bool { return s.futurePlaybackTitle(&t) })
+				h.Items = h.PublishedItems[:min(preview, len(h.PublishedItems))]
+				h.More = len(h.PublishedItems) > len(h.Items)
+			}
+		}
 	}
 	artist := title != nil && s.isExpKindKey(key)
 	if ctx.Err() != nil || (len(hubs) == 0 && !artist) {
@@ -2514,7 +2507,9 @@ func (s *Server) renderDetailRelated(ctx, lookupParent context.Context, pr *Requ
 	var out []model.Hub
 	if len(hubs) > 0 {
 		out = s.renderHubs(renderCtx, pr, hubs, hubCtx{related: key})
-		out = slices.DeleteFunc(out, func(h model.Hub) bool { return h.Size == 0 })
+		out = slices.DeleteFunc(out, func(h model.Hub) bool {
+			return h.Size == 0 || frontend.IsDetailCollectionRow(h.HubIdentifier) && !h.More && len(h.Metadata) == 1 && h.Metadata[0].RatingKey == key.String()
+		})
 	}
 	if artist && renderCtx.Err() == nil {
 		if hub := s.artistMusicVideoHub(renderCtx, pr, title, count); hub.Size > 0 && pr.versionErr == nil && renderCtx.Err() == nil {

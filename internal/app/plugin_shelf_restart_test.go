@@ -296,12 +296,22 @@ func TestPluginShelfRestartAcrossClientRoutes(t *testing.T) {
 	if core.HomeWorkEpoch() == epoch {
 		t.Fatal("admission completion did not wake pending pages")
 	}
+	// Plex shows the saved Home once more while the new one behind the first answer is still
+	// being built (TestSavedHomeIsShownAtOnceAndThenTheNewOne), so that one is let finish. If it
+	// had to do without the row, this opening begins another.
+	idle := func() {
+		t.Helper()
+		if err := a.waitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idle()
+	_, _, _ = call(a, checks[0])
+	idle()
 	for _, c := range checks {
 		assert("after ready event", c, a, true)
 	}
-	if !a.quiesce(ctx, 4*time.Second) {
-		t.Fatal("ordinary Home work did not finish")
-	}
+	idle()
 	assert("after ordinary Home work", checks[0], a, true)
 	if t.Failed() {
 		return

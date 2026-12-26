@@ -107,6 +107,9 @@ func firstPagesCostWhatTheyShow(t *testing.T, few bool) {
 		defer store.CaptureStatementArgs(false)
 		out := map[string]int64{}
 		eachPageOrder(t.Context(), func(ctx context.Context, name string, q core.BrowseQuery) {
+			// The orders before have left some of its titles in memory, more of a small
+			// library's.
+			c.writeGen.Add(1)
 			measured, stats := store.WithQueryStats(ctx)
 			q.Limit = 10
 			page, err := c.Browse(measured, q)

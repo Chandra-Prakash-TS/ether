@@ -715,8 +715,14 @@ func olderReleasesMatchOffline(t *testing.T, swapped bool) {
 func assertRepairBuildsBySwap(t *testing.T, db *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
+	plain := ""
 	// queryLines ends each value with "|".
-	plain := strings.TrimSuffix(strings.TrimSpace(queryLines(t, db, `SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL AND sql NOT LIKE 'CREATE UNIQUE%' ORDER BY name LIMIT 1`)), "|")
+	for _, name := range strings.Fields(queryLines(t, db, `SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='catalog_titles' AND sql IS NOT NULL AND sql NOT LIKE 'CREATE UNIQUE%' ORDER BY name`)) {
+		// Nothing builds one that only stays for the way back.
+		if plain = strings.TrimSuffix(name, "|"); !store.IndexRetired(store.SQLite, plain) {
+			break
+		}
+	}
 	if plain == "" {
 		t.Fatal("catalog_titles has no index to drop")
 	}

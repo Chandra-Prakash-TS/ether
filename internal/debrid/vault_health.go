@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"sync"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -64,18 +66,30 @@ func (s *Service) recordVaultCheck(ctx context.Context, p Payload, ok bool, err 
 		return
 	}
 	key := vault.TorrentKey(p.InfoHash)
+	order := s.healthChecks.next()
 	write := func(ctx context.Context) {
 		observed, err := s.vault.Entry(ctx, key)
 		if errors.Is(err, vault.ErrNotFound) {
 			return // it isn't kept
 		}
 		_ = s.writeSoon(ctx, "health/"+string(key), func(ctx context.Context) error {
-			// The copy can have been played since, and that says more than this check.
-			if now, err := s.vault.Entry(ctx, key); err == nil && (now.Health != observed.Health || !now.HealthAt.Equal(observed.HealthAt)) {
-				return nil
+			if now, err := s.vault.Entry(ctx, key); err == nil {
+				if by, ours := s.healthChecks.stored(now); ours {
+					if by > order {
+						return nil // a newer check has been stored
+					}
+				} else if now.Health != observed.Health || !now.HealthAt.Equal(observed.HealthAt) {
+					return nil // it has been played since, and that says more than this check
+				}
 			}
-			if err := s.vault.MarkHealth(ctx, key, health); !errors.Is(err, vault.ErrNotFound) {
+			if err := s.vault.MarkHealth(ctx, key, health); err != nil {
+				if errors.Is(err, vault.ErrNotFound) {
+					return nil
+				}
 				return err
+			}
+			if now, err := s.vault.Entry(ctx, key); err == nil && now.Health == health {
+				s.healthChecks.note(now, order)
 			}
 			return nil
 		})
@@ -84,4 +98,46 @@ func (s *Service) recordVaultCheck(ctx context.Context, p Payload, ok bool, err 
 	// The staged copy also covers a descriptor that is saved later.
 	StagePlayVault(ctx, p.InfoHash, "health", write)
 	write(ctx)
+}
+
+// healthChecks knows which verdicts in the vault come from this service's own checks, and in
+// which order they were made. A check that waits for the database is stored after a newer one
+// was made, and the newer one must not take it for a play that came in between.
+type healthChecks struct {
+	mu   sync.Mutex
+	last uint64
+	own  map[vault.Key]ownHealth
+}
+
+type ownHealth struct {
+	health vault.Health
+	at     time.Time
+	order  uint64
+}
+
+// ownHealths is how many copies healthChecks knows at most.
+const ownHealths = 4096
+
+func (c *healthChecks) next() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.last++
+	return c.last
+}
+
+// stored returns the check that e's verdict comes from, if it is one of ours.
+func (c *healthChecks) stored(e vault.Entry) (order uint64, ours bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	own, ok := c.own[e.Key]
+	return own.order, ok && own.health == e.Health && own.at.Equal(e.HealthAt)
+}
+
+func (c *healthChecks) note(e vault.Entry, order uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.own == nil || len(c.own) >= ownHealths {
+		c.own = make(map[vault.Key]ownHealth)
+	}
+	c.own[e.Key] = ownHealth{health: e.Health, at: e.HealthAt, order: order}
 }

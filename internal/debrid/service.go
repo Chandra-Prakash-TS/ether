@@ -121,6 +121,7 @@ type Service struct {
 	// hintJobs runs the search-time asks in the background.
 	hintJobs      hintRunner
 	verdictWriter verdictWriter
+	healthChecks  healthChecks
 	// hintsReadHook, when set by a test, runs once the hint ask's account
 	// reads are done.
 	hintsReadHook func()

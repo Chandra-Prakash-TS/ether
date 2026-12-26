@@ -1699,7 +1699,11 @@ func (s *Service) Summary(ctx context.Context, since, until time.Time, user int6
 	if err != nil {
 		return out, err
 	}
-	period, args := reportViewers.period(since, until, user, 3600)
+	ready, err := s.reportReady(ctx)
+	if err != nil {
+		return out, err
+	}
+	period, args := reportViewers.period(ready, since, until, user, 3600)
 	var bitrateBytes, bitrateTime int64
 	err = s.db.QueryRowContext(ctx, `SELECT CAST(COALESCE(SUM(bitrate_bytes),0) AS BIGINT),CAST(COALESCE(SUM(bitrate_time),0) AS BIGINT)`+` FROM `+period, args...).Scan(&bitrateBytes, &bitrateTime)
 	if err != nil {
@@ -1708,7 +1712,7 @@ func (s *Service) Summary(ctx context.Context, since, until time.Time, user int6
 	if bitrateTime > 0 {
 		out.AvgBitrateKbps = float64(bitrateBytes) * 8 / float64(bitrateTime)
 	}
-	period, args = reportBreakdown.period(since, until, user, 60)
+	period, args = reportBreakdown.period(ready, since, until, user, 60)
 	where := ` FROM ` + period
 	shift := tzShift(tzMinutes...)
 	// Day and hour buckets group on integer arithmetic (portable across

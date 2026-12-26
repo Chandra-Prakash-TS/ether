@@ -406,6 +406,7 @@ var tierUntouchedTables = []string{
 	// repeats its rating keys, so it does not independently pin titles.
 	"stats_report_viewer_hours", "stats_report_title_hours", "stats_report_breakdown_minutes",
 	"stats_report_edges", "stats_report_edge_hours", "stats_source_play_hours",
+	"stats_report_fill",         // The watermark row of their fill; no title references.
 	"stats_history_labels",      // Activity search labels are derived from stats_plays, which already pins titles.
 	"stats_history_labels_fill", // The label backfill's watermark row; no title references.
 	"stats_live_home",           // Live watch totals keyed by channel ID.

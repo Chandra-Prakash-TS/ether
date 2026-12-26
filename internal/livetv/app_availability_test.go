@@ -371,10 +371,11 @@ func TestManagedAvailabilityBatchPreparesViewerHome(t *testing.T) {
 	}
 	insertRatedCatchUpProgramme(t, s, channel, "Current news", "PG", now.Add(-time.Hour), 2*time.Hour)
 	insertRatedCatchUpProgramme(t, s, channel, "Later news", "R", now.Add(time.Hour), time.Hour)
-	allowed := &core.User{ID: 7, MaxContentRating: "PG"}
-	ratingBlocked := &core.User{ID: 8, MaxContentRating: "G"}
+	made := now.Add(time.Hour) // accounts from before the start keep Live TV until the check
+	allowed := &core.User{ID: 7, MaxContentRating: "PG", CreatedAt: made}
+	ratingBlocked := &core.User{ID: 8, MaxContentRating: "G", CreatedAt: made}
 	disabled := &core.User{ID: 9}
-	noHistory := &core.User{ID: 10, MaxContentRating: "PG"}
+	noHistory := &core.User{ID: 10, MaxContentRating: "PG", CreatedAt: made}
 	if err := s.SavePolicy(ctx, Policy{UserID: disabled.ID, Disabled: true}); err != nil {
 		t.Fatal(err)
 	}

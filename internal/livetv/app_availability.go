@@ -344,7 +344,7 @@ func (s *Service) readAppAvailability(ctx context.Context, u *core.User, key app
 		if entry != nil {
 			last = entry.offer
 		}
-		return pendingAvailability(u, last), nil, err
+		return s.pendingAvailability(u, last), nil, err
 	}
 	value, check, err := s.readAppAvailabilityLocked(u, key, inputs.revision, last, func(work appAvailabilityWork) {
 		cache.enqueueLocked(func() { s.runAvailabilityCheck(ctx, work, nil) })
@@ -415,7 +415,7 @@ func (s *Service) readAppAvailabilityLocked(u *core.User, key appAudience, revis
 		if entry != nil {
 			last = entry.offer
 		}
-		pending := pendingAvailability(u, last)
+		pending := s.pendingAvailability(u, last)
 		if entry != nil {
 			// The revision moves with every change to a title anywhere. The last
 			// selection stays until the new one is there: whoever reads its channels

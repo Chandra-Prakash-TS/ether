@@ -2933,8 +2933,9 @@ func stampDirectoryScores(dirs []model.Directory, scores []float64) {
 }
 
 // searchPeople queries the indexed people table and resolves visible
-// actor/director hubs and reasoned titles for the viewer.
-func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, sectionID, limit int, inHub bool) peopleSearchResult {
+// actor/director hubs and reasoned titles for the viewer. room, if given, is asked
+// before anybody is looked at whose name the query is only a part of.
+func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, sectionID, limit int, inHub bool, room func() bool) peopleSearchResult {
 	out := peopleSearchResult{titles: map[frontend.MediaType][]reasonedTitle{}}
 	ps, ok := s.catalog().(peopleSearchCatalog)
 	if !ok {
@@ -3035,6 +3036,12 @@ func (s *Server) searchPeople(ctx context.Context, pr *Request, query string, se
 	budgetSpent := false
 	for _, cand := range ranked {
 		exactName := cand.score == searchPersonExactScore
+		if !exactName && room != nil {
+			if !room() {
+				break
+			}
+			room = nil
+		}
 		if !exactName {
 			// Partial name matches ("Her" in Barbara Hershey) rank last and
 			// are only a few of the people a hub shows.
@@ -3776,7 +3783,7 @@ func (s *Server) handleHubSearch(w http.ResponseWriter, r *http.Request) {
 		plugins := frontend.StartSearchRead(peopleCtx, func(ctx context.Context) peopleSearchResult {
 			return s.searchPluginPeople(ctx, pr, query, sectionID, limit, true)
 		})
-		catPeople := s.searchPeople(peopleCtx, pr, query, sectionID, limit, true)
+		catPeople := s.searchPeople(peopleCtx, pr, query, sectionID, limit, true, nil)
 		plugPeople := frontend.ReadSearchResult(peopleCtx, plugins)
 		peopleDone <- mergePeopleSearchResults(catPeople, plugPeople, limit)
 	}()
@@ -4318,7 +4325,27 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	}
 	sf := parseLibrarySearchTypes(q)
 	// People and Live TV are searched beside titles when the request wants them.
+	// Whoever has the query only as a part of the name comes after all titles, so
+	// nobody looks at them and all their films where titles fill the page.
 	var peopleDone chan peopleSearchResult
+	titlesFound := make(chan struct{})
+	titlesFillPage := false // until titlesFound ends
+	room := func() bool {
+		select {
+		case <-titlesFound:
+			return !titlesFillPage
+		case <-readCtx.Done():
+			return false
+		}
+	}
+	beforePeople := func(titles []frontend.Title) (n int) {
+		for i := range titles {
+			if titles[i].SearchScore > searchPersonScore {
+				n++
+			}
+		}
+		return n
+	}
 	if sf.wantPeople {
 		peopleDone = make(chan peopleSearchResult, 1)
 		peopleCtx := readCtx
@@ -4326,7 +4353,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			plugins := frontend.StartSearchRead(peopleCtx, func(ctx context.Context) peopleSearchResult {
 				return s.searchPluginPeople(ctx, pr, query, 0, limit, false)
 			})
-			catPeople := s.searchPeople(peopleCtx, pr, query, 0, limit, false)
+			catPeople := s.searchPeople(peopleCtx, pr, query, 0, limit, false, room)
 			plugPeople := frontend.ReadSearchResult(peopleCtx, plugins)
 			peopleDone <- mergePeopleSearchResults(catPeople, plugPeople, limit)
 		}()
@@ -4398,6 +4425,8 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			pluginItems = frontend.ReadSearchResult(readCtx, plugins)
 		}
 	}
+	titlesFillPage = err == nil && beforePeople(result.Items) >= limit
+	close(titlesFound)
 	var people peopleSearchResult
 	if peopleDone != nil {
 		people = frontend.ReadSearchResult(readCtx, peopleDone)
@@ -4506,6 +4535,11 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	openable := filterOpenable(slices.Clone(res))
+	if sf.wantPeople && titlesFillPage && beforePeople(openable) < limit {
+		// Fewer titles are left than it seemed.
+		people = mergePeopleSearchResults(s.searchPeople(readCtx, pr, query, 0, limit, false, nil), s.searchPluginPeople(readCtx, pr, query, 0, limit, false), limit)
+	}
 	var peopleDirs []model.Directory
 	var peopleScores []float64
 	if sf.wantPeople {
@@ -4517,7 +4551,7 @@ func (s *Server) handleLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	for i := range res {
 		scores[res[i].Key.String()] = titleSearchScore(&res[i], i, len(res)+len(peopleDirs))
 	}
-	res = filterOpenable(res)
+	res = openable
 	kwByKey := make(map[frontend.RatingKey]frontend.Title, len(res))
 	totalRanked := len(res) + len(peopleDirs)
 	entries := make([]librarySearchEntry, 0, totalRanked)

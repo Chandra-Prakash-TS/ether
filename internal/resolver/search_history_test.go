@@ -471,6 +471,35 @@ func TestASlowWriterLosesNoWrite(t *testing.T) {
 	}
 }
 
+// What searches have found is large and comes again with the next search. Past its own
+// limit the oldest of these lists go, and nothing else does.
+func TestASlowWriterHoldsFewListsOfCopies(t *testing.T) {
+	ctx := t.Context()
+	var saved []int
+	svc := New(&fakeIndexer{}, fakeHealth{}, store.OpenTest(t), testCfg(), Options{
+		PersistSearch: func(_ context.Context, title *core.Title, _ []core.Release) error {
+			saved = append(saved, title.Year) // the queue's one writer
+			return nil
+		},
+	})
+	defer svc.Close()
+	foreground := core.WithIndexerPurpose(context.WithValue(ctx, requestBookkeepingKey{}, true), core.IndexerPurposePlayback)
+	release := holdBookkeeping(t, svc)
+	const lists, copies = 30, 1000
+	var notes atomic.Int64
+	for n := range lists {
+		svc.observeSearchResults(foreground, &core.Title{Year: n}, make([]core.Release, copies))
+		svc.persistBookkeeping(foreground, func(context.Context) { notes.Add(1) })
+	}
+	release()
+	if err := svc.flushBookkeeping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if kept := bookkeepingSeen / copies; len(saved) != kept || saved[0] != lists-kept || notes.Load() != lists {
+		t.Fatalf("saved the lists %v and %d notes, want the last %d lists and %d notes", saved, notes.Load(), kept, lists)
+	}
+}
+
 // When even the last limit is reached and only selected releases wait, a new write
 // replaces the oldest of them.
 func TestLastLimitOfSelectedReleases(t *testing.T) {

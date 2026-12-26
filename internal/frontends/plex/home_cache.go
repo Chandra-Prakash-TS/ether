@@ -123,6 +123,7 @@ type homeEntry struct {
 	flight      *homeWork   // the build behind a response
 	untold      bool        // titles may be on it that are gone (homeCut)
 	saved       bool        // it is from before the start (home_saved.go)
+	told        homeTold    // of a saved one, guarded by homeCache.mu
 	opened      *homeOpened // of a saved one: how it was shown since the start
 	savedRights string      // the settings, libraries and limits it was built with
 	savedTitles string      // for a viewer with limits: what the database counted then (savedHomeTitles)
@@ -289,20 +290,24 @@ func (s *Server) serveHome(w http.ResponseWriter, r *http.Request, route string,
 			shown = e
 		case !head:
 			shape.checked = s.checkHome(r, e, hard)
-			patience := homeCheckPatience
-			if e.saved {
-				// Right after a start a build takes many times longer than the check, and
-				// would only slow it down.
-				patience = homeStoredTime
-			}
-			late := time.NewTimer(patience)
-			defer late.Stop()
+			var late <-chan time.Time
+			if !e.saved || !e.hard.moved(hard) {
+				patience := homeCheckPatience
+				if e.saved {
+					// Right after a start a build takes many times longer than the check, and
+					// would only slow it down.
+					patience = homeStoredTime
+				}
+				timer := time.NewTimer(patience)
+				defer timer.Stop()
+				late = timer.C
+			} // else every title is asked for, and what is told in time is shown (checkedHomeTitles)
 			select {
 			case shown = <-shape.checked:
 				if shown == nil {
 					shape.last, no = nil, "nothing of it is left"
 				}
-			case <-late.C:
+			case <-late:
 				no = "the check takes long"
 			case <-ctx.Done():
 				return

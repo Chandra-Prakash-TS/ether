@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -18,10 +20,15 @@ import (
 // slowCatalog takes this long for each question about titles.
 type slowCatalog struct {
 	batchCatalog
-	takes *time.Duration
+	takes  *time.Duration
+	asking *atomic.Int32
+	asked  *[]core.RatingKey
 }
 
 func (c slowCatalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]core.Title, error) {
+	c.asking.Add(1)
+	defer c.asking.Add(-1)
+	*c.asked = append(*c.asked, keys...)
 	select {
 	case <-time.After(*c.takes):
 		return c.batchCatalog.CachedGetMany(ctx, keys)
@@ -31,7 +38,8 @@ func (c slowCatalog) CachedGetMany(ctx context.Context, keys []core.RatingKey) (
 }
 
 // Right after a start on a slow disk the saved Home can't be read through in time. The
-// request gets the rows that were, in their order, and the whole Home is there afterwards.
+// request gets the rows that were, in their order, and the whole Home is there afterwards:
+// then only the others are asked for. No new one is built beside that.
 // Without any there is no Home, and not an empty one.
 func TestSavedHomeOnASlowDisk(t *testing.T) {
 	viewer := frontend.User{ID: 3, Username: "friend", MaxContentRating: "PG"}
@@ -45,11 +53,11 @@ func TestSavedHomeOnASlowDisk(t *testing.T) {
 	}{
 		{"in time", time.Second, 0, "1 2 3 4 5 6 7", 4 * time.Second, nil},
 		{"in time, one film is gone", time.Second, 2, "1 3 4 5 6 7", 4 * time.Second, nil},
-		{"not all in time", 5 * time.Second, 0, "1 2 3 4 5 6", 11 * time.Second, nil},
-		{"few in time", 9 * time.Second, 0, "1 2 3", 11 * time.Second, nil},
-		{"few in time, one film is gone", 9 * time.Second, 2, "1 3", 11 * time.Second, nil},
-		{"few in time, a film in a row's name is gone", 9 * time.Second, 20, "2 3", 11 * time.Second, nil},
-		{"few in time, the owner took a row off", 9 * time.Second, 0, "1 3", 11 * time.Second, func(h *homeBuildFixture, e *homeEntry) {
+		{"not all in time", 5 * time.Second, 0, "1 2 3 4", 13 * time.Second, nil},
+		{"only the first in time", 9 * time.Second, 0, "1", 13 * time.Second, nil},
+		{"not all in time, one film is gone", 5 * time.Second, 2, "1 3 4", 13 * time.Second, nil},
+		{"not all in time, a film in a row's name is gone", 5 * time.Second, 20, "2 3 4", 13 * time.Second, nil},
+		{"not all in time, the owner took a row off", 5 * time.Second, 0, "1 3 4", 13 * time.Second, func(h *homeBuildFixture, e *homeEntry) {
 			h.fresh.Layout++
 			e.savedLayout, e.layoutRows = "layout", map[string]string{}
 			for _, id := range e.rows {
@@ -67,7 +75,7 @@ func TestSavedHomeOnASlowDisk(t *testing.T) {
 				}
 			})
 		}},
-		{"few in time, and not what is on a channel", 9 * time.Second, 0, "1 3", 11 * time.Second, func(_ *homeBuildFixture, e *homeEntry) {
+		{"not all in time, nor what is on a channel", 5 * time.Second, 0, "1 3 4", 13 * time.Second, func(_ *homeBuildFixture, e *homeEntry) {
 			e.shows.live = []homeAiring{{channel: "news", row: "row.2"}}
 		}},
 		{"none in time", time.Minute, 0, "", 15 * time.Second, nil},
@@ -76,8 +84,11 @@ func TestSavedHomeOnASlowDisk(t *testing.T) {
 			t.Run(fmt.Sprint(tc.name, " ", format), func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					var takes, builds time.Duration
+					var asking atomic.Int32
+					var later atomic.Bool
+					var asked []core.RatingKey
 					h := newHomeBuildFixture(t, func(d *testServerDeps) {
-						d.Catalog = slowCatalog{d.Catalog.(batchCatalog), &takes}
+						d.Catalog = slowCatalog{d.Catalog.(batchCatalog), &takes, &asking, &asked}
 					})
 					defer h.srv.Close()
 					film := h.catalog.titles[core.MovieKey(1)]
@@ -92,6 +103,9 @@ func TestSavedHomeOnASlowDisk(t *testing.T) {
 						asked := time.Now()
 						w = httptest.NewRecorder()
 						h.srv.serveHome(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/hubs/promoted?count=12", nil), "hubs/promoted", func(ctx context.Context, _ *http.Request) homeBuild {
+							if asking.Load() > 0 && !later.Load() {
+								t.Error("a new one is begun while the saved one is read")
+							}
 							select {
 							case <-time.After(builds):
 							case <-ctx.Done():
@@ -147,7 +161,8 @@ func TestSavedHomeOnASlowDisk(t *testing.T) {
 						return
 					}
 					// It is still the whole one that is asked for again.
-					takes = 0
+					later.Store(true)
+					takes, asked = 0, nil
 					want := "1 2 3 4 5 6 7"
 					switch tc.gone {
 					case 2:
@@ -157,6 +172,9 @@ func TestSavedHomeOnASlowDisk(t *testing.T) {
 					}
 					if rows, _, _ := get(); rows != want {
 						t.Errorf("then rows %q", rows)
+					}
+					if tc.rows != "" && slices.Contains(asked, core.MovieKey(1)) || short && !slices.Contains(asked, core.MovieKey(7)) {
+						t.Errorf("then asked for %v", asked)
 					}
 				})
 			})

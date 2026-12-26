@@ -316,8 +316,8 @@ const (
 	// On a slow disk that is hundreds of reads right after a start. What was not told by
 	// then stays as it is this once, and a new screen is built behind it.
 	homeTitlesTime = 500 * time.Millisecond
-	// homeRowsAtOnce is how many rows of a saved screen are checked together. What has been
-	// checked can be shown when the time is over.
+	// homeRowsAtOnce is how many rows of a saved screen are checked together after the first,
+	// which is alone. What has been checked can be shown when the time is over.
 	homeRowsAtOnce = 3
 	// homeUnchecked is how long nobody asks whether the titles are still there,
 	// for a viewer who may see them all.
@@ -350,10 +350,6 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 		// Nobody sees more than they may because a disk is slow. The check goes on
 		// beside the build of the new screen, which is always the longer of the two.
 		var cancel context.CancelFunc
-		if e.saved {
-			// It ends before the request does. The rest is for the answer.
-			whole -= min(homeCutBefore, whole/4)
-		}
 		ctx, cancel = context.WithTimeout(r.Context(), whole)
 		defer cancel()
 	}
@@ -399,12 +395,14 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 	if ended {
 		build(liveCtx, live)
 	}
-	cut, over, ok := s.cutNow(ctx, pr, e, limited, e.saved || changedAny(changed, lossHomeInputs))
+	cut, over, ok := s.cutNow(ctx, pr, e, now, limited, e.saved || changedAny(changed, lossHomeInputs))
 	if !ok {
 		return nil
 	}
-	if cut.short {
-		ctx = liveCtx // the time of the check is over, and there is a little left
+	if cut.short { // its time is over, and some of that for the answer is left
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(r.Context(), homeCutBefore/4)
+		defer cancel()
 	}
 	if slices.Contains(changed, "layout") && savesHome(e.route) {
 		// The owner may have taken rows off it, or changed what they show.
@@ -481,7 +479,7 @@ func impressionsWithout(all []homeImpression, went map[string]bool, cards []stri
 // viewer with limits everything that is not theirs now, for anybody else what was
 // deleted from an old one, and with loss what cannot be played any more. A row whose
 // name may tell of such a title goes with it. over reports programmes that ended.
-func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited, loss bool) (cut homeCut, over, ok bool) {
+func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, now homeStamp, limited, loss bool) (cut homeCut, over, ok bool) {
 	ctx = reqmemo.With(reqmemo.Detach(ctx))
 	// Whatever cannot be told is forbidden to a viewer with limits. For anybody else
 	// the worst is one more opening with the card of a title that is gone.
@@ -519,7 +517,7 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 		var allowed map[frontend.RatingKey]bool
 		var err error
 		var late []string
-		titles.Go(func() { allowed, late, err = s.checkedHomeTitles(ctx, pr, e) })
+		titles.Go(func() { allowed, late, err = s.checkedHomeTitles(ctx, pr, e, now) })
 		var collections errgroup.Group
 		collections.SetLimit(4)
 		theirs := make(map[frontend.RatingKey]*bool, len(e.shows.collections))
@@ -623,29 +621,41 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 	return cut, read && len(ended) > 0, !limited || cut.short || ctx.Err() == nil
 }
 
+// homeTold is what a check of a saved screen was told of its titles, with what held then.
+// Not everything that can change it is counted there, so it is good for a minute.
+type homeTold struct {
+	when   string
+	since  time.Time
+	titles map[frontend.RatingKey]bool // whether the viewer may see it
+}
+
 // checkedHomeTitles is allowedHomeTitles for a stored screen. One of before the start is
-// checked from its first row on, because nothing of it is in memory yet: the rows whose
-// titles could not all be asked for in time are late, and what is not in allowed was not
-// asked for or is not for this viewer. It is an error when no row was.
-func (s *Server) checkedHomeTitles(ctx context.Context, pr *Request, e *homeEntry) (allowed map[frontend.RatingKey]bool, late []string, err error) {
-	var rows []homeRowTitles
-	if e.saved {
-		if rows, err = e.shows.byRow(e.body, pr.Format); err != nil {
-			return nil, nil, err
-		}
-	}
-	if len(rows) <= homeRowsAtOnce {
+// checked from its first row on, because nothing of it is in memory yet. The rows whose
+// titles could not all be asked for in time are late, and the next check begins with them.
+// It is an error when no row could be.
+func (s *Server) checkedHomeTitles(ctx context.Context, pr *Request, e *homeEntry, now homeStamp) (allowed map[frontend.RatingKey]bool, late []string, err error) {
+	if !e.saved {
 		allowed, err = s.allowedHomeTitles(ctx, pr, e.shows.titles)
 		return allowed, nil, err
 	}
-	allowed = map[frontend.RatingKey]bool{}
-	asked := map[frontend.RatingKey]bool{}
-	for from := 0; from < len(rows); from += homeRowsAtOnce {
+	rows, err := e.shows.byRow(e.body, pr.Format)
+	if err != nil {
+		return nil, nil, err
+	}
+	c := s.homeCache()
+	when := strings.Join([]string{now.rights, now.access, now.titles}, "\x1e")
+	told := map[frontend.RatingKey]bool{}
+	c.mu.Lock()
+	since := time.Now()
+	if e.told.when == when && since.Sub(e.told.since) < time.Minute {
+		since, told = e.told.since, maps.Clone(e.told.titles)
+	}
+	c.mu.Unlock()
+	for from, to := 0, 1; from < len(rows); from, to = to, to+homeRowsAtOnce {
 		var keys []frontend.RatingKey
-		for _, row := range rows[from:min(from+homeRowsAtOnce, len(rows))] {
+		for _, row := range rows[from:min(to, len(rows))] {
 			for _, key := range row.titles {
-				if !asked[key] {
-					asked[key] = true
+				if _, asked := told[key]; !asked && !slices.Contains(keys, key) {
 					keys = append(keys, key)
 				}
 			}
@@ -655,17 +665,24 @@ func (s *Server) checkedHomeTitles(ctx context.Context, pr *Request, e *homeEntr
 		}
 		theirs, err := s.allowedHomeTitles(ctx, pr, keys)
 		if err = errors.Join(err, ctx.Err()); err != nil {
-			if from == 0 || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if len(told) == 0 || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return nil, nil, err
-			}
-			for _, row := range rows[from:] {
-				late = append(late, row.id)
 			}
 			break
 		}
-		maps.Copy(allowed, theirs)
+		for _, key := range keys {
+			told[key] = theirs[key]
+		}
 	}
-	return allowed, late, nil
+	c.mu.Lock()
+	e.told = homeTold{when, since, maps.Clone(told)}
+	c.mu.Unlock()
+	for _, row := range rows {
+		if slices.ContainsFunc(row.titles, func(key frontend.RatingKey) bool { _, asked := told[key]; return !asked }) {
+			late = append(late, row.id)
+		}
+	}
+	return told, late, nil
 }
 
 // homeRowTitles are the titles that a row shows, or that its name may tell.

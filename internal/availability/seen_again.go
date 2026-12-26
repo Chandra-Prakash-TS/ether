@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -71,6 +72,9 @@ func (s *Service) seenCopies(ctx context.Context, source string, ids []string) (
 // nothing new to say.
 func (s *Service) sameCopy(stored map[string]seenCopyRow, f core.ReleaseFeed, t core.Title, r core.Release) bool {
 	row, ok := stored[observationKey(r.ID, t.Key, f.ID)]
+	if r.Info.Title == "" && r.Name != "" {
+		r.Info = releaseparse.Parse(r.Name) // as it is stored
+	}
 	return ok && s.seenLately(row.seen) && row.generation == f.Generation && row.title == t.Title && row.name == r.Name &&
 		row.protocol == cmp.Or(r.Protocol, f.Protocol) && row.identity == releaseCheckIdentity(r, f.Protocol) &&
 		materialDigest(row.digest) == materialDigest(observationDigest(r))

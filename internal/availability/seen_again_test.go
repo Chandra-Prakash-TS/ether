@@ -2,7 +2,6 @@ package availability
 
 import (
 	"fmt"
-	"maps"
 	"testing"
 	"time"
 
@@ -65,7 +64,7 @@ func TestAPageThatIsReadAgainWritesNothing(t *testing.T) {
 				changed = append(changed, id)
 			}
 		}
-		if len(maps.Collect(maps.All(before))) > len(after) {
+		if len(before) > len(after) {
 			t.Error("rows are gone")
 		}
 		return changed, to - from
@@ -119,5 +118,37 @@ func TestAPageThatIsReadAgainWritesNothing(t *testing.T) {
 	var state string
 	if err := x.svc.db.QueryRowContext(t.Context(), `SELECT state FROM availability_releases WHERE rating_key=?`, int64(core.EpisodeKey(2, 2, 1))).Scan(&state); err != nil || state != "verified" {
 		t.Errorf("the proven copy is %q: %v", state, err)
+	}
+}
+
+// Somebody waits while a search's copies are noted. Those that are stored already are
+// read together, however many there are.
+func TestASearchReadsItsStoredCopiesTogether(t *testing.T) {
+	x := newEpisodeServer(t, time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC))
+	x.series(1, "Whole Orchard", "2026-12-20")
+	title, err := x.cat.CachedTitle(t.Context(), core.EpisodeKey(1, 2, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := func(rs []core.Release) int64 {
+		t.Helper()
+		ctx, stats := store.WithQueryStats(t.Context())
+		if err := x.svc.RecordSearch(ctx, title, rs); err != nil {
+			t.Fatal(err)
+		}
+		return stats.Queries()
+	}
+	var many []core.Release
+	for i := range 150 {
+		many = append(many, x.post(fmt.Sprintf("Whole.Orchard.S02E01.1080p.WEB.H264-QUAY%d", i)))
+	}
+	asked(many)
+	var stored int
+	if err := x.svc.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM availability_releases`).Scan(&stored); err != nil || stored != len(many) {
+		t.Fatalf("%d copies are stored, want %d: %v", stored, len(many), err)
+	}
+	few, all := asked(many[:10]), asked(many)
+	if all > few {
+		t.Errorf("10 stored copies take %d statements, 150 take %d", few, all)
 	}
 }

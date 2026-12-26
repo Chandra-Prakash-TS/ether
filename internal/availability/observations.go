@@ -128,9 +128,23 @@ func (s *Service) recordSearch(ctx context.Context, t *core.Title, rs []core.Rel
 	// Opening a detail page can reuse a positive cache hit without
 	// rewriting every candidate or queuing work on a cache miss.
 	if !cacheOnlyDetail {
+		ids := map[string][]string{}
 		for _, o := range observations {
-			if err := s.remember(ctx, o.source, *t, o.release, input.policy); err != nil {
+			ids[o.source.ID] = append(ids[o.source.ID], o.release.ID)
+		}
+		stored := make(map[string]map[string]seenCopyRow, len(ids))
+		for source, ids := range ids {
+			rows, err := s.seenCopies(ctx, source, ids)
+			if err != nil {
 				return err
+			}
+			stored[source] = rows
+		}
+		for _, o := range observations {
+			if !s.sameCopy(stored[o.source.ID], o.source, *t, o.release) {
+				if err := s.rememberNew(ctx, o.source, *t, o.release, input.policy); err != nil {
+					return err
+				}
 			}
 			recorded = true
 		}

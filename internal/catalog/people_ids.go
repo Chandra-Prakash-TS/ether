@@ -44,6 +44,8 @@ const (
 	// is to the next: half a million take under an hour.
 	peopleLapStep   = 2000
 	peopleLookEvery = 10 * time.Second
+	// peopleLapRest is how long nobody is compared after a lap.
+	peopleLapRest = time.Hour
 )
 
 // peopleLap is where the comparison is. It begins anywhere, so that a server which is
@@ -53,8 +55,8 @@ type peopleLap struct {
 	going  bool
 	from   int64 // where it began
 	after  int64
-	round  bool // it has passed the end
-	looked time.Time
+	round  bool      // it has passed the end
+	next   time.Time // when a turn is due
 }
 
 // lookAtPeople is one turn. The caller holds searchFile.mu.
@@ -64,7 +66,7 @@ func (c *Catalog) lookAtPeople(ctx context.Context, ix *searchfile.Index) error 
 		if !lap.wanted {
 			return nil
 		}
-		*lap = peopleLap{going: true, looked: lap.looked}
+		*lap = peopleLap{going: true, next: lap.next}
 		if c.searchFile.onDisk {
 			var last int64
 			if err := c.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(person_tmdb),0) FROM catalog_person_names`).Scan(&last); err != nil {

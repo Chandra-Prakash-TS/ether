@@ -42,7 +42,7 @@ const (
 
 // form is the version of the tables. A file of another form, or whose names
 // were folded by other rules (Language.Form), is built anew.
-const form = "3"
+const form = "4"
 
 // Kind is what a title is, as a bit.
 type Kind uint8
@@ -251,6 +251,16 @@ func fileURI(path string) string {
 		path = "/" + path
 	}
 	return "file:" + strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
+}
+
+// Size is how many bytes the file has, 0 in memory.
+func (ix *Index) Size() (bytes int64) {
+	for _, part := range []string{"", "-wal"} {
+		if info, err := os.Stat(ix.path + part); ix.path != "" && err == nil {
+			bytes += info.Size()
+		}
+	}
+	return bytes
 }
 
 // Path is where the file is, or "".

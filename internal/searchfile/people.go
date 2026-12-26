@@ -206,6 +206,13 @@ func (ix *Index) MatchPeople(ctx context.Context, expression string, limit int) 
 	return people, nil
 }
 
+// People is how many people the file has. It reads them all: it is for the log after
+// the file was made.
+func (ix *Index) People(ctx context.Context) (n int) {
+	_ = ix.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM places`).Scan(&n)
+	return n
+}
+
 // PeopleAfter returns the people in the file with an id after one and up to another,
 // by id.
 func (ix *Index) PeopleAfter(ctx context.Context, after, until int64) ([]Person, error) {

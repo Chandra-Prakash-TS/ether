@@ -148,7 +148,7 @@ func (s *searchServer) want(why string) {
 			return nil, nil
 		}
 		return titles, nil
-	}, nil); err != nil {
+	}, nil, nil); err != nil {
 		s.t.Fatal(err)
 	}
 	if got, want := snapshot.Words(), fresh.Snapshot().Words(); !maps.Equal(got, want) {
@@ -558,7 +558,7 @@ func TestPeopleComeIntoTheFileWithTheirTitles(t *testing.T) {
 	s.exec(`DELETE FROM catalog_credits WHERE key=? AND person_tmdb=101`, movie(1))
 	turn(time.Minute)
 	for i := range 6 { // nothing is written any more: the lap goes round and rests
-		s.keepSearchFile(t.Context(), time.Now().Add(time.Duration(i+2)*time.Minute))
+		s.keepSearchFile(t.Context(), time.Now().Add(time.Duration(i+2)*time.Hour))
 	}
 	if ids := find("pine"); !slices.Equal(ids, []int64{102, 900}) {
 		t.Errorf("after a lap %v", ids)
@@ -583,5 +583,21 @@ func TestSaveInTheMiddleOfASearch(t *testing.T) {
 	s.settle(true)
 	if changed, ok := s.unfollowedTitles(t.Context(), applied); ok {
 		t.Errorf("only %v are taken for changed", changed)
+	}
+}
+
+// While the file is being made nobody is told that there is nothing, or how much.
+func TestSearchWhileTheFileIsMadeSaysThatMoreIsComing(t *testing.T) {
+	s := startSearchServer(t, t.TempDir())
+	defer s.stop()
+	s.add(movie(1), "Pine")
+	s.follow()
+	s.searchFile.filling.Store(true)
+	for query, want := range map[string]int{"pine": 1, "river": 0} {
+		ctx, pending := core.WithSearchPending(core.WithSearchLocalOnly(core.WithCatalogViewer(t.Context(), &core.User{ID: 7})))
+		page, handled, err := s.StoredRootSearchPage(ctx, query, []core.MediaType{core.TypeMovie}, []core.Filter{{Type: core.TypeMovie}}, core.SearchPageOrder{}, 0, 10, nil, nil, nil, nil)
+		if err != nil || !handled || len(page.Items) != want || !page.NoTotal || !pending.Pending() {
+			t.Errorf("%q: %d titles, without a total %v, more is coming %v, %v", query, len(page.Items), page.NoTotal, pending.Pending(), err)
+		}
 	}
 }

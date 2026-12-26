@@ -342,8 +342,12 @@ func (ix *Index) SeriesNames(ctx context.Context) (map[int64]string, error) {
 // whose journal stands at state.Applied. next returns the titles after a key, in key order,
 // and none at the end; people gives everybody, the most credited first and equal ones
 // by id. A file that is not Ready afterwards is no use.
+//
+// While it is being filled a search finds what is in it so far. shown is called each
+// time that there is more: early, then each time it has grown fourfold, and when all
+// films and shows are in.
 func (ix *Index) Fill(ctx context.Context, state State, series map[int64]string, next func(ctx context.Context, after int64) ([]Title, error),
-	people func(ctx context.Context, take func(Person) error) error) error {
+	people func(ctx context.Context, take func(Person) error) error, shown func()) error {
 	ix.write.Lock()
 	defer ix.write.Unlock()
 	if ix.state.Ready {
@@ -376,10 +380,31 @@ func (ix *Index) Fill(ctx context.Context, state State, series map[int64]string,
 	}
 	s := &Snapshot{names: namesNumber.Add(1)}
 	last := int64(-1) << 62
+	many, roots := showFirst, false
+	show := func() error {
+		words, err := ix.readVocabulary(ctx)
+		if err != nil {
+			return err
+		}
+		part := *s
+		part.words, part.names = words, namesNumber.Add(1)
+		ix.snap.Store(&part)
+		shown()
+		return nil
+	}
 	for {
 		titles, err := next(ctx, last)
 		if err != nil {
 			return err
+		}
+		if shown != nil && len(s.keys) > 0 {
+			inFull := !roots && (len(titles) == 0 || titles[0].Kind&(Movie|Show) == 0 && titles[0].Kind != Hidden)
+			if roots = roots || inFull; inFull || len(s.keys) >= many {
+				many = 4 * len(s.keys)
+				if err := show(); err != nil {
+					return err
+				}
+			}
 		}
 		if len(titles) == 0 {
 			break
@@ -469,6 +494,9 @@ func (ix *Index) SaveMemory(ctx context.Context) (int64, error) {
 	state.Saved = state.Applied
 	return state.Saved, ix.saveMemory(ctx, state)
 }
+
+// showFirst is after how many titles a new file begins to answer.
+const showFirst = 10_000
 
 const memoryBlock = 1 << 20
 

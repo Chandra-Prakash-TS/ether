@@ -1122,6 +1122,13 @@ func (c *Catalog) StoredRootSearchPage(ctx context.Context, query string, types 
 	pluginRanks []core.StoredPluginSearchRank, pluginLive []core.Title, leading core.SearchLeadingResults, authorizeLive func(context.Context, []core.Title) ([]core.Title, error)) (page core.CanonicalSearchPage, handled bool, _ error) {
 	began := time.Now()
 	perftrace.CatalogueBranchPhase(ctx, "index_candidates")
+	if c.searchFile.filling.Load() {
+		// It answers with what is in the file so far: more is coming, also where that is
+		// nothing yet.
+		order.NoTotal = true
+		core.SearchPendingFrom(ctx).Mark()
+		defer func() { page.NoTotal = true }()
+	}
 	var live []core.Title
 	if len(filters) > 0 {
 		if IsStoredTitleIDSearch(query) || IsPersonIDSearch(query) {

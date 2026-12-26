@@ -345,7 +345,6 @@ type Catalog struct {
 
 	// hydrating holds the TMDB refreshes running behind reads (hydrate.go).
 	hydrationHold hydrationHold // no refresh starts before the server listens (hydration_hold.go)
-	searchUpdated atomic.Bool   // the update that the search needs is through (StoredSearchReady)
 	searchAwaited atomic.Bool   // a search was answered without the file
 
 	hydrateMu          sync.Mutex

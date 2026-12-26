@@ -82,10 +82,9 @@ type searchFile struct {
 	index atomic.Pointer[searchfile.Index]
 	name  string // of this server's row among the journal's readers
 
-	// opening ends when it is known whether the file of an earlier start answers. It
-	// is nil where there was none.
-	opening    chan struct{}
-	openedOnce sync.Once
+	// opening ends when the file answers, or cannot. It is nil before the first try.
+	opening atomic.Pointer[chan struct{}]
+	filling atomic.Bool // it answers with what is in it so far
 
 	doubtful  atomic.Bool  // the file may be ahead of the database (readDoubtfulTitles)
 	released  atomic.Int64 // the journal before this position is not needed any more
@@ -127,9 +126,6 @@ const searchSeenMost = 500_000
 func WithSearchFile(dir, node string) Option {
 	return func(c *Catalog) {
 		c.searchFile.onDisk, c.searchFile.path, c.searchFile.node = true, filepath.Join(dir, searchFileName), node
-		if info, err := os.Stat(c.searchFile.path); err == nil && info.Size() > 0 {
-			c.searchFile.opening = make(chan struct{})
-		}
 	}
 }
 
@@ -147,18 +143,16 @@ func (c *Catalog) namesIndex(ctx context.Context) (*searchfile.Index, error) {
 	if ix := f.index.Load(); ix != nil {
 		return ix, nil
 	}
-	if !c.searchUpdateDone(ctx) {
-		return nil, nil
-	}
 	if f.onDisk {
 		c.startSearchFile(ctx)
-		if f.opening == nil {
+		opening := f.opening.Load()
+		if opening == nil {
 			return nil, nil
 		}
 		// A few seconds, in which the disk belongs to the file. Any other way to
 		// answer would take longer beside that.
 		select {
-		case <-f.opening:
+		case <-*opening:
 			return f.index.Load(), nil
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -178,48 +172,41 @@ func (c *Catalog) namesIndex(ctx context.Context) (*searchfile.Index, error) {
 	return f.index.Load(), nil
 }
 
-// searchUpdateDone reports whether the update of the database is through. The
-// file waits for it: before, the titles are not yet what search reads, and the
-// search itself reads indexes and repaired rows that the update supplies.
-func (c *Catalog) searchUpdateDone(ctx context.Context) bool {
-	if c.searchUpdated.Load() {
-		return true
-	}
-	if store.OnlineUpgrade(ctx, c.db).Pending() {
-		return false
-	}
-	c.searchUpdated.Store(true)
-	return true
-}
-
-// OpenSearchFile begins to open the search file of an earlier start, before other work
-// of this start wants the disk. Searches wait for it.
+// OpenSearchFile begins to open the search file, before other work of this start wants
+// the disk. Searches wait for it.
 func (c *Catalog) OpenSearchFile() {
-	if c.searchFile.opening != nil {
+	if c.searchFile.onDisk {
 		c.startSearchFile(context.Background())
 	}
 }
 
-func (f *searchFile) opened() {
-	if f.opening != nil {
-		f.openedOnce.Do(func() { close(f.opening) })
+// answersNow lets go of the searches that wait for the file.
+func (f *searchFile) answersNow() {
+	if opening := f.opening.Load(); opening != nil {
+		select {
+		case <-*opening:
+		default:
+			close(*opening)
+		}
 	}
 }
 
 // startSearchFile opens the file, or fills a new one, behind the server.
 func (c *Catalog) startSearchFile(ctx context.Context) {
 	f := &c.searchFile
-	if f.index.Load() != nil || !c.searchUpdateDone(ctx) || time.Now().UnixNano() < f.restUntil.Load() || !f.starting.CompareAndSwap(false, true) {
+	if f.index.Load() != nil || time.Now().UnixNano() < f.restUntil.Load() || !f.starting.CompareAndSwap(false, true) {
 		return
 	}
 	if !c.beginBackground() {
 		f.starting.Store(false)
 		return
 	}
+	opening := make(chan struct{})
+	f.opening.Store(&opening)
 	go func() {
 		defer c.background.Done()
 		defer f.starting.Store(false)
-		defer f.opened()
+		defer f.answersNow()
 		ctx, cancel := c.publicationLifecycleContext(ctx)
 		defer cancel()
 		f.mu.Lock()
@@ -269,8 +256,8 @@ func (c *Catalog) openSearchFile(ctx context.Context) error {
 			f.index.Store(ix)
 			f.saved = time.Now()
 			f.lap.wanted = true // what was written while nobody looked
-			f.opened()
-			c.log.Info("search: the file of names is open", "titles", ix.Snapshot().Len(), "took", time.Since(began).Round(time.Millisecond))
+			f.answersNow()
+			c.log.Info("search: the file of names is open", "titles", ix.Snapshot().Len(), "file_mb", ix.Size()>>20, "took", time.Since(began).Round(time.Millisecond))
 			// So that the first searches do not wait for a slow disk at each of its pages.
 			if err := ix.ReadThrough(ctx); err != nil && ctx.Err() == nil {
 				c.log.Info("search: could not read the file of names ahead", "err", err)
@@ -289,8 +276,11 @@ func (c *Catalog) openSearchFile(ctx context.Context) error {
 			return err
 		}
 	}
-	f.opened() // to be filled, which takes a while
-	if err := c.fillSearchFile(ctx, ix); err != nil {
+	f.filling.Store(true)
+	err = c.fillSearchFile(ctx, ix)
+	f.filling.Store(false)
+	if err != nil {
+		f.index.Store(nil)
 		_ = ix.Close()
 		if f.path != "" {
 			err = errors.Join(err, searchfile.Remove(f.path))
@@ -299,7 +289,7 @@ func (c *Catalog) openSearchFile(ctx context.Context) error {
 	}
 	f.index.Store(ix)
 	f.saved = time.Now()
-	c.log.Info("search: the file of names is filled", "titles", ix.Snapshot().Len(), "memory_mb", ix.Snapshot().Bytes()>>20, "took", time.Since(began).Round(time.Millisecond))
+	c.log.Info("search: the file of names is filled", "titles", ix.Snapshot().Len(), "people", ix.People(ctx), "file_mb", ix.Size()>>20, "memory_mb", ix.Snapshot().Bytes()>>20, "took", time.Since(began).Round(time.Millisecond))
 	return nil
 }
 
@@ -372,7 +362,15 @@ func (c *Catalog) fillSearchFile(ctx context.Context, ix *searchfile.Index) erro
 			}
 			after = last // nothing of these kinds
 		}
-	}, c.everybodyCredited)
+	}, c.everybodyCredited, func() {
+		if !f.onDisk {
+			return
+		}
+		if f.index.Swap(ix) == nil {
+			c.log.Info("search: the file of names is being made, and answers with what it has", "titles", ix.Snapshot().Len())
+		}
+		f.answersNow()
+	})
 }
 
 // resumeSearchFile takes up a file from an earlier start, or says why it
@@ -822,10 +820,13 @@ func (c *Catalog) lookAtSearchChanges(ctx context.Context, ix *searchfile.Index,
 		}
 		f.lap.wanted = f.lap.wanted || ix.State().Applied != applied
 	}
-	if now.Sub(f.lap.looked) >= peopleLookEvery {
-		f.lap.looked = now
+	if !now.Before(f.lap.next) && (f.lap.going || f.lap.wanted) {
+		f.lap.next = now.Add(peopleLookEvery)
 		if err := c.lookAtPeople(ctx, ix); err != nil {
 			return err
+		}
+		if !f.lap.going {
+			f.lap.next = now.Add(peopleLapRest)
 		}
 	}
 	state := ix.State()
@@ -957,13 +958,13 @@ func (c *Catalog) closeSearchFile() {
 	f.closed = true
 }
 
-// StoredSearchReady reports whether the search file answers for the whole
-// catalogue. Right after a start it waits for the file to be opened. After an
-// update it is filled behind the server. Until then, and
-// until the rest of the update is through, a search is answered the way the
-// previous release answered it, from the title index and the full-text tables.
-// That search scores a bounded number of candidates (searchMaxCandidates) and
-// counts the window it read, so its total is never marked exact.
+// StoredSearchReady reports whether the search file answers. Right after a start it
+// waits for the file to be opened, or where it is made, after an update, for the first
+// titles to be in it: then a search finds what is there and says that more is coming.
+// Only where no file can be made is a search answered the way the previous release
+// answered it, from the title index and the full-text tables. That search scores a
+// bounded number of candidates (searchMaxCandidates) and counts the window it read, so
+// its total is never marked exact.
 func (c *Catalog) StoredSearchReady(ctx context.Context) (bool, error) {
 	ix, err := c.namesIndex(ctx)
 	if err != nil {

@@ -207,7 +207,7 @@ const unfollowedMost = 2000
 // unfollowedTitles returns the films and shows that the journal has noted since
 // applied. ok is false where there are too many, or they cannot be told.
 func (c *Catalog) unfollowedTitles(ctx context.Context, applied int64) (map[core.RatingKey]bool, bool) {
-	if c.searchFile.doubtful.Load() {
+	if c.searchFile.doubtful.Load() || c.searchFile.filling.Load() {
 		return nil, false
 	}
 	rows, err := c.db.QueryContext(ctx, `SELECT key,seq FROM `+titleChangesTable+` WHERE seq>=? ORDER BY seq LIMIT ?`, applied, unfollowedMost)

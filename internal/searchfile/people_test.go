@@ -45,7 +45,7 @@ func TestPeopleAreFoundInTheOrderOfTheirCredits(t *testing.T) {
 				}
 			}
 			return nil
-		}); err != nil {
+		}, nil); err != nil {
 		t.Fatal(err)
 	}
 	check := func(why string) {

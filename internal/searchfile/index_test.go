@@ -158,7 +158,7 @@ func (l library) fill(t *testing.T, ix *Index) {
 			}
 		}
 		return out, nil
-	}, nil); err != nil {
+	}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -412,5 +412,40 @@ func TestNumbersThatStayAreShared(t *testing.T) {
 	}
 	if s.rank[1] != 5 || after.rank[1] != 50 || after.names != s.names {
 		t.Error("the state before changed")
+	}
+}
+
+// A new file answers before it is full: with the first titles, and with all films and
+// shows before it takes the episodes.
+func TestNewFileAnswersWhileItIsFilled(t *testing.T) {
+	ix, err := Open(t.Context(), filepath.Join(t.TempDir(), "search.db"), testLanguage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	const roots, all = showFirst + 5000, showFirst + 9000
+	var seen []int
+	if err := ix.Fill(t.Context(), State{Word: 1, Next: 2, Applied: 7}, nil, func(_ context.Context, after int64) ([]Title, error) {
+		var out []Title
+		for key := max(after, 0) + 1; key <= all && len(out) < 2000 && (key <= roots || after >= roots); key++ {
+			title := Title{Key: key, Kind: Movie, Own: []string{"pine house"}}
+			if key > roots {
+				title.Kind = Episode
+			}
+			out = append(out, title)
+		}
+		return out, nil
+	}, nil, func() {
+		s := ix.Snapshot()
+		set, err := ix.Match(t.Context(), s, Token("pine", false), false)
+		if err != nil || len(set) != s.Len() || s.NamesWith("house") != int64(s.Len()) {
+			t.Errorf("of %d titles %d are found, %v", s.Len(), len(set), err)
+		}
+		seen = append(seen, s.Len())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(seen, []int{showFirst, roots}) || ix.Snapshot().Len() != all {
+		t.Errorf("it answered with %v titles, and has %d", seen, ix.Snapshot().Len())
 	}
 }

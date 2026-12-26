@@ -467,68 +467,155 @@ func killedDatabase(t *testing.T, dir string) string {
 	return to
 }
 
-// A server that stops in the middle of the search fill, which has the database
-// open through a file of its own, lets go of both, so that a restore or an
-// installer can replace the files.
-func TestServerStoppedDuringTheSearchFillClosesTheDatabase(t *testing.T) {
-	var release olderRelease
-	for _, r := range olderReleases() {
-		if r.name == "v0.4.1" {
-			release = r
+// after041 returns a database of 0.4.1 opened as a server does, with the work of the
+// update still to do, and its directory.
+func after041(t *testing.T) (*sql.DB, string) {
+	t.Helper()
+	for _, release := range olderReleases() {
+		if release.name != "v0.4.1" {
+			continue
+		}
+		dir := release.sqlite(t)
+		db := openAsServer(t, dir)
+		if !store.OnlineUpgrade(t.Context(), db).Pending() {
+			t.Fatal("the update left nothing for after listening")
+		}
+		return db, dir
+	}
+	t.Fatal("no database of 0.4.1")
+	return nil, ""
+}
+
+// Whoever searches while the rest of an update still runs, for hours on a slow disk,
+// finds what they find after it: the same titles in the same order and number, with
+// limits and without.
+func TestSearchDuringTheUpdateFindsWhatItFindsAfterIt(t *testing.T) {
+	ctx := t.Context()
+	db, dir := after041(t)
+	defer db.Close()
+	c, err := catalog.New(db, nil, config.Catalog{}, quietLog(), catalog.WithSearchFile(dir, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.OpenSearchFile()
+	if ready, err := c.StoredSearchReady(ctx); err != nil || !ready {
+		t.Fatalf("the search does not answer during the update: %v", err)
+	}
+	words := map[string]bool{}
+	rows, err := db.QueryContext(ctx, `SELECT title FROM catalog_titles WHERE title<>'' ORDER BY key LIMIT 300`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var title string
+		if err := rows.Scan(&title); err != nil {
+			t.Fatal(err)
+		}
+		words[title] = true
+		for _, word := range strings.Fields(title) {
+			words[word] = true
 		}
 	}
-	dir := release.sqlite(t)
-	sideFiles := func() []string {
+	rows.Close()
+	types := []core.MediaType{core.TypeMovie, core.TypeShow, core.TypeSeason, core.TypeEpisode}
+	found := func(limit string, query string) string {
 		t.Helper()
-		files, err := filepath.Glob(filepath.Join(dir, "ether.db.side-*"))
+		var filters []core.Filter
+		for _, typ := range types {
+			filters = append(filters, core.Filter{Type: typ, MaxContentRating: limit})
+		}
+		viewer := core.WithSearchLocalOnly(core.WithCatalogViewer(ctx, &core.User{ID: 7, MaxContentRating: limit}))
+		for {
+			page, handled, err := c.StoredRootSearchPage(viewer, query, types, filters, core.SearchPageOrder{TotalWait: time.Hour}, 0, 50, nil, nil, nil, nil)
+			if err != nil || !handled {
+				t.Fatalf("%q: %v", query, err)
+			}
+			if page.NoTotal {
+				time.Sleep(time.Millisecond) // the file is still being made
+				continue
+			}
+			out := fmt.Sprint(page.Total)
+			for _, title := range page.Items {
+				out += fmt.Sprint(" ", title.Key)
+			}
+			return out
+		}
+	}
+	during := map[string]string{}
+	some := 0
+	for _, limit := range []string{"", "PG-13"} {
+		for word := range words {
+			during[limit+"/"+word] = found(limit, word)
+			if !strings.HasPrefix(during[limit+"/"+word], "0") {
+				some++
+			}
+		}
+	}
+	if some == 0 {
+		t.Fatal("nothing is found at all")
+	}
+	if !store.OnlineUpgrade(ctx, db).Pending() {
+		t.Fatal("the update is through already")
+	}
+	if err := store.FinishOnlineUpgrade(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	next, err := catalog.New(db, nil, config.Catalog{}, quietLog(), catalog.WithSearchFile(t.TempDir(), "after"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	c = next
+	if ready, err := c.StoredSearchReady(ctx); err != nil || !ready {
+		t.Fatal(err)
+	}
+	for _, limit := range []string{"", "PG-13"} {
+		for word := range words {
+			if after := found(limit, word); after != during[limit+"/"+word] {
+				t.Errorf("%q with limit %q: during the update %s, after it %s", word, limit, during[limit+"/"+word], after)
+			}
+		}
+	}
+}
+
+// A server that is stopped while the file of names is made lets go of it and of the
+// database, so that a restore or an installer can replace the files, and the next start
+// makes it again.
+func TestServerStoppedWhileTheSearchFileIsMade(t *testing.T) {
+	db, dir := after041(t)
+	for range 3 {
+		c, err := catalog.New(db, nil, config.Catalog{}, quietLog(), catalog.WithSearchFile(dir, ""))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return files
-	}
-	// Stopped by its context as at a shutdown; the next start then ends it.
-	for _, how := range []string{"served", "drained"} {
-		db := openAsServer(t, dir)
-		ctx, stop := context.WithCancel(t.Context())
-		var err error
-		if how == "served" {
-			// Without a filesystem clone the server's other upgrade worker
-			// finishes the safety copy before the search fill can start.
-			if err := store.FinishUpgradeSnapshot(ctx, db); err != nil {
-				stop()
-				db.Close()
-				t.Fatal(err)
-			}
-			done := make(chan struct{})
-			go func() { defer close(done); store.ServeOnlineWork(ctx, db, nil) }()
-			for len(sideFiles()) == 0 {
-				if !store.OnlineUpgrade(ctx, db).Pending() {
-					t.Fatal("the upgrade ended before its fill was seen")
-				}
-				time.Sleep(time.Millisecond)
-			}
-			stop()
-			<-done
-		} else {
-			err = store.FinishOnlineUpgrade(ctx, db)
-			stop()
-		}
-		if err := errors.Join(err, db.Close()); err != nil {
-			t.Fatalf("%s: %v", how, err)
-		}
-		if left := sideFiles(); len(left) != 0 {
-			t.Errorf("%s: scratch files left: %v", how, left)
-		}
-		if open := openFilesIn(t, dir); len(open) != 0 {
-			t.Errorf("%s: still open: %v", how, open)
-		}
-		// Windows moves no file that is open.
-		if err := os.Rename(filepath.Join(dir, "ether.db"), filepath.Join(dir, "moved.db")); err != nil {
-			t.Fatalf("%s: %v", how, err)
-		}
-		if err := os.Rename(filepath.Join(dir, "moved.db"), filepath.Join(dir, "ether.db")); err != nil {
+		c.OpenSearchFile()
+		c.Close()
+		if err := db.Close(); err != nil {
 			t.Fatal(err)
 		}
+		if open := openFilesIn(t, dir); len(open) != 0 {
+			t.Errorf("still open: %v", open)
+		}
+		// Windows moves no file that is open.
+		for _, name := range []string{"ether.db", "search.db"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); os.IsNotExist(err) {
+				continue
+			}
+			if err := errors.Join(os.Rename(filepath.Join(dir, name), filepath.Join(dir, "moved")), os.Rename(filepath.Join(dir, "moved"), filepath.Join(dir, name))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		db = openAsServer(t, dir)
+	}
+	defer db.Close()
+	c, err := catalog.New(db, nil, config.Catalog{}, quietLog(), catalog.WithSearchFile(dir, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if ready, err := c.StoredSearchReady(t.Context()); err != nil || !ready {
+		t.Fatalf("the next start has no search: %v", err)
 	}
 }
 

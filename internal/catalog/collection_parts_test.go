@@ -62,7 +62,8 @@ CREATE TRIGGER count_locks_held AFTER INSERT ON catalog_show_aired FOR EACH STAT
 func TestListGoesOnAfterAFailedPart(t *testing.T) {
 	c := newChunkTestCatalog(t)
 	t.Cleanup(c.Close)
-	refuse, part := `CREATE TRIGGER no_more BEFORE INSERT ON catalog_titles WHEN NEW.title='Series 260' BEGIN SELECT RAISE(ABORT,'no more'); END`, summaryWriteRows
+	// A slow disk makes SQLite's parts smaller, and one can end right before the series.
+	refuse, part := `CREATE TRIGGER no_more BEFORE INSERT ON catalog_titles WHEN NEW.title='Series 260' BEGIN SELECT RAISE(ABORT,'no more'); END`, 1
 	allow := `DROP TRIGGER no_more`
 	if store.DialectOf(c.db) == store.Postgres {
 		refuse, part = `CREATE FUNCTION no_more() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no more'; END $$;
@@ -83,7 +84,6 @@ CREATE TRIGGER no_more BEFORE INSERT ON catalog_titles FOR EACH ROW WHEN (NEW.ti
 	if err := c.UpsertCollectionTitles(t.Context(), titles); err == nil {
 		t.Fatal("the failed part is not told")
 	}
-	// A slow disk makes SQLite's parts smaller.
 	if n := stored(); n == 0 || n > 260/part*part {
 		t.Errorf("%d series are stored after a part failed", n)
 	}

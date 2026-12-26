@@ -494,7 +494,7 @@ func TestADiskThatCannotKeepUpIsLeftAlone(t *testing.T) {
 		}
 		e := newTestEngine(t, f, disk, Options{HotBufferBytes: 256 << 20})
 		f.latency = 200 * time.Millisecond
-		var still [players]time.Duration
+		var still, longest [players]time.Duration
 		var wg sync.WaitGroup
 		for v := range players {
 			wg.Go(func() {
@@ -505,7 +505,7 @@ func TestADiskThatCannotKeepUpIsLeftAlone(t *testing.T) {
 				for off := from; off < from+200*slowDiskPart; off += int64(len(buf)) {
 					_, _ = player.ReadAt(buf, off)
 					if late := time.Since(due); late > 0 {
-						still[v] += late
+						still[v], longest[v] = still[v]+late, max(longest[v], late)
 						due = due.Add(late)
 					}
 					due = due.Add(time.Duration(float64(len(buf)) / rate * float64(time.Second)))
@@ -514,9 +514,11 @@ func TestADiskThatCannotKeepUpIsLeftAlone(t *testing.T) {
 			})
 		}
 		wg.Wait()
+		// Players wait diskWaitSum together before the disk is left alone, and which of them
+		// is a matter of the order: one can have nearly all of it, and the read it is in.
 		for v, d := range still {
-			if d > 2*time.Second {
-				t.Errorf("film %d stood still for %v", v, d)
+			if d > diskWaitSum+diskWaitRead || longest[v] > 2*time.Second {
+				t.Errorf("film %d stood still for %v, at most %v at once", v, d, longest[v])
 			}
 		}
 	})

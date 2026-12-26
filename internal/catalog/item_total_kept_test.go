@@ -364,7 +364,7 @@ func TestAKeptTotalServesWhileTheLibraryChanges(t *testing.T) {
 		t.Fatalf("the last page has %d titles and tells %d, want 11 and %d", len(page.Items), page.Total, first.Total+1)
 	}
 	// The next count, behind a page, finds it.
-	c.itemTotals.Rest = time.Nanosecond
+	c.itemTotals.Rest = -1 // none
 	for q.Offset = 0; !page.TotalExact || page.Total != first.Total+1; {
 		page, _ = counts(q)
 		if page.Total != first.Total && page.Total != first.Total+1 {

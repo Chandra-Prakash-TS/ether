@@ -173,7 +173,7 @@ func TestATotalToldElsewhereIsNotCounted(t *testing.T) {
 // Whoever opens a list for the first time gets its number while other lists are
 // counted behind their pages.
 func TestAWaitingPageStandsBehindNoOtherCount(t *testing.T) {
-	k := Kept{Patience: time.Hour, Rest: time.Nanosecond}
+	k := Kept{Patience: time.Hour, Rest: -1} // none: Windows' clock stands still for half a millisecond
 	release := make(chan struct{})
 	held := make(chan struct{}, 8)
 	hold := func(ctx context.Context) (int, error) {

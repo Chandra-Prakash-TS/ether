@@ -23,6 +23,7 @@ const databaseUnavailableMessage = "Ether can't reach its database. Ether will k
 type DatabaseOutage struct {
 	online atomic.Pointer[databaseOnline]
 	back   atomic.Pointer[databaseBack] // the end of the present outage, or of the last one
+	kept   atomic.Int64                 // the saves that wait
 }
 
 type databaseBack struct {
@@ -33,6 +34,9 @@ type databaseBack struct {
 // saveWait is how long a save waits for a database that is out of reach. Its app has
 // not given up by then.
 const saveWait = 15 * time.Second
+
+// savesKept is how many saves wait at a time. One above it is refused at once.
+const savesKept = 256
 
 // saves reports whether a request stores something. Plex's apps do that with GET, too.
 func saves(r *http.Request) bool {
@@ -55,6 +59,10 @@ func repeatable(r *http.Request) bool {
 func (d *DatabaseOutage) await(ctx context.Context, wait time.Duration) bool {
 	if !d.Down() {
 		return true
+	}
+	defer d.kept.Add(-1)
+	if d.kept.Add(1) > savesKept {
+		return false
 	}
 	limit := time.NewTimer(wait)
 	defer limit.Stop()

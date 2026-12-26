@@ -1,6 +1,7 @@
 package startup
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -74,4 +75,42 @@ func TestASaveWaitsForTheDatabase(t *testing.T) {
 			})
 		})
 	}
+}
+
+// No more than so many saves wait at a time, and one whose app has gone makes room at once.
+func TestSavesThatWaitAreCounted(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		outage, stored := NewDatabaseOutage(), 0
+		outage.SetReachable(false)
+		gate := &Gate{Tracker: NewTracker("", nil), DatabaseOutage: func() *DatabaseOutage { return outage }}
+		gate.Open(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { stored++ }))
+		save := func(ctx context.Context) int {
+			answer := httptest.NewRecorder()
+			gate.ServeHTTP(answer, httptest.NewRequestWithContext(ctx, http.MethodGet, "/:/timeline", nil))
+			return answer.Code
+		}
+		ctx, leave := context.WithCancel(t.Context())
+		var g sync.WaitGroup
+		began := time.Now()
+		for range savesKept {
+			g.Go(func() { save(ctx) })
+		}
+		synctest.Wait()
+		if code := save(t.Context()); code != http.StatusServiceUnavailable || time.Since(began) != 0 {
+			t.Errorf("one too many: %d after %v", code, time.Since(began))
+		}
+		leave()
+		g.Wait()
+		if time.Since(began) != 0 || stored != 0 {
+			t.Errorf("the apps left after nothing: their saves waited %v, %d stored", time.Since(began), stored)
+		}
+		g.Go(func() {
+			if code := save(t.Context()); code != http.StatusOK {
+				t.Errorf("there is room again, and it was refused with %d", code)
+			}
+		})
+		time.Sleep(time.Second)
+		outage.SetReachable(true)
+		g.Wait()
+	})
 }

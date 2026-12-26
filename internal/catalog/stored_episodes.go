@@ -1904,9 +1904,11 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		from := "catalog_titles s" + c.arrIndexHint(q.Filter)
 		if rules, ok, err := c.seasonsBySeries(ctx, q.Filter); err != nil {
 			return core.Page{}, err
-		} else if ok && sortsWholeList(q) && store.DialectOf(c.db) == store.Postgres {
+		} else if !ok || !sortsWholeList(q) || c.indexedBrowseSort(ctx, q, "s").index != "" {
+			// An index that has the order is read alone, and asks each season's series.
+		} else if store.DialectOf(c.db) == store.Postgres {
 			from, where, args = seasonsFromSeries(rules.show), strings.Join(rules.own, " AND "), slices.Concat(rules.showArgs, rules.ownArgs)
-		} else if ok && sortsWholeList(q) && c.indexedBrowseSort(ctx, q, "s").index == "" {
+		} else {
 			where = strings.Join(rules.own, " AND ") + " AND s.show_key IN (SELECT t.key FROM catalog_titles t WHERE " + rules.show + ")"
 			args = slices.Concat(rules.ownArgs, rules.showArgs)
 		}

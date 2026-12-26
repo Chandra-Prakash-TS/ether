@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -137,12 +138,24 @@ func (s *Service) storeTitles(ctx context.Context, titles []core.Title, now time
 // Nobody waits on the save. Concurrent first opens share one evaluation and
 // one save, and an open while the save runs reads the evaluated result.
 func (s *Service) readBuild(ctx context.Context, row *specRow, viewerAirBuild bool) (*memberSet, error) {
-	bk := buildKey{row.id, row.rawSpec}
+	bk := row.buildKey()
 	s.mu.Lock()
 	ms := s.unsaved[bk]
 	s.mu.Unlock()
 	if ms != nil {
 		return ms, nil
+	}
+	if list := s.listBeingBuilt(bk); list != nil && catalogueOnly(row.spec) {
+		// A build that reads the catalogue alone, begun by the save, is further than a
+		// second one would be. Nobody waits until it is stored, either.
+		select {
+		case <-list.ready:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if list.members != nil || errors.Is(list.err, errBuildSuperseded) {
+			return list.members, list.err
+		}
 	}
 	return s.readFlights.DoDetached(ctx, bk, func(ctx context.Context) (*memberSet, error) {
 		var pb *pendingBuild
@@ -164,6 +177,11 @@ func (s *Service) readBuild(ctx context.Context, row *specRow, viewerAirBuild bo
 		s.saveDetached(bk, pb, ms)
 		return ms, nil
 	})
+}
+
+// catalogueOnly reports whether a spec's list comes from the catalogue alone.
+func catalogueOnly(sp core.CollectionSpec) bool {
+	return !slices.ContainsFunc(sp.Sources, func(src core.CollectionSource) bool { return src.Kind != "catalog" })
 }
 
 // evaluatedMembers is the membership of an evaluated, unsaved build.

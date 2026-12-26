@@ -334,7 +334,7 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 		attempted = true
 		// The pass's own build does not reset the scan it is recording.
 		// A build ends by itself when it stores nothing any more (withinLimit).
-		bctx := context.WithValue(ctx, scanBuildKey{}, true)
+		bctx := context.WithValue(standBack(ctx), scanBuildKey{}, true)
 		if forced {
 			bctx = context.WithValue(bctx, freshListContextKey{}, true)
 		}

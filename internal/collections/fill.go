@@ -59,7 +59,7 @@ func (s *Service) tellFill(ev FillEvent) {
 
 type listFillKey struct{}
 
-// fillLocked returns what is known of a row's filling, for this spec only.
+// fillLocked returns what is known of a row's filling, for these members only (buildKey).
 func (s *Service) fillLocked(id int64, spec string) *listFill {
 	f := s.fills[id]
 	if f == nil || f.spec != spec {
@@ -75,10 +75,12 @@ func (s *Service) fillLocked(id int64, spec string) *listFill {
 // withinLimit runs a build of row until it has stored nothing for its limit.
 func (s *Service) withinLimit(ctx context.Context, row *specRow, build func(context.Context) (*memberSet, error)) (*memberSet, error) {
 	s.mu.Lock()
-	f := s.fillLocked(row.id, row.rawSpec)
+	f := s.fillLocked(row.id, row.buildKey().spec)
 	f.running++
 	f.stored, f.total = 0, 0
 	s.mu.Unlock()
+	ctx, ended := s.runBuild(ctx, row)
+	defer ended()
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -93,6 +95,9 @@ func (s *Service) withinLimit(ctx context.Context, row *specRow, build func(cont
 	})
 	defer cancel()
 	ms, err := build(ctx)
+	if err != nil && errors.Is(context.Cause(ctx), errBuildSuperseded) {
+		return nil, errBuildSuperseded
+	}
 	if err != nil && errors.Is(context.Cause(ctx), core.ErrNoProgress) {
 		err = fmt.Errorf("nothing could be stored for %g minutes%w", evaluationBudget(row.spec).Minutes(), silent{core.ErrNoProgress})
 	}
@@ -143,7 +148,7 @@ func (s *Service) noteFill(row *specRow, err error) {
 		return
 	}
 	s.mu.Lock()
-	f := s.fillLocked(row.id, row.rawSpec)
+	f := s.fillLocked(row.id, row.buildKey().spec)
 	f.failures++
 	rest := fillRests[min(f.failures, len(fillRests))-1]
 	f.next = s.now().Add(rest)
@@ -158,7 +163,7 @@ func (s *Service) noteFill(row *specRow, err error) {
 	if failures >= fillReported {
 		s.tellFill(ev)
 	}
-	time.AfterFunc(rest, func() { s.fillAgain(row.id, row.rawSpec, failures) })
+	time.AfterFunc(rest, func() { s.fillAgain(row.id, row.buildKey().spec, failures) })
 }
 
 // fillWaiting is when a list that failed is tried again, while it rests.
@@ -166,7 +171,7 @@ func (s *Service) fillWaiting(row *specRow) (time.Time, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f := s.fills[row.id]
-	if f == nil || f.spec != row.rawSpec || f.failures == 0 {
+	if f == nil || f.spec != row.buildKey().spec || f.failures == 0 {
 		return time.Time{}, false
 	}
 	return f.next, s.now().Before(f.next)
@@ -177,7 +182,7 @@ func (s *Service) fillWaiting(row *specRow) (time.Time, bool) {
 func (s *Service) fillAgain(id int64, spec string, failures int) {
 	s.background.Start(func(ctx context.Context) {
 		row, err := s.rowByID(ctx, idString(id))
-		if err != nil || row.rawSpec != spec || !row.lastBuilt.IsZero() {
+		if err != nil || row.buildKey().spec != spec || !row.lastBuilt.IsZero() {
 			return
 		}
 		s.mu.Lock()
@@ -187,19 +192,20 @@ func (s *Service) fillAgain(id int64, spec string, failures int) {
 		if !still {
 			return // tried since, or being tried
 		}
-		_, _ = s.build(store.WithSQLiteWriterTurn(ctx), row)
+		_, _ = s.build(standBack(store.WithSQLiteWriterTurn(ctx)), row)
 	})
 }
 
-// withFill adds to a list that has never been filled what its page says of it.
+// withFill adds what its page says of a list that has never been filled, or that is being
+// built for the rules it got.
 func (s *Service) withFill(row *specRow, v core.CollectionSpec) core.CollectionSpec {
-	if !row.lastBuilt.IsZero() {
+	if row.buildHash != "" && !row.lastBuilt.IsZero() {
 		return v
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f := s.fills[row.id]
-	if f == nil || f.spec != row.rawSpec || f.running == 0 && f.failures == 0 {
+	if f == nil || f.spec != row.buildKey().spec || f.running == 0 && (f.failures == 0 || !row.lastBuilt.IsZero()) {
 		return v
 	}
 	v.Fill = &core.CollectionFill{Running: f.running > 0, Stored: min(f.stored, f.total), Total: f.total, Reason: f.reason}

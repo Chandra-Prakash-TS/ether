@@ -558,6 +558,7 @@ func (s *Service) updateRowWarnings(ctx context.Context, id int64, sp core.Colle
 	if err := s.writeSpecUpdate(ctx, id, sp, keepBuild, warnings, setWarnings, nil); err != nil {
 		return err
 	}
+	s.endBuilds(id, membershipKey(asStored(sp)))
 	s.forgetRowMemo(ctx)
 	return nil
 }
@@ -581,8 +582,32 @@ func (s *Service) writeSpecUpdateOn(ctx context.Context, tx *sql.Tx, id int64, s
 	if err != nil {
 		return err
 	}
+	var previousJSON string
+	var owner, builtin int
+	dialect := store.DialectOf(s.db)
+	previousQuery := "SELECT spec_json,owner_user_id,builtin FROM collections_specs WHERE id=?"
+	if dialect == store.Postgres {
+		previousQuery += " FOR UPDATE"
+	}
+	if err := tx.QueryRowContext(ctx, previousQuery, id).Scan(&previousJSON, &owner, &builtin); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	q := `UPDATE collections_specs SET ` + specDocumentColumns + `,updated_at=?`
 	args := append(specDocumentArgs(js), s.now().Unix())
+	if keepBuild && expected == nil {
+		// What is stored may be another save's by now, and its list with it.
+		var was core.CollectionSpec
+		if err := json.Unmarshal([]byte(previousJSON), &was); err == nil {
+			normalizeStoredSpec(&was, nil)
+			keepBuild = membershipSpecEqual(was, sp)
+		}
+	}
+	if keepBuild {
+		// The build is of the new document as well: the next refresh goes on from it
+		// (delta.go).
+		q += `,change_spec=CASE WHEN change_spec=? THEN ? ELSE change_spec END`
+		args = append(args, specDigest(previousJSON), specDigest(js))
+	}
 	if setWarnings {
 		wj, _ := json.Marshal(warnings)
 		if warnings == nil {
@@ -602,16 +627,6 @@ func (s *Service) writeSpecUpdateOn(ctx context.Context, tx *sql.Tx, id int64, s
 	if expected != nil {
 		q += ` AND spec_json=?`
 		args = append(args, expected.rawSpec)
-	}
-	var previousJSON string
-	var owner, builtin int
-	dialect := store.DialectOf(s.db)
-	previousQuery := "SELECT spec_json,owner_user_id,builtin FROM collections_specs WHERE id=?"
-	if dialect == store.Postgres {
-		previousQuery += " FOR UPDATE"
-	}
-	if err := tx.QueryRowContext(ctx, previousQuery, id).Scan(&previousJSON, &owner, &builtin); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
 	}
 	res, err := tx.ExecContext(ctx, q, args...)
 	if err != nil {
@@ -647,7 +662,12 @@ func (s *Service) deleteRow(ctx context.Context, id int64) error {
 	return s.deleteRowMatching(ctx, id, nil, nil)
 }
 
-func (s *Service) deleteRowMatching(ctx context.Context, id int64, expected *specRow, check func() error) error {
+func (s *Service) deleteRowMatching(ctx context.Context, id int64, expected *specRow, check func() error) (err error) {
+	defer func() {
+		if err == nil {
+			s.endBuilds(id, "")
+		}
+	}()
 	remove := func() error {
 		if check != nil {
 			if err := check(); err != nil {

@@ -67,3 +67,34 @@ func TestWatchedFilmOfAnActorStandsBeforeItsEquals(t *testing.T) {
 		inMemory = keys
 	}
 }
+
+// A title that has just become one for adults is not shown, whatever the search
+// knew a moment ago and whatever an app wants to read of it.
+func TestSearchLeavesOutATitleThatHasJustBecomeAdult(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	var ranks []rootSearchRank
+	for i := range 2 {
+		key := core.MovieKey(int64(i + 1))
+		if err := c.upsertMany(ctx, []core.Title{{Key: key, Type: core.TypeMovie, Title: "Pine", Released: time.Unix(1_000_000_000, 0)}}, upsertOpts{detail: true, browsable: true}); err != nil {
+			t.Fatal(err)
+		}
+		ranks = append(ranks, rootSearchRank{key: key})
+	}
+	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET adult=1 WHERE key=?`, core.MovieKey(1)); err != nil {
+		t.Fatal(err)
+	}
+	for name, asked := range map[string]context.Context{
+		"all facts": ctx,
+		"cards":     core.WithSearchCardFacts(ctx),
+		"summary":   core.WithSearchSummaryFacts(ctx),
+	} {
+		page, err := c.hydrateSearchRanks(asked, "pine", core.CanonicalSearchPage{}, ranks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Items) != 1 || page.Items[0].Key != core.MovieKey(2) {
+			t.Errorf("%s: shown are %+v", name, page.Items)
+		}
+	}
+}

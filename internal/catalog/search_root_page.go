@@ -958,7 +958,7 @@ func (c *Catalog) hydrateSearchRanks(ctx context.Context, query string, page cor
 		} else if row.key.IsPluginKey() {
 			title, ok = core.Title{Key: row.key, LibraryID: row.collectionLibrary}, true
 		}
-		if ok {
+		if ok && !title.Adult {
 			if row.nameRank == ExactTitleName || exact[row.key] == ExactTitleName {
 				title.SearchExactName = strings.Join(core.FoldSearchWords(query), " ")
 			}

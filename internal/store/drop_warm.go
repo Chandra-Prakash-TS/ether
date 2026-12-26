@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -63,6 +64,7 @@ type dropRegistry struct {
 	pause    time.Time              // until then nothing more is dropped
 	cold     func(name string) bool // says in tests that something isn't in memory
 	mostRows int                    // as many as can be read before a turn, in tests
+	large    map[string]bool        // whether a table on its way out is too large to go (leaves)
 }
 
 func (o droppedObject) name() string {
@@ -639,4 +641,129 @@ func (r *dropRegistry) triedTwice(o droppedObject) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.tries[o.name()].tries >= 2
+}
+
+// leavePages is how many pages a table on its way out may have with all that goes with it,
+// 50 MB. Emptying it holds the writer for a moment in each turn, but its pages lie all over
+// the file, and what a turn has changed must be written: on a disk with 150 writes a second
+// that filled half an hour for an index of 500 MB, and who saved waited for up to 52 seconds.
+// A larger one stays as it is in this release. It costs its room, and nothing waits for it.
+// Only one of each table does: a rebuild can be given up and begin again, and each time would
+// leave gigabytes.
+const leavePages = 50 << 20 / 4096
+
+// leaves reports whether table is on its way out and too large to go beside a server. It says
+// so once, and reads little more than a page in a hundred to know it.
+func (g *writeGate) leaves(ctx context.Context, db *sql.DB, table string) (bool, error) {
+	if g == nil || ctx.Value(onlineAloneKey{}) != nil {
+		return false, nil // nobody waits
+	}
+	g.drops.mu.Lock()
+	large, known := g.drops.large[table]
+	g.drops.mu.Unlock()
+	if known {
+		return large, nil
+	}
+	objects, err := droppedObjects(ctx, db, table)
+	if err != nil || len(objects) == 0 {
+		return false, err
+	}
+	var trees []string
+	for _, o := range objects {
+		of, err := objectTrees(ctx, db, o)
+		if err != nil {
+			return false, err
+		}
+		trees = append(trees, of...)
+	}
+	left := leavePages
+	for _, tree := range trees {
+		n, err := countTree(ctx, db, tree, left)
+		if errors.Is(err, errTreePage) {
+			n, err = left+1, nil // who knows
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+		left -= n
+		if left < 0 {
+			break
+		}
+	}
+	if left >= 0 { // long values spill into pages that were not counted
+		left = leavePages
+		for _, tree := range trees {
+			var n int
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM dbstat WHERE name=? LIMIT ?)`, tree, left+1).Scan(&n); err != nil {
+				return false, err
+			}
+			if left -= n; left < 0 {
+				break
+			}
+		}
+	}
+	large = left < 0
+	g.drops.mu.Lock()
+	for other, stays := range g.drops.large {
+		large = large && !(stays && other != table && rebuiltTable(other) == rebuiltTable(table))
+	}
+	g.drops.mu.Unlock()
+	if large {
+		storeLog().Info("store: a table that is no longer used stays: it is too large to go beside people", "table", table, "megabytes_over", leavePages*4096>>20)
+	}
+	g.drops.mu.Lock()
+	defer g.drops.mu.Unlock()
+	if g.drops.large == nil {
+		g.drops.large = map[string]bool{}
+	}
+	g.drops.large[table] = large
+	return large, nil
+}
+
+// rebuiltTable is the table that one on its way out was, or was a copy of.
+func rebuiltTable(name string) string {
+	for {
+		short := strings.TrimSuffix(strings.TrimSuffix(name, "_swap_retired"), "_swap")
+		if short == name {
+			return strings.TrimRight(strings.TrimRight(name, "0123456789"), "_")
+		}
+		name = short
+	}
+}
+
+func (g *writeGate) forgetLeaves(table string) {
+	if g == nil {
+		return
+	}
+	g.drops.mu.Lock()
+	defer g.drops.mu.Unlock()
+	delete(g.drops.large, table)
+}
+
+// countTree counts the pages of a b-tree as treePages lists them, and stops above most.
+func countTree(ctx context.Context, q queryer, name string, most int) (n int, err error) {
+	var root int64
+	if err := q.QueryRowContext(ctx, `SELECT rootpage FROM main.sqlite_schema WHERE name=? COLLATE NOCASE AND rootpage<>0`, name).Scan(&root); err != nil {
+		return 0, err
+	}
+	n = 1
+	level := []int64{root}
+	for range 20 {
+		var below []int64
+		for i, page := range level {
+			children, err := childPages(ctx, q, page)
+			if err != nil {
+				return 0, err
+			}
+			if i == 0 && children == nil {
+				return n, nil // a leaf: all are
+			}
+			below = append(below, children...)
+			if n += len(children); n > most {
+				return n, nil
+			}
+		}
+		level = below
+	}
+	return 0, errTreePage
 }

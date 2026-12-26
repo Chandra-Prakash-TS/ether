@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -102,6 +105,96 @@ INSERT INTO schema_migrations VALUES('of_a_beta',1),('of_a_beta',2),('retire_tes
 	}
 	var ok string
 	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&ok); err != nil || ok != "ok" {
+		t.Fatal(ok, err)
+	}
+}
+
+// A large table on its way out, of a beta or the old one of a rebuild, stays as it is, and
+// nothing waits for it: not the upgrade, not the return of space, not the next start. A
+// small one goes. A table can be rebuilt again beside its old one.
+func TestALargeTableOnItsWayOutStays(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "ether.db")
+	db, err := openOnline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first is large by its rows, the second by what they spill into other pages, the
+	// third by its index alone.
+	if _, err := db.ExecContext(ctx, `CREATE TABLE rows_swap_retired(id INTEGER PRIMARY KEY, a TEXT, b BLOB); CREATE INDEX rows_a__swap ON rows_swap_retired(a);
+CREATE TABLE spilled_swap_retired(id INTEGER PRIMARY KEY, b BLOB);
+CREATE TABLE indexed_swap_retired(id INTEGER PRIMARY KEY, a BLOB); CREATE INDEX indexed_a__retired ON indexed_swap_retired(a,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a);
+CREATE TABLE small_swap_retired(id INTEGER PRIMARY KEY, a TEXT); CREATE INDEX small_a__swap ON small_swap_retired(a);
+CREATE TABLE rows(id INTEGER PRIMARY KEY, a TEXT); CREATE INDEX rows_a ON rows(a);
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000) INSERT INTO rows_swap_retired SELECT i,'name '||i,zeroblob(3000) FROM n;
+INSERT INTO spilled_swap_retired VALUES(1,zeroblob(60000000));
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000) INSERT INTO indexed_swap_retired SELECT i,zeroblob(150) FROM n;
+INSERT INTO small_swap_retired SELECT id,a FROM rows_swap_retired; INSERT INTO rows SELECT id,a FROM rows_swap_retired`); err != nil {
+		t.Fatal(err)
+	}
+	large := map[string]int{"rows_swap_retired": 20000, "spilled_swap_retired": 1, "indexed_swap_retired": 20000}
+	untouched := func(when string) {
+		t.Helper()
+		for table, want := range large {
+			var n int
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil || n != want {
+				t.Errorf("%s %s has %d rows of %d, %v", when, table, n, want, err)
+			}
+		}
+		if n := onlineCount(t, db, `SELECT COUNT(*) FROM sqlite_schema WHERE name LIKE '%small%'`); n != 0 {
+			t.Errorf("%s %d parts of the small one are left", when, n)
+		}
+		if pending, err := UpgradeCopiesPending(ctx, db); err != nil || pending {
+			t.Errorf("%s something waits for them: %t, %v", when, pending, err)
+		}
+	}
+	for start := range 2 {
+		if start == 1 {
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if db, err = openOnline(path); err != nil {
+				t.Fatal(err)
+			}
+		} else if pending, err := UpgradeCopiesPending(ctx, db); err != nil || !pending {
+			t.Errorf("nothing waits for the small one: %v", err)
+		}
+		if err := resumeSwaps(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		drainOnline(t, db, nil) // as a server does, and it ends
+		untouched(fmt.Sprintf("after start %d", start+1))
+	}
+	defer db.Close()
+
+	g := gateOfDB(ctx, db)
+	SwapEveryTable(ctx, db)
+	for turn, built := 0, false; !built; turn++ {
+		if built, err = g.swapTurn(ctx, db, "rows", &SQLiteIndex{Name: "rows_new", DDL: `CREATE INDEX rows_new ON rows(a,id)`}); err != nil || turn > 1000 {
+			t.Fatalf("turn %d: %v", turn, err)
+		}
+	}
+	// A copy of it that was given up is the second large one.
+	if _, err := db.ExecContext(ctx, `CREATE TABLE rows_swap_swap_retired(id INTEGER PRIMARY KEY, b BLOB);
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000) INSERT INTO rows_swap_swap_retired SELECT i,zeroblob(3000) FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	if err := resumeSwaps(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	drainOnline(t, db, nil)
+	large["rows_2_swap_retired"] = large["rows_swap_retired"]
+	delete(large, "rows_swap_retired")
+	untouched("after a rebuild beside it")
+	var indexes string
+	if err := db.QueryRowContext(ctx, `SELECT group_concat(name) FROM (SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='rows' ORDER BY name)`).Scan(&indexes); err != nil || indexes != "rows_a,rows_new" {
+		t.Errorf("the rebuilt table has %s, %v", indexes, err)
+	}
+	if n := onlineCount(t, db, `SELECT COUNT(*) FROM sqlite_schema WHERE name IN ('rows_swap_retired','rows_swap_swap_retired')`); n != 0 {
+		t.Error("the small old table of the rebuild is left, or a second large one")
+	}
+	var ok string
+	if err := db.QueryRowContext(ctx, `PRAGMA integrity_check`).Scan(&ok); err != nil || !strings.EqualFold(ok, "ok") {
 		t.Fatal(ok, err)
 	}
 }

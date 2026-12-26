@@ -210,6 +210,15 @@ func (g *writeGate) swapTurn(ctx context.Context, db *sql.DB, table string, requ
 		return false, err
 	}
 	if retired {
+		if stays, err := g.leaves(ctx, db, w.retired); err != nil {
+			return false, err
+		} else if stays {
+			if requested == nil {
+				return true, nil
+			}
+			g.noteSwapProgress()
+			return false, w.moveAside(ctx, db)
+		}
 		// A new copy may want an index name the retired table still holds.
 		g.noteSwapProgress()
 		_, err := retireBatch(ctx, db, w.retired)
@@ -1433,10 +1442,68 @@ func (w tableSwap) retireUnit(ctx context.Context, db *sql.DB) (bool, error) {
 	if err != nil || !exists {
 		return true, err
 	}
-	if g := gateOfDB(ctx, db); g != nil {
+	g := gateOfDB(ctx, db)
+	if stays, err := g.leaves(ctx, db, w.retired); err != nil || stays {
+		return stays, err
+	}
+	if g != nil {
 		ctx = context.WithValue(withChunkPace(ctx, g.swapPace(w.table)), swapStatsKey{}, g.swapStats(w.table))
 	}
-	return retireBatch(ctx, db, w.retired)
+	gone, err := retireBatch(ctx, db, w.retired)
+	if gone {
+		g.forgetLeaves(w.retired) // another can get the name
+	}
+	return gone, err
+}
+
+// moveAside gives a retired table that stays (writeGate.leaves), and its indexes, names that
+// the next rebuild of the table doesn't want.
+func (w tableSwap) moveAside(ctx context.Context, db *sql.DB) error {
+	to := ""
+	_, err := runOnlineStep(ctx, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		number := 2
+		for ; ; number++ {
+			to = newTableSwap(fmt.Sprintf("%s_%d", w.table, number)).retired
+			if taken, err := sqliteTableExists(ctx, tx, to); err != nil {
+				return false, err
+			} else if !taken {
+				break
+			}
+		}
+		indexes, err := ownIndexes(ctx, tx, w.retired)
+		if err != nil {
+			return false, err
+		}
+		var renames []SQLiteIndexRename
+		for _, index := range indexes {
+			name := strings.TrimSuffix(strings.TrimSuffix(index.name, swapIndexSuffix), retiredIndexSuffix)
+			name = fmt.Sprintf("%s_%d%s", name, number, swapIndexSuffix)
+			statement, err := renameIndexSQL(index.sql, name, "")
+			if err != nil {
+				return false, err
+			}
+			renames = append(renames, SQLiteIndexRename{From: index.name, To: name, SQL: statement})
+		}
+		if err := RenameSQLiteIndexes(ctx, tx, renames); err != nil {
+			return false, err
+		}
+		restore, err := legacyAlterTable(ctx, tx)
+		if err != nil {
+			return false, err
+		}
+		_, err = tx.ExecContext(ctx, `ALTER TABLE `+quoteIdent(w.retired)+` RENAME TO `+quoteIdent(to))
+		if rerr := restore(); err == nil {
+			err = rerr
+		}
+		return true, err
+	})
+	if g := gateOfDB(ctx, db); err == nil && g != nil {
+		g.drops.mu.Lock()
+		defer g.drops.mu.Unlock()
+		delete(g.drops.large, w.retired)
+		g.drops.large[to] = true
+	}
+	return err
 }
 
 // retireBatch takes the next turn toward dropping a table being retired and reports
@@ -1642,11 +1709,24 @@ func swapTables(ctx context.Context, q queryer) ([]string, error) {
 
 const swapLeftovers = "table swap"
 
-// UpgradeCopiesPending reports copies and retired tables that still own
-// pages. It reads the schema only, including copies left by an earlier run.
+// UpgradeCopiesPending reports copies and retired tables that will still give their pages
+// back, including copies left by an earlier run. What stays (writeGate.leaves) isn't waited
+// for.
 func UpgradeCopiesPending(ctx context.Context, db *sql.DB) (bool, error) {
 	tables, err := swapTables(ctx, db)
-	return len(tables) != 0, err
+	if err != nil {
+		return false, err
+	}
+	for _, table := range tables {
+		w := newTableSwap(table)
+		if copying, err := sqliteTableExists(ctx, db, w.state); err != nil || copying {
+			return copying, err
+		}
+		if stays, err := gateOfDB(ctx, db).leaves(ctx, db, w.retired); err != nil || !stays {
+			return err == nil, err
+		}
+	}
+	return false, nil
 }
 
 func init() {

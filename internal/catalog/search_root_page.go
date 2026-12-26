@@ -445,8 +445,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	// without the database, where nothing else is asked for: then only titles that
 	// are shown are read. The first title is number start.
 	fromMemory := func(start, count int) (_ []rootSearchRank, ok bool, _ error) {
-		if matches == nil || order.Sort != "" || anchor != 0 || len(given)+len(pluginRanks) != 0 || count <= 0 ||
-			credits != nil && core.SearchAffinity(ctx) != nil && core.CatalogViewerID(ctx) > 0 {
+		if matches == nil || order.Sort != "" || anchor != 0 || len(given)+len(pluginRanks) != 0 || count <= 0 {
 			return nil, false, nil
 		}
 		hits, err := matches.all(ctx)
@@ -462,7 +461,16 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		if err != nil {
 			return nil, true, err
 		}
-		ranks := matches.joinCredits(found, people)
+		// What a viewer has watched goes before its equals.
+		var watched map[core.RatingKey]int
+		if affinity := core.SearchAffinity(ctx); affinity != nil && len(people) > 0 && core.CatalogViewerID(ctx) > 0 {
+			keys := make([]core.RatingKey, len(people))
+			for i, credit := range people {
+				keys[i] = core.RatingKey(matches.snapshot.Key(credit.ord))
+			}
+			watched = affinity(ctx, keys)
+		}
+		ranks := matches.joinCredits(found, people, watched)
 		slices.SortFunc(ranks, compareRootSearchRank)
 		ranks = ranks[min(start, len(ranks)):min(window, len(ranks))]
 		if !asked {

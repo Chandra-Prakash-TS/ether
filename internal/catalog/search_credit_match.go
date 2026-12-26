@@ -308,7 +308,8 @@ func creditFloor(found []core.TitleSearchKey, window int) float64 {
 }
 
 // joinCredits makes one list of titles found by name and titles by their people.
-func (m *titleMatches) joinCredits(found []core.TitleSearchKey, people []creditMatch) []rootSearchRank {
+// watched says which of these somebody has watched (core.SearchAffinity).
+func (m *titleMatches) joinCredits(found []core.TitleSearchKey, people []creditMatch, watched map[core.RatingKey]int) []rootSearchRank {
 	ranks := make([]rootSearchRank, 0, len(found)+len(people))
 	at := make(map[core.RatingKey]int, len(found))
 	for _, row := range found {
@@ -317,7 +318,14 @@ func (m *titleMatches) joinCredits(found []core.TitleSearchKey, people []creditM
 	}
 	for _, credit := range people {
 		_, _, _, ceiling := personSearchBand(credit.tier)
-		key, score := core.RatingKey(m.snapshot.Key(credit.ord)), min(credit.score, ceiling)
+		key, score := core.RatingKey(m.snapshot.Key(credit.ord)), credit.score
+		switch watched[key] {
+		case core.AffinityViewer:
+			score += creditAffinity
+		case core.AffinityServer:
+			score += creditAffinity / 2
+		}
+		score = min(score, ceiling)
 		if i, ok := at[key]; ok {
 			ranks[i].score = max(ranks[i].score, score)
 			continue

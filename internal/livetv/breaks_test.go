@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/markers"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -118,8 +120,15 @@ func testServiceOn(t *testing.T, s *Service, now func() time.Time) *Service {
 // server, and nothing moves in a guide that somebody can see.
 func TestAnAiringTeachesTheNext(t *testing.T) {
 	now := time.Date(2026, 11, 5, 18, 0, 0, 0, time.UTC)
-	clock := func() time.Time { return now }
-	s := testService(t, Options{Now: clock})
+	var later atomic.Int64
+	start := now
+	clock := func() time.Time { return start.Add(time.Duration(later.Load())) }
+	db, err := store.OpenMemory(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	s := testService(t, Options{DB: db, Now: clock, BreakPoints: &markers.BreakStore{DB: db}})
 	c := testChannel()
 	p, _ := EraBreakPattern("1980s")
 	c.Look = &ChannelLook{BreakPattern: &p, ReelID: "ads"}
@@ -130,7 +139,6 @@ func TestAnAiringTeachesTheNext(t *testing.T) {
 	s.mu.Lock()
 	s.sessions["viewer"] = &session{ctx: t.Context(), cancel: func() {}, info: SessionInfo{ID: "viewer", Channel: Channel{ID: c.ID}}}
 	s.mu.Unlock()
-	s.o.BreakPoints = &markers.BreakStore{DB: s.o.DB}
 	seen := make(chan breakObservation, 1)
 	release := "release"
 	airs := func(estimated bool, acts ...time.Duration) {
@@ -184,6 +192,7 @@ func TestAnAiringTeachesTheNext(t *testing.T) {
 
 	other := testServiceOn(t, s, clock)
 	now = now.Add(21 * 24 * time.Hour)
+	later.Store(int64(now.Sub(start)))
 	next := Schedule(read(other), now, now.Add(time.Hour))
 	if len(next) == 0 || len(next[len(next)-1].Item.BreakPointsMS) != 1 {
 		t.Fatalf("three weeks later: %+v", next)

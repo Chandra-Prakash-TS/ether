@@ -79,6 +79,13 @@ CREATE TEMP TRIGGER IF NOT EXISTS late_queue AFTER INSERT ON main.late_source BE
 		}
 	}
 	each(nil)
+	// Beside four in use others are opened ahead, which are set up once as well.
+	pool := sqlitePoolOf(db)
+	reach(ctx, t, "the connections opened ahead", func() bool {
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
+		return len(pool.opening) == 0
+	})
 	before := setups.Load()
 	for range 100 {
 		exec(`UPDATE schema_migrations SET version=version WHERE 0`)

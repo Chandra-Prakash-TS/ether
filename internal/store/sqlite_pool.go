@@ -190,6 +190,8 @@ type sqliteConns struct {
 	opening map[*connWaiter]context.CancelFunc
 	opened  chan struct{}
 	closed  bool
+	// relying is how many people wait for one of those that was begun for somebody else.
+	relying atomic.Int32
 	// own counts the store's own work on a connection of this pool, which close ends
 	// through life and waits for: nobody else knows of it.
 	own  sync.WaitGroup
@@ -244,16 +246,24 @@ func (p *sqliteConns) take(ctx context.Context, writer bool) (*sqliteConn, error
 		i := p.pick(writer)
 		conn := p.idle[i]
 		p.idle = slices.Delete(p.idle, i, i+1)
+		p.openAheadLocked()
 		p.mu.Unlock()
 		return p.ready(ctx, conn)
 	}
-	if p.live < p.capacity {
+	// One that was begun for somebody who has left serves this caller. On a slow disk one
+	// who tried again every second once left an opening behind each time, until those had
+	// every place and all read the schema at once.
+	if p.live < p.capacity && p.unclaimedLocked() <= 0 {
 		p.live++
 		if p.live > 1 {
 			return p.openBeside(ctx, writer)
 		}
 		p.mu.Unlock()
 		return p.openOne(ctx)
+	}
+	if firstInLine(ctx)() {
+		p.relying.Add(1)
+		defer p.relying.Add(-1)
 	}
 	w := &connWaiter{ready: make(chan *sqliteConn, 1)}
 	var entry *list.Element
@@ -332,16 +342,47 @@ func (p *sqliteConns) openBeside(ctx context.Context, writer bool) (*sqliteConn,
 	// somebody does: after a start a page opened a dozen here, and got its first answer
 	// from one that came back, while its next question stood behind them all.
 	first := firstInLine(ctx)
-	openCtx, cancel := context.WithTimeout(withFirstInLine(context.Background(), func() bool { return !w.served.Load() && first() }), sqliteOpenLimit)
-	if p.opening == nil {
-		p.opening = map[*connWaiter]context.CancelFunc{}
-	}
-	p.opening[w] = cancel
+	p.beginOpening(w, entry, func() bool { return !w.served.Load() && first() })
 	p.mu.Unlock()
 	censusPoolOpen(ctx)
 	if finish := trackQueryWait(ctx, poolAcquire); finish != nil {
 		defer finish()
 	}
+	select {
+	case conn, ok := <-w.ready:
+		if !ok {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if w.err != nil {
+				return nil, w.err
+			}
+			return nil, errSQLiteClosed
+		}
+		return p.served(ctx, conn, ok)
+	case <-ctx.Done():
+		p.mu.Lock()
+		if !w.out {
+			p.takeWaiter(entry)
+			p.mu.Unlock()
+			return nil, ctx.Err()
+		}
+		p.mu.Unlock()
+		if conn := <-w.ready; conn != nil {
+			_ = p.put(conn, true)
+		}
+		return nil, ctx.Err()
+	}
+}
+
+// beginOpening opens a connection for w, which stands in the line as entry, or for nobody
+// yet if w is out of it. first says whether w is somebody who waits. It is called with
+// p.mu held and the new connection counted.
+func (p *sqliteConns) beginOpening(w *connWaiter, entry *list.Element, first func() bool) {
+	openCtx, cancel := context.WithTimeout(withFirstInLine(context.Background(), func() bool { return first() || p.relying.Load() > 0 }), sqliteOpenLimit)
+	if p.opening == nil {
+		p.opening = map[*connWaiter]context.CancelFunc{}
+	}
+	p.opening[w] = cancel
 	go func() {
 		defer p.openingEnded(w)
 		conn, err := p.open(openCtx)
@@ -368,29 +409,31 @@ func (p *sqliteConns) openBeside(ctx context.Context, writer bool) (*sqliteConn,
 		// While it opened it read the schema: a WAL that this held may be truncated now.
 		_ = p.put(conn, true)
 	}()
-	select {
-	case conn, ok := <-w.ready:
-		if !ok {
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			if w.err != nil {
-				return nil, w.err
-			}
-			return nil, errSQLiteClosed
-		}
-		return p.ready(ctx, conn)
-	case <-ctx.Done():
-		p.mu.Lock()
-		if !w.out {
-			p.takeWaiter(entry)
-			p.mu.Unlock()
-			return nil, ctx.Err()
-		}
-		p.mu.Unlock()
-		if conn := <-w.ready; conn != nil {
-			_ = p.put(conn, true)
-		}
-		return nil, ctx.Err()
+}
+
+// sqliteAheadConns is how many connections are ready, or on their way, for whoever comes
+// next while sqliteKeptConns or more are in use. A list or a count can keep one for
+// minutes, and on a disk that is busy with them reading the schema takes longer than a
+// player waits to report where it is.
+const sqliteAheadConns = 2
+
+// unclaimedLocked is how many connections are idle or being opened beyond those that
+// somebody waits for already.
+func (p *sqliteConns) unclaimedLocked() int {
+	return len(p.idle) + len(p.opening) - p.waiting.Len()
+}
+
+// openAheadLocked opens what sqliteAheadConns asks for. One that fails is tried again with
+// the next checkout.
+func (p *sqliteConns) openAheadLocked() {
+	if p.closed || p.live-len(p.idle)-len(p.opening) < sqliteKeptConns {
+		return
+	}
+	for p.live < p.capacity && p.unclaimedLocked() < sqliteAheadConns {
+		p.live++
+		w := &connWaiter{ready: make(chan *sqliteConn, 1), opening: true, out: true}
+		w.served.Store(true)
+		p.beginOpening(w, nil, always(false))
 	}
 }
 
@@ -401,6 +444,9 @@ func (p *sqliteConns) served(ctx context.Context, conn *sqliteConn, ok bool) (*s
 	case conn == nil:
 		return p.openOne(ctx)
 	}
+	p.mu.Lock()
+	p.openAheadLocked()
+	p.mu.Unlock()
 	return p.ready(ctx, conn)
 }
 

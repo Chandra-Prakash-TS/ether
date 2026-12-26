@@ -63,8 +63,22 @@ func (s *Service) recordVaultCheck(ctx context.Context, p Payload, ok bool, err 
 	default:
 		return
 	}
+	key := vault.TorrentKey(p.InfoHash)
 	write := func(ctx context.Context) {
-		_ = s.vault.MarkHealth(ctx, vault.TorrentKey(p.InfoHash), health)
+		observed, err := s.vault.Entry(ctx, key)
+		if errors.Is(err, vault.ErrNotFound) {
+			return // it isn't kept
+		}
+		_ = s.writeSoon(ctx, "health/"+string(key), func(ctx context.Context) error {
+			// The copy can have been played since, and that says more than this check.
+			if now, err := s.vault.Entry(ctx, key); err == nil && (now.Health != observed.Health || !now.HealthAt.Equal(observed.HealthAt)) {
+				return nil
+			}
+			if err := s.vault.MarkHealth(ctx, key, health); !errors.Is(err, vault.ErrNotFound) {
+				return err
+			}
+			return nil
+		})
 	}
 	// Update an existing descriptor even if this release loses selection.
 	// The staged copy also covers a descriptor that is saved later.

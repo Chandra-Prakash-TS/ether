@@ -407,6 +407,8 @@ func NewService(cfg config.Debrid, opts Options) *Service {
 		db:         opts.DB,
 		queueFiles: func(fill answerFileWrite) { s.verdictWriter.enqueueAnswerFiles(s, fill) },
 		queuePace:  func(p *accountPacer) { s.verdictWriter.enqueuePace(s, p) },
+		soon:       s.writeSoon,
+		waits:      s.verdictWriter.waits,
 	}}
 	s.direct.guard = opts.DirectGuard
 	s.SetKeepProtected(opts.KeepProtected)
@@ -3288,7 +3290,7 @@ func (s *Service) Refresh(ctx context.Context, p Payload, force bool) (Payload, 
 			}
 			if errors.Is(err, ErrGone) {
 				retry = e
-				s.forgetTorrent(ctx, e.config().ID, p.InfoHash)
+				s.forgetTorrentID(ctx, e.config().ID, p.InfoHash, p.TorrentID)
 			} else {
 				note(err)
 			}
@@ -3493,7 +3495,7 @@ func (s *Service) blockedFile(ctx context.Context, e *entry, hash, torrentID str
 		snap, err := removeProviderItem(rctx, nil, reasonBlockedLink, torrentID, true, mayRemove, e.p.Remove)
 		removed := snap.key.Veto == "" && err == nil
 		if removed {
-			s.forgetTorrent(rctx, e.config().ID, hash)
+			s.forgetTorrentID(rctx, e.config().ID, hash, torrentID)
 		}
 		cancel()
 		s.claimRemoval(e, torrentID, snap, removed)
@@ -3557,11 +3559,19 @@ func (s *Service) refusedFor(providerID, hash string) bool {
 	return ok && k.refused && (k.until.IsZero() || s.now().Before(k.until))
 }
 
-func (s *Service) forgetTorrent(ctx context.Context, providerID, hash string) {
-	if s.db != nil {
-		if _, err := s.db.ExecContext(ctx, `UPDATE debrid_torrents SET torrent_id = '' WHERE provider_id = ? AND info_hash = ?`, providerID, strings.ToLower(hash)); err != nil {
-			s.log.Debug("debrid: forget torrent", "err", err)
-		}
+// forgetTorrentID notes that an item is gone from the account. One that has been added since
+// has another ID and stays. An older payload doesn't know its ID: then whatever is stored is
+// the one that is gone.
+func (s *Service) forgetTorrentID(ctx context.Context, providerID, hash, torrentID string) {
+	if s.db == nil {
+		return
+	}
+	hash = strings.ToLower(hash)
+	if err := s.writeSoon(ctx, "gone/"+providerID+"/"+hash+"/"+torrentID, func(ctx context.Context) error {
+		_, err := s.db.ExecContext(ctx, `UPDATE debrid_torrents SET torrent_id = '' WHERE provider_id = ? AND info_hash = ? AND (torrent_id = ? OR ? = '')`, providerID, hash, torrentID, torrentID)
+		return err
+	}); err != nil {
+		s.log.Debug("debrid: forget torrent", "err", err)
 	}
 }
 

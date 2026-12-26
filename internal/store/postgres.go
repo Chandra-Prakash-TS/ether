@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/dburl"
@@ -59,6 +60,9 @@ func BackgroundDB(db *sql.DB) *sql.DB {
 }
 
 const postgresConnMaxLifetime = 30 * time.Minute
+
+// postgresLockPool ends the names of the pools whose connections hold a lock.
+const postgresLockPool = "-lock"
 
 func postgresAuxPool(cfg *pgx.ConnConfig, watch *pgWatch, name string, capacity int, opts ...stdlib.OptionOpenDB) *sql.DB {
 	cfg = cfg.Copy()
@@ -144,7 +148,29 @@ func parsePostgresConfig(raw string) (*pgx.ConnConfig, error) {
 		// explicit owner mode while providing a secure default otherwise.
 		raw = "sslmode=verify-full " + raw
 	}
-	return pgx.ParseConfig(raw)
+	cfg, err := pgx.ParseConfig(raw)
+	if err != nil {
+		return nil, err
+	}
+	cfg.DialFunc = postgresDialer(cfg.ConnectTimeout).DialContext
+	return cfg, nil
+}
+
+// postgresSilence is how long either end of a connection hears nothing from the other's
+// machine until it takes it for dead (identify sets PostgreSQL's end). A database that is
+// only busy still answers there.
+const postgresSilence = 15 * time.Second
+
+func postgresDialer(timeout time.Duration) *net.Dialer {
+	return &net.Dialer{Timeout: timeout, KeepAliveConfig: net.KeepAliveConfig{Enable: true, Idle: postgresSilence / 3, Interval: postgresSilence / 3, Count: 2},
+		Control: func(network, _ string, c syscall.RawConn) error {
+			if strings.HasPrefix(network, "tcp") {
+				// What was sent and is not confirmed isn't covered by the above. Without it
+				// the connection is only noticed later.
+				_ = c.Control(func(fd uintptr) { _ = setUnsentTimeout(fd, postgresSilence-postgresSilence/3) })
+			}
+			return nil
+		}}
 }
 
 // PostgresEndpoint returns the configured host and port without credentials.
@@ -224,8 +250,8 @@ func openPostgres(ctx context.Context, rawURL string, log *slog.Logger, gate Mig
 	reader := postgresAuxPool(cfg, watch, "catalogue", PostgresCatalogueCapacity, connect...)
 	workers := postgresWorkPools{
 		background: postgresAuxPool(cfg, watch, "background", 4, connect...),
-		locks:      postgresAuxPool(cfg, watch, "session-lock", 4, connect...),
-		workerLock: postgresAuxPool(cfg, watch, "worker-lock", 1, connect...),
+		locks:      postgresAuxPool(cfg, watch, "session"+postgresLockPool, 4, connect...),
+		workerLock: postgresAuxPool(cfg, watch, "worker"+postgresLockPool, 1, connect...),
 	}
 	var db *sql.DB
 	connector := newPGConnector(cfg, func() error {

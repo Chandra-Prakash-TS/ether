@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -50,8 +51,9 @@ type pgConnector struct {
 	onClose func() error
 	// domain names the database for request lineage (lineage.go).
 	domain string
-	name   string    // application_name
-	places *pgPlaces // nil: not counted
+	name   string      // application_name
+	places *pgPlaces   // nil: not counted
+	few    atomic.Bool // see identify
 	// watches: the watch of places is this connector's own and ends with it.
 	watches bool
 }
@@ -71,14 +73,14 @@ func (c *pgConnector) limit(n int, watch *pgWatch) *pgConnector {
 	return c
 }
 
-// open makes one attempt. reached tells that a server, any of those it tries, took the call.
-func (c *pgConnector) open(ctx context.Context) (_ *stdlib.Conn, reached bool, err error) {
-	var taken atomic.Bool
+// open makes one attempt. way is the last call that a server, any of those it tries, took.
+func (c *pgConnector) open(ctx context.Context) (_ *stdlib.Conn, way *pgNet, err error) {
+	var taken atomic.Pointer[pgNet]
 	conn, err := c.inner.Connect(context.WithValue(ctx, pgCallKey{}, &taken))
 	if err != nil {
 		return nil, taken.Load(), err
 	}
-	return conn.(*stdlib.Conn), true, nil
+	return conn.(*stdlib.Conn), taken.Load(), nil
 }
 
 func (c *pgConnector) Connect(ctx context.Context) (driver.Conn, error) {
@@ -93,9 +95,14 @@ func (c *pgConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	conn, reached, err := c.places.connect(ctx, c.open)
+	conn, way, err := c.places.connect(ctx, c.open)
 	if err != nil {
-		place.failed(ctx, reached, err)
+		place.failed(ctx, way != nil, err)
+		return nil, err
+	}
+	place.net = way
+	if place.began, err = identify(ctx, conn.Conn(), !strings.HasSuffix(c.name, postgresLockPool), &c.few); err != nil {
+		_ = place.closeConn(conn)
 		return nil, err
 	}
 	return &pgConn{inner: conn, domain: c.domain, place: place}, nil

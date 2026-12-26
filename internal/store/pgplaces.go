@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,13 +45,20 @@ const (
 	pgStartHold = time.Minute
 	// pgHoldMost is when a place comes back whatever PostgreSQL says. None is ever lost.
 	pgHoldMost = 10 * time.Minute
-	// pgWatchEvery spaces the questions which processes are still there.
-	pgWatchEvery = 2 * time.Second
-	pgWatchTry   = 8 * time.Second
+	// What stands one behind the other until places are free again once PostgreSQL can be
+	// reached, for everybody waits for that: a pause of the watch (pgWatchEvery), a call
+	// that was made too soon and is made again (pgWatchCall), and a second look after it
+	// has ended the processes (pgWatchEnded). Together 1.6 seconds, and three answers of
+	// PostgreSQL. The watch's own old connection doesn't stand in that line: when it says
+	// nothing for pgWatchCall, a new one is tried beside it (ask). Neither do pgx's 15
+	// seconds: a place is with the watch after pgCleanEnd.
+	pgWatchEvery = 500 * time.Millisecond
+	pgWatchEnded = 100 * time.Millisecond
+	pgWatchTry   = 8 * time.Second // for one question
 	// pgWatchCall is how long the watch waits for its call to be taken. A call to a
 	// machine that was away is repeated by the system less and less often; a new one
-	// finds it sooner when it is back, and requests wait for that.
-	pgWatchCall = 2 * time.Second
+	// finds it sooner when it is back.
+	pgWatchCall = time.Second
 	// pgRefusedMost is how long a connection without a deadline of its own is tried
 	// again while the server refuses it.
 	pgRefusedMost = 30 * time.Second
@@ -100,6 +109,8 @@ func (p *pgPlaces) take(ctx context.Context) (*pgPlace, error) {
 type pgPlace struct {
 	places *pgPlaces
 	once   sync.Once
+	net    *pgNet
+	began  string // when PostgreSQL started the process; "" when that isn't ours to know
 }
 
 func (l *pgPlace) free() { l.once.Do(func() { <-l.places.slots }) }
@@ -113,7 +124,7 @@ func (l *pgPlace) free() { l.once.Do(func() { <-l.places.slots }) }
 func (l *pgPlace) failed(ctx context.Context, reached bool, err error) {
 	var answer *pgconn.PgError
 	if reached && !errors.As(err, &answer) && (ctx.Err() != nil || pgconn.Timeout(err) || errors.Is(err, context.DeadlineExceeded)) {
-		l.places.watch.hold(l, 0)
+		l.places.watch.hold(l, 0, "")
 		return
 	}
 	l.free()
@@ -124,47 +135,50 @@ func (l *pgPlace) closeConn(conn *stdlib.Conn) error {
 	pg := conn.Conn().PgConn()
 	pid, behind, start := pg.PID(), pg.IsClosed(), time.Now()
 	err := conn.Close()
-	if !behind {
-		if time.Since(start) < pgCleanEnd-time.Second { // stdlib allows itself five seconds
+	ended := func() {
+		// In good time: the server has stopped the query and ended the connection. When the
+		// way there is broken it has heard nothing.
+		if time.Since(start) < pgCleanEnd-time.Second && !l.net.isBroken() { // stdlib allows itself five seconds
 			l.free()
 		} else {
-			l.places.watch.hold(l, pid)
+			l.places.watch.hold(l, pid, l.began)
 		}
+	}
+	if !behind {
+		ended()
 		return err
 	}
 	select {
 	case <-pg.CleanupDone():
-		l.free()
+		ended()
 		return err
 	default:
 	}
 	go func() {
 		select {
 		case <-pg.CleanupDone():
-			// In good time: the server has stopped the query and ended the connection.
-			if time.Since(start) < pgCleanEnd {
-				l.free()
-				return
-			}
-		case <-time.After(pgHoldMost):
+		case <-time.After(pgCleanEnd): // pgx still asks the server to stop; the watch does too
 		}
-		l.places.watch.hold(l, pid)
+		ended()
 	}()
 	return err
 }
 
 // pgWatch finds out when PostgreSQL has let go of connections whose end it didn't confirm:
-// it asks which processes are there. A server that is full lets no new connection in, so
+// it asks which processes are there, and has it end those that are. After a network that
+// swallowed everything PostgreSQL may not hear for a minute, or for hours, that nobody is
+// at the other end. A server that is full lets no new connection in, so
 // the one it asks on is opened with the store and kept. While it can't ask, the places
 // stay taken. Behind a pooler such as PgBouncer the number of a process is the pooler's
 // own; PostgreSQL doesn't know it, and the place is free after the time that pgx takes.
 type pgWatch struct {
-	cfg  *pgx.ConnConfig
 	log  *slog.Logger
 	wake chan struct{}
 	stop chan struct{}
 	end  sync.Once
-	conn *pgx.Conn // run's own
+	// connect opens a connection to ask on; asks is run's own.
+	connect func(context.Context) (pgAsker, error)
+	asks    pgAsker
 
 	mu      sync.Mutex
 	held    map[*pgPlace]pgHeld
@@ -174,7 +188,15 @@ type pgWatch struct {
 
 type pgHeld struct {
 	pid   uint32 // 0: it never got as far as having one
+	began string
 	since time.Time
+}
+
+// pgAsker is a connection the watch asks on. end ends those of the held processes that
+// PostgreSQL still has, and returns them.
+type pgAsker interface {
+	end(context.Context, []pgHeld) (map[uint32]bool, error)
+	close()
 }
 
 func newPGWatch(cfg *pgx.ConnConfig, log *slog.Logger) *pgWatch {
@@ -192,7 +214,14 @@ func newPGWatch(cfg *pgx.ConnConfig, log *slog.Logger) *pgWatch {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &pgWatch{cfg: cfg, log: log, said: map[string]time.Time{}, wake: make(chan struct{}, 1), stop: make(chan struct{}), held: map[*pgPlace]pgHeld{}}
+	return &pgWatch{log: log, said: map[string]time.Time{}, wake: make(chan struct{}, 1), stop: make(chan struct{}), held: map[*pgPlace]pgHeld{},
+		connect: func(ctx context.Context) (pgAsker, error) {
+			conn, err := pgx.ConnectConfig(ctx, cfg)
+			if err != nil {
+				return nil, err
+			}
+			return pgAskConn{conn}, nil
+		}}
 }
 
 func (w *pgWatch) close() { w.end.Do(func() { close(w.stop) }) }
@@ -221,7 +250,7 @@ func (w *pgWatch) say(msg string, args ...any) {
 	}
 }
 
-func (w *pgWatch) hold(l *pgPlace, pid uint32) {
+func (w *pgWatch) hold(l *pgPlace, pid uint32, began string) {
 	select {
 	case <-l.places.closed:
 		l.free()
@@ -229,7 +258,7 @@ func (w *pgWatch) hold(l *pgPlace, pid uint32) {
 	default:
 	}
 	w.mu.Lock()
-	w.held[l] = pgHeld{pid: pid, since: time.Now()}
+	w.held[l] = pgHeld{pid: pid, began: began, since: time.Now()}
 	w.mu.Unlock()
 	w.start()
 	select {
@@ -262,7 +291,11 @@ func (w *pgWatch) release(gone func(pgHeld) bool) (left int, unnumbered bool) {
 
 func (w *pgWatch) run() {
 	none := func(pgHeld) bool { return false }
-	defer w.drop()
+	defer func() {
+		if w.asks != nil {
+			w.asks.close()
+		}
+	}()
 	_, _ = w.ask()
 	for {
 		select {
@@ -271,20 +304,27 @@ func (w *pgWatch) run() {
 			return
 		case <-w.wake:
 		}
+		every := pgWatchEvery
 		for {
 			select {
 			case <-w.stop:
 				w.release(func(pgHeld) bool { return true })
 				return
-			case <-time.After(pgWatchEvery):
+			case <-time.After(every):
 			}
 			left, _ := w.release(none)
 			if left == 0 {
 				break
 			}
-			unnumbered := false
+			unnumbered, ended := false, false
 			if alive, err := w.ask(); err == nil {
 				left, unnumbered = w.release(func(h pgHeld) bool { return h.pid != 0 && !alive[h.pid] })
+				ended = len(alive) > 0
+			}
+			if ended && every != pgWatchEnded {
+				every = pgWatchEnded
+			} else {
+				every = pgWatchEvery // one that waits for its disk ends only after that
 			}
 			if unnumbered {
 				// Where a new connection starts, those before it have started too, and ended:
@@ -300,40 +340,86 @@ func (w *pgWatch) run() {
 	}
 }
 
-// ask returns the processes PostgreSQL has now. A connection that failed is replaced only
-// when it is really gone, so there is never a second one beside it for long.
+// ask returns which of the held processes PostgreSQL still has, and has it end them. When
+// the connection kept for that says nothing for a while, new ones are tried beside it: it
+// may be dead, and it may be the only one that a full server has room for.
 func (w *pgWatch) ask() (map[uint32]bool, error) {
+	w.mu.Lock()
+	var held []pgHeld
+	for _, h := range w.held {
+		if h.pid != 0 && h.began != "" {
+			held = append(held, h)
+		}
+	}
+	w.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), pgWatchTry)
 	defer cancel()
-	for again := w.conn != nil; ; again = false { // an idle one may have been cut meanwhile
-		if w.conn == nil {
-			conn, err := pgx.ConnectConfig(ctx, w.cfg)
-			if err != nil {
-				return nil, err
+	type answer struct {
+		asks  pgAsker
+		alive map[uint32]bool
+		err   error
+	}
+	answers := make(chan answer, 2)
+	try := func(asks pgAsker) {
+		var a answer
+		if a.asks = asks; asks == nil {
+			for a.asks, a.err = w.connect(ctx); a.err != nil && ctx.Err() == nil; a.asks, a.err = w.connect(ctx) {
+				var refused *pgconn.PgError
+				if errors.As(a.err, &refused) {
+					break
+				}
+				select {
+				case <-time.After(pgWatchEnded):
+				case <-ctx.Done():
+				}
 			}
-			w.conn = conn
 		}
-		alive, err := pgBackends(ctx, w.conn)
-		if err == nil {
-			return alive, nil
+		if a.err == nil {
+			a.alive, a.err = a.asks.end(ctx, held)
 		}
-		w.drop()
-		if !again || ctx.Err() != nil {
-			return nil, err
+		answers <- a
+	}
+	left, kept := 1, w.asks
+	go try(kept)
+	beside := time.NewTimer(pgWatchCall)
+	defer beside.Stop()
+	if kept == nil {
+		beside.Stop()
+	}
+	var last error
+	for left > 0 {
+		select {
+		case a := <-answers:
+			left--
+			if a.err != nil {
+				last = a.err
+				if a.asks != nil {
+					go a.asks.close()
+				}
+				if a.asks == kept && kept != nil {
+					w.asks = nil
+					if beside.Stop() { // an idle one may have been cut meanwhile
+						left++
+						go try(nil)
+					}
+				}
+				continue
+			}
+			if w.asks = a.asks; left > 0 {
+				cancel()
+				go func() { // the other one ends with ctx
+					if b := <-answers; b.asks != nil {
+						b.asks.close()
+					}
+				}()
+			}
+			return a.alive, nil
+		case <-beside.C:
+			left++
+			go try(nil)
 		}
 	}
-}
-
-func (w *pgWatch) drop() {
-	if w.conn == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), pgCleanEnd)
-	defer cancel()
-	done := w.conn.PgConn().CleanupDone()
-	_ = w.conn.Close(ctx)
-	<-done // pgx takes 15 seconds at most
-	w.conn = nil
+	return nil, last
 }
 
 // starts reports whether the server starts a connection, and since when that was asked.
@@ -341,17 +427,35 @@ func (w *pgWatch) starts() (time.Time, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), pgWatchTry)
 	defer cancel()
 	asked := time.Now()
-	conn, err := pgx.ConnectConfig(ctx, w.cfg)
+	conn, err := w.connect(ctx)
 	if err != nil {
 		return asked, false
 	}
-	_ = conn.Close(ctx)
+	conn.close()
 	return asked, true
 }
 
-// pgBackends lists PostgreSQL's processes. The function needs no privilege for that.
-func pgBackends(ctx context.Context, conn *pgx.Conn) (map[uint32]bool, error) {
-	rows, err := conn.Query(ctx, `SELECT pid::bigint FROM pg_stat_get_activity(NULL)`)
+type pgAskConn struct{ *pgx.Conn }
+
+func (c pgAskConn) close() {
+	ctx, cancel := context.WithTimeout(context.Background(), pgCleanEnd)
+	defer cancel()
+	_ = c.Close(ctx)
+}
+
+// A number is used again, by another server's process too. The one that is meant began when
+// ours did, and that is asked in the statement that ends it. Everybody may end processes
+// of their own role.
+func (c pgAskConn) end(ctx context.Context, held []pgHeld) (map[uint32]bool, error) {
+	if len(held) == 0 {
+		return nil, c.Ping(ctx)
+	}
+	pids, began := make([]int32, len(held)), make([]string, len(held))
+	for i, h := range held {
+		pids[i], began[i] = int32(h.pid), h.began
+	}
+	rows, err := c.Query(ctx, `SELECT a.pid::bigint, pg_terminate_backend(a.pid) FROM unnest($1::int[],$2::text[]) h(pid,began)
+		JOIN pg_stat_activity a ON a.pid=h.pid AND a.usename=session_user AND extract(epoch FROM a.backend_start)::text=h.began`, pids, began)
 	if err != nil {
 		return nil, err
 	}
@@ -359,12 +463,78 @@ func pgBackends(ctx context.Context, conn *pgx.Conn) (map[uint32]bool, error) {
 	alive := map[uint32]bool{}
 	for rows.Next() {
 		var pid int64
-		if err := rows.Scan(&pid); err != nil {
+		var ended bool
+		if err := rows.Scan(&pid, &ended); err != nil {
 			return nil, err
 		}
 		alive[uint32(pid)] = true
 	}
 	return alive, rows.Err()
+}
+
+// identify learns when PostgreSQL started the process of a new connection, and has it
+// notice sooner that nobody is at the other end: it would keep the process for hours
+// otherwise, with its place and its locks. Both in one round trip. Behind a pooler the
+// number is the pooler's own: nothing is known then, and nothing set.
+//
+// notices is false for the pools of session locks. Whoever holds one isn't told that its
+// connection has gone, so PostgreSQL keeps the lock until they give it back, and then the
+// watch ends the process.
+//
+// Not every system PostgreSQL runs on has every setting, and one that is refused takes the
+// statement with it. few remembers that, and goes on with those that all have.
+func identify(ctx context.Context, conn *pgx.Conn, notices bool, few *atomic.Bool) (began string, err error) {
+	const all = `('tcp_keepalives_idle','5'),('tcp_keepalives_interval','5'),('tcp_keepalives_count','2')`
+	const some = all + `,('tcp_user_timeout','10000'),('client_connection_check_interval','5000')`
+	for _, settings := range []string{some, all} {
+		if settings == some && few.Load() {
+			continue
+		}
+		var pid int64
+		var set int
+		err = conn.QueryRow(ctx, `SELECT pid::bigint, COALESCE(extract(epoch FROM backend_start)::text,''),
+			(SELECT count(set_config(s.name,s.setting,false)) FROM (VALUES `+settings+`) s(name,setting) WHERE $2 AND pg_backend_pid()=$1)
+			FROM pg_stat_activity WHERE pid=pg_backend_pid()`, pgx.QueryExecModeSimpleProtocol, int64(conn.PgConn().PID()), notices).Scan(&pid, &began, &set)
+		var refused *pgconn.PgError
+		switch {
+		case err == nil && uint32(pid) == conn.PgConn().PID():
+			return began, nil
+		case errors.As(err, &refused) && settings == some:
+			few.Store(true)
+		case err == nil, errors.As(err, &refused), errors.Is(err, pgx.ErrNoRows):
+			return "", nil
+		default:
+			return "", err
+		}
+	}
+	return "", nil
+}
+
+// pgNet is the network connection under one to PostgreSQL. It knows whether the way there
+// broke: then the server hasn't heard that the connection ended.
+type pgNet struct {
+	net.Conn
+	broken atomic.Bool
+}
+
+func (c *pgNet) isBroken() bool { return c != nil && c.broken.Load() }
+
+func (c *pgNet) note(err error) {
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) && !errors.Is(err, os.ErrDeadlineExceeded) {
+		c.broken.Store(true)
+	}
+}
+
+func (c *pgNet) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.note(err)
+	return n, err
+}
+
+func (c *pgNet) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	c.note(err)
+	return n, err
 }
 
 type pgCallKey struct{}
@@ -373,12 +543,14 @@ type pgCallKey struct{}
 func notePGCalls(dial pgconn.DialFunc) pgconn.DialFunc {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := dial(ctx, network, addr)
-		if err == nil {
-			if taken, ok := ctx.Value(pgCallKey{}).(*atomic.Bool); ok {
-				taken.Store(true)
-			}
+		if err != nil {
+			return nil, err
 		}
-		return conn, err
+		way := &pgNet{Conn: conn}
+		if taken, ok := ctx.Value(pgCallKey{}).(*atomic.Pointer[pgNet]); ok {
+			taken.Store(way)
+		}
+		return way, nil
 	}
 }
 
@@ -390,10 +562,10 @@ func pgRefused(err error) bool {
 // connect opens a connection, and waits for its turn when the server has no room for one
 // more: other programs, or another Ether server, may be about to leave. Only one of a pool
 // tries again at a time.
-func (p *pgPlaces) connect(ctx context.Context, open func(context.Context) (*stdlib.Conn, bool, error)) (*stdlib.Conn, bool, error) {
-	conn, reached, err := open(ctx)
+func (p *pgPlaces) connect(ctx context.Context, open func(context.Context) (*stdlib.Conn, *pgNet, error)) (*stdlib.Conn, *pgNet, error) {
+	conn, way, err := open(ctx)
 	if !pgRefused(err) {
-		return conn, reached, err
+		return conn, way, err
 	}
 	p.watch.say("PostgreSQL has no room for another connection (max_connections); trying again", "pool", p.name, "error", err)
 	wait := ctx
@@ -405,17 +577,17 @@ func (p *pgPlaces) connect(ctx context.Context, open func(context.Context) (*std
 	select {
 	case p.turn <- struct{}{}:
 	case <-wait.Done():
-		return nil, true, err
+		return nil, way, err
 	}
 	defer func() { <-p.turn }()
 	for pause := 100 * time.Millisecond; ; pause = min(2*pause, 2*time.Second) {
 		select {
 		case <-time.After(pause):
 		case <-wait.Done():
-			return nil, true, err
+			return nil, way, err
 		}
-		if conn, reached, err = open(ctx); !pgRefused(err) {
-			return conn, reached, err
+		if conn, way, err = open(ctx); !pgRefused(err) {
+			return conn, way, err
 		}
 	}
 }

@@ -774,6 +774,16 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 				break
 			}
 			err := s.syncFeed(ctx, w.f, w.scheduled)
+			if errors.Is(err, core.ErrBudgetExhausted) {
+				// Asked before the poll is marked as made: that is how it was refused.
+				if room, e := s.pageRoom(ctx, w.f, live); e != nil {
+					return e
+				} else if !room {
+					if e := s.notePagesUsedUp(ctx, w.f); e != nil {
+						return e
+					}
+				}
+			}
 			if w.scheduled {
 				if e := s.markPolled(ctx, w.f); e != nil {
 					return e

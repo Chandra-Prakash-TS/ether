@@ -4,14 +4,17 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
 // skipping turns the server's only indexer into one that has no older pages than its
@@ -377,6 +380,9 @@ func TestAFeedThatHadItsRequestsForTheDaySaysSo(t *testing.T) {
 	f := newPostingFeed(start, 3, 40000)
 	f.now, f.source = func() time.Time { return x.now }, x.f.sources[0]
 	f.source.UnlimitedDailyLimit, f.source.DailyLimit, f.source.DailyFeedLimit = true, 0, 150
+	f.source.Name = "Quarry Index"
+	var log strings.Builder
+	x.s.log = slog.New(slog.NewTextHandler(&log, nil))
 	x.s.d.Feeds = f
 	run := func(until time.Time) (message string) {
 		for ; x.now.Before(until); x.now = x.now.Add(5 * time.Minute) {
@@ -397,6 +403,9 @@ func TestAFeedThatHadItsRequestsForTheDaySaysSo(t *testing.T) {
 	run(x.now.Add(40 * time.Minute))
 	if !slices.ContainsFunc(slices.Collect(maps.Keys(f.got)), func(i int) bool { return f.posted[i].After(late) }) {
 		t.Error("new releases aren't read any more")
+	}
+	if said := log.String(); strings.Contains(said, "Quarry") || strings.Count(said, "requests for the day; its gap waits, new releases are still read\" source="+logredact.IndexerRef(f.source.ID)) != 1 {
+		t.Errorf("the log names the indexer, or not once by its reference: %s", said)
 	}
 	if got := f.asked["2026-10-20"]; got > 150 {
 		t.Errorf("asked %d times, want at most 150", got)

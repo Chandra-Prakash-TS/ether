@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -449,6 +450,67 @@ func TestManagedAvailabilityBatchPreparesViewerHome(t *testing.T) {
 	later := now.Add(time.Hour)
 	if channels, _, err := s.HomeOnNow(ctx, allowed, later, later.Add(time.Hour), homeChannelLimit); err != nil || len(channels) != 0 {
 		t.Fatalf("Home retained an admission decision across an airing change: %v, %v", channels, err)
+	}
+}
+
+// Nobody on the server has watched Live TV yet, and the viewer has no favourite. Home
+// has Live TV all the same: what is on now, channels without a guide last. Once
+// somebody has watched, it is what they watch, and nothing over an age limit is in it.
+func TestLiveTVIsOnTheHomeOfAServerWhereNobodyWatchedIt(t *testing.T) {
+	now := time.Date(2026, 2, 19, 12, 0, 0, 0, time.UTC)
+	s := testService(t, Options{Now: func() time.Time { return now }})
+	ctx := core.WithLiveApp(t.Context(), "plex")
+	for i, name := range []string{"plain", "news", "films", "late"} {
+		c, err := s.SaveChannel(ctx, Channel{ID: name, Name: name, Group: "TV", Number: strconv.Itoa(i + 1), Kind: "iptv", Enabled: true, GuideID: name, GuideSourceID: "guide", StreamURL: "https://example.invalid/" + name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name != "plain" {
+			insertRatedCatchUpProgramme(t, s, c, "On "+name, map[bool]string{true: "PG", false: "R"}[name == "news"], now.Add(-time.Hour), 4*time.Hour)
+		}
+	}
+	row := func(u *core.User) (ids []string, trending bool, revision string) {
+		t.Helper()
+		s.ExpireAppAvailability()
+		if err := s.WaitForAppAvailability(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		for idle := s.AppAvailabilityIdle(); idle != nil; idle = s.AppAvailabilityIdle() {
+			<-idle
+		}
+		rows, err := s.HomeLiveRows(ctx, u, now, now.Add(time.Hour), 3, core.LiveHomeFavourites, core.LiveHomeForYou)
+		if err != nil || len(rows) > 1 {
+			t.Fatalf("rows %v, %v", rows, err)
+		}
+		for _, c := range rows[core.LiveHomeForYou].Channels {
+			ids = append(ids, c.ID)
+		}
+		return ids, rows[core.LiveHomeForYou].TrendingFallback, s.LiveHomeRevision(ctx, u)
+	}
+	adult, child := &core.User{ID: 7}, &core.User{ID: 8, MaxContentRating: "PG"}
+	ids, trending, before := row(adult)
+	if !slices.Equal(ids, []string{"news", "films", "late"}) || trending {
+		t.Errorf("a viewer without limits sees %v, trending %t", ids, trending)
+	}
+	if ids, _, _ := row(child); !slices.Equal(ids, []string{"news"}) {
+		t.Errorf("a child who may see one of them sees %v", ids)
+	}
+	if ids, _, _ := row(&core.User{ID: 10, MaxContentRating: "G"}); len(ids) != 0 {
+		t.Errorf("a child who may see none of them sees %v", ids)
+	}
+	// The limit is lowered after the list was made: it holds for the answer.
+	lowered := *child
+	lowered.MaxContentRating = "G"
+	if rows, err := s.HomeLiveRows(ctx, &lowered, now, now.Add(time.Hour), 3, core.LiveHomeForYou); err != nil || len(rows) != 0 {
+		t.Errorf("with a lower limit than the list was made for: %v, %v", rows, err)
+	}
+	if _, err := s.o.DB.ExecContext(ctx, `INSERT INTO stats_plays(id,user_id,rating_key,username,title,platform,device,decision,started,updated,channel_id,watched_ms)
+		VALUES('p',9,1,'','','','','',?,0,'films',60000)`, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	ids, trending, after := row(adult)
+	if !slices.Equal(ids, []string{"films"}) || !trending || after == before {
+		t.Errorf("after somebody watched the films: %v, trending %t, renewed %t", ids, trending, after != before)
 	}
 }
 

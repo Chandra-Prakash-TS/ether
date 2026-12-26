@@ -69,24 +69,30 @@ func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until tim
 			}
 		}
 	}
-	cs, ps, err := s.OnNowForIDs(ctx, u, now, until, ids)
-	if err != nil {
-		return nil, homeReadError(ctx, err)
-	}
-	channels := make(map[string]Channel, len(cs))
-	programmes := make(map[string][]Programme, len(cs))
-	current := make(map[string]time.Time, len(cs))
-	for _, c := range cs {
-		channels[c.ID] = c
-	}
-	for _, p := range ps {
-		if p.Item.Slate != "" {
-			continue
+	channels := make(map[string]Channel, len(ids))
+	programmes := make(map[string][]Programme, len(ids))
+	current := make(map[string]time.Time, len(ids))
+	read := func(ids []string) error {
+		cs, ps, err := s.OnNowForIDs(ctx, u, now, until, ids)
+		if err != nil {
+			return homeReadError(ctx, err)
 		}
-		programmes[p.ChannelID] = append(programmes[p.ChannelID], p)
-		if !p.Start.After(now) && p.End.After(now) {
-			current[p.ChannelID] = p.Start
+		for _, c := range cs {
+			channels[c.ID] = c
 		}
+		for _, p := range ps {
+			if p.Item.Slate != "" {
+				continue
+			}
+			programmes[p.ChannelID] = append(programmes[p.ChannelID], p)
+			if !p.Start.After(now) && p.End.After(now) {
+				current[p.ChannelID] = p.Start
+			}
+		}
+		return nil
+	}
+	if err := read(ids); err != nil {
+		return nil, err
 	}
 	over := false
 	appendChannel := func(kind, id string, start time.Time) {
@@ -121,6 +127,28 @@ func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until tim
 		row := out[core.LiveHomeTrending]
 		row.TrendingFallback = true
 		out[core.LiveHomeForYou] = row
+	}
+	if wanted(core.LiveHomeForYou) && !over && len(out[core.LiveHomeForYou].Channels) == 0 && len(snapshot.homeIDs) > 0 {
+		// Nothing is known of the viewer, nor of anybody else: what is on now, so that
+		// Live TV isn't missing on the Home of a server where nobody has watched it yet.
+		if more := slices.DeleteFunc(slices.Clone(snapshot.homeIDs), func(id string) bool { return seen[id] }); len(more) > 0 {
+			if err := read(more); err != nil {
+				return nil, err
+			}
+		}
+		var row HomeLiveRow
+		for _, guide := range []bool{true, false} { // those without a programme last
+			for _, id := range snapshot.homeIDs {
+				_, allowed := channels[id]
+				if _, on := current[id]; allowed && on == guide && len(row.Channels) < limit {
+					row.Channels = append(row.Channels, channels[id])
+					row.Programmes = append(row.Programmes, programmes[id]...)
+				}
+			}
+		}
+		if len(row.Channels) > 0 {
+			out[core.LiveHomeForYou] = row
+		}
 	}
 	if !wanted(core.LiveHomeTrending) {
 		delete(out, core.LiveHomeTrending)

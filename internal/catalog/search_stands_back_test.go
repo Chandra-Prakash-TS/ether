@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 // takes one step and no more. And when people are there all the time, it still comes to its
 // end.
 func TestFileOfNamesReadsNothingBesideASearch(t *testing.T) {
-	const titles = 5 * searchStep
+	const titles = 12 * searchStep
 	behind := func(t *testing.T) *searchServer {
 		dir := t.TempDir()
 		s := startSearchServer(t, dir)
@@ -147,6 +148,82 @@ func TestFileOfNamesReadsNothingBesideASearch(t *testing.T) {
 			s.keepSearchFile(ctx, time.Now().Add(time.Duration(turns)*time.Minute))
 		}
 		s.want("in the end")
+	})
+	t.Run("titles that stay unknown to it are read ahead once", func(t *testing.T) {
+		s := behind(t)
+		defer s.stop()
+		const hidden = 300
+		s.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+			INSERT INTO catalog_titles(key,type,title,adult) SELECT 1000000000020000+i,'movie','Not For Children',1 FROM n`, 2*hidden)
+		s.exec(`DELETE FROM catalog_titles WHERE key>?`, movie(20000+hidden)) // before the file saw them
+		s.exec(`UPDATE catalog_titles SET popularity=7 WHERE key BETWEEN ? AND ?`, movie(10), movie(9+titles))
+		people := true
+		defer store.CountPeople(s.db, func() bool { return people })()
+		ctx, stats := store.WithQueryStats(behindSearches(t.Context(), standsBack{time.Millisecond, time.Millisecond}))
+		stats.TrackAllStatements()
+		var last int64
+		if err := s.db.QueryRow(`SELECT MAX(seq) FROM catalog_title_changes`).Scan(&last); err != nil {
+			t.Fatal(err)
+		}
+		ix, turns := s.searchFile.index.Load(), 0
+		now := time.Now()
+		look := func() { now = now.Add(time.Minute + time.Second); s.keepSearchFile(ctx, now) }
+		for ; ix.State().Applied <= last; turns++ {
+			if turns > 40 {
+				t.Fatal("it doesn't come to its end")
+			}
+			look()
+		}
+		rows := map[string]int64{}
+		for _, stmt := range stats.Statements() {
+			if strings.Contains(stmt.SQL, "FROM catalog_titles t WHERE") {
+				rows["titles"] += stmt.Rows
+			}
+			if strings.HasPrefix(stmt.SQL, "SELECT key,seq") {
+				rows["changes"] += stmt.Rows
+			}
+		}
+		// Each adult one is read ahead and in its turn, and so is each of the others that the
+		// file did not have; the rest in their turn.
+		if most := int64(2*hidden + 3*titles); rows["titles"] > most {
+			t.Errorf("%d titles were read in %d turns, want at most %d", rows["titles"], turns, most)
+		}
+		if most := int64(3 * (2*hidden + titles)); rows["changes"] > most {
+			t.Errorf("%d changes were listed in %d turns, want at most %d", rows["changes"], turns, most)
+		}
+		s.want("in the end")
+		// Now nothing is left, and with nobody there nothing is read.
+		people = false
+		for range 5 {
+			look() // the people come round, and it is saved
+		}
+		before := stats.Rows()
+		s.exec(`UPDATE catalog_titles SET popularity=8 WHERE key=?`, movie(20001))
+		look()
+		if read := stats.Rows() - before; read > 12 {
+			t.Errorf("%d rows were read for one title for adults", read)
+		}
+	})
+	t.Run("the database is not told before all is done", func(t *testing.T) {
+		s := behind(t)
+		defer s.stop()
+		people := true
+		defer store.CountPeople(s.db, func() bool { return people })()
+		ctx := behindSearches(t.Context(), standsBack{time.Millisecond, time.Millisecond})
+		s.searchFile.saved = time.Now().Add(-2 * searchSaveEvery)
+		word, now := s.searchFile.index.Load().State().Word, time.Now()
+		s.keepSearchFile(ctx, now)
+		if s.searchFile.doubtful.Load() == nil {
+			t.Fatal("all is done at once")
+		}
+		if s.searchFile.index.Load().State().Word != word || !s.searchFile.worded.IsZero() {
+			t.Error("it is taken for told")
+		}
+		people = false
+		s.keepSearchFile(ctx, now.Add(2*time.Second))
+		if state := s.searchFile.index.Load().State(); state.Word == word || state.Saved != state.Applied {
+			t.Errorf("told %v, saved until %d of %d", state.Word != word, state.Saved, state.Applied)
+		}
 	})
 	t.Run("people are there all the time", func(t *testing.T) {
 		s := behind(t)

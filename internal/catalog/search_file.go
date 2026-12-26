@@ -90,6 +90,7 @@ type searchFile struct {
 	doubtful  atomic.Pointer[[]int64]
 	asked     atomic.Int64 // when somebody last searched
 	stoodBack bool         // mu; the work of this look has waited for people
+	ahead     seenAhead    // mu
 	released  atomic.Int64 // the journal before this position is not needed any more
 	lap       peopleLap    // mu
 	closed    bool         // mu
@@ -834,7 +835,7 @@ func (c *Catalog) saveSearchFile(ctx context.Context) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if ix := f.index.Load(); ix != nil && ix.State().Saved != ix.State().Applied {
-		if err := c.settleSearchFile(ctx, ix, true); err != nil {
+		if _, err := c.settleSearchFile(ctx, ix, true); err != nil {
 			c.log.Info("search: the numbers in memory were not saved; the next start reads the changes again", "err", err)
 		}
 	}
@@ -902,8 +903,8 @@ func (c *Catalog) lookAtSearchChanges(ctx context.Context, ix *searchfile.Index,
 	if !save && !seen && (state.Applied == state.Since || now.Sub(f.worded) < searchWordEvery) {
 		return nil
 	}
-	if err := c.settleSearchFile(ctx, ix, save); err != nil {
-		return err
+	if done, err := c.settleSearchFile(ctx, ix, save); err != nil || !done {
+		return err // the next look tries it again
 	}
 	f.worded = now
 	if save {
@@ -914,23 +915,23 @@ func (c *Catalog) lookAtSearchChanges(ctx context.Context, ix *searchfile.Index,
 
 // settleSearchFile gives the database the file's next word, and with save also
 // the position from which the journal is still needed.
-func (c *Catalog) settleSearchFile(ctx context.Context, ix *searchfile.Index, save bool) error {
+func (c *Catalog) settleSearchFile(ctx context.Context, ix *searchfile.Index, save bool) (done bool, err error) {
 	f := &c.searchFile
 	// With a new word the file forgets which they are.
 	if done, err := c.readDoubtfulTitles(ctx, ix); err != nil || !done {
-		return err
+		return false, err
 	}
 	if save {
 		if err := c.compareSearchSeries(ctx, ix); err != nil {
-			return err
+			return false, err
 		}
 		if _, err := ix.SaveMemory(ctx); err != nil {
-			return err
+			return false, err
 		}
 	}
 	day, err := c.databaseDay(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	state := ix.State()
 	name := c.searchReaderPrefix() + strconv.FormatInt(day, 10)
@@ -971,19 +972,19 @@ func (c *Catalog) settleSearchFile(ctx context.Context, ix *searchfile.Index, sa
 		}
 		return nil
 	}); err != nil {
-		return err
+		return false, err
 	}
 	if taken == 0 {
-		return errSearchFileLost
+		return false, errSearchFileLost
 	}
 	f.name = name
 	if err := ix.TakeWord(ctx, newSearchWord()); err != nil {
-		return err
+		return false, err
 	}
 	if save {
-		return pruneTitleChanges(ctx, c.db)
+		return true, pruneTitleChanges(ctx, c.db)
 	}
-	return nil
+	return true, nil
 }
 
 // searchFileFailed gives a file that failed a rest, or ends it when it is of no

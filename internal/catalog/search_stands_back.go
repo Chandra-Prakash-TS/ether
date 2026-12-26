@@ -2,6 +2,7 @@ package catalog
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"time"
 
@@ -77,9 +78,18 @@ func (c *Catalog) somebodySearches(ctx context.Context) bool {
 	return store.SomebodyWaits(ctx, c.db) || time.Since(time.Unix(0, c.searchFile.asked.Load())) < searchQuiet
 }
 
+// seenAhead is what newTitlesFirst has looked at.
+type seenAhead struct {
+	until int64           // every change before this position
+	since map[int64]int64 // and these behind it: the change of each title
+}
+
 // newTitlesFirst puts the titles into the file that it does not have at all, out of all that
 // have changed: with thousands of them, mostly other popularities, a new one would be found
 // only when its turn comes. The file's position stays, and they come again in their turn.
+//
+// Each change is looked at once. A title for adults, or one that is gone again, stays one
+// that the file does not have, however often it is read.
 func (c *Catalog) newTitlesFirst(ctx context.Context, ix *searchfile.Index) error {
 	atMost, stands := ctx.Value(behindSearchesKey{}).(standsBack)
 	if !stands {
@@ -89,7 +99,14 @@ func (c *Catalog) newTitlesFirst(ctx context.Context, ix *searchfile.Index) erro
 	if err := c.letSearchesPass(ctx); err != nil {
 		return err
 	}
-	rows, err := c.db.QueryContext(ctx, `SELECT key,seq FROM `+titleChangesTable+` WHERE seq>=? ORDER BY seq LIMIT ?`, ix.State().Applied, searchSeenMost)
+	ahead := &c.searchFile.ahead
+	// What comes after this position may still be missing in the list.
+	position, err := (&Mirror{db: c.db}).TitleChangePosition(ctx)
+	if err != nil {
+		return err
+	}
+	rows, err := c.db.QueryContext(ctx, `SELECT key,seq FROM `+titleChangesTable+` WHERE seq>=? ORDER BY seq LIMIT ?`,
+		max(ix.State().Applied, ahead.until), searchSeenMost)
 	if err != nil {
 		return err
 	}
@@ -97,20 +114,33 @@ func (c *Catalog) newTitlesFirst(ctx context.Context, ix *searchfile.Index) erro
 	if err != nil {
 		return err
 	}
+	if len(changes) == searchSeenMost {
+		position = min(position, changes[len(changes)-1].position)
+	}
 	s := ix.Snapshot()
-	var keys []int64
-	for _, change := range changes {
-		if ord, known := s.Find(change.key); !known || s.Kind(ord) == searchfile.Hidden {
-			keys = append(keys, change.key)
-		}
+	changes = slices.DeleteFunc(changes, func(change searchChange) bool {
+		ord, known := s.Find(change.key)
+		return known && s.Kind(ord) != searchfile.Hidden || ahead.since[change.key] == change.position
+	})
+	if ahead.since == nil {
+		ahead.since = map[int64]int64{}
 	}
 	// The first step has waited with the list.
-	ahead := context.WithValue(ctx, behindSearchesKey{}, nil)
-	for step := range slices.Chunk(keys, searchStep) {
-		if err := c.applySearchChanges(ahead, ix, step, ix.State().Applied); err != nil {
+	first := context.WithValue(ctx, behindSearchesKey{}, nil)
+	for step := range slices.Chunk(changes, searchStep) {
+		keys := make([]int64, len(step))
+		for i, change := range step {
+			keys[i] = change.key
+		}
+		if err := c.applySearchChanges(first, ix, keys, ix.State().Applied); err != nil {
 			return err
 		}
-		ahead = ctx
+		for _, change := range step {
+			ahead.since[change.key] = change.position
+		}
+		first = ctx
 	}
+	ahead.until = position
+	maps.DeleteFunc(ahead.since, func(_, at int64) bool { return at < position })
 	return nil
 }

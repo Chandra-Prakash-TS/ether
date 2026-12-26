@@ -62,8 +62,8 @@ func (s *searchServer) follow() *searchfile.Index {
 
 func (s *searchServer) settle(save bool) {
 	s.t.Helper()
-	if err := s.settleSearchFile(s.t.Context(), s.follow(), save); err != nil {
-		s.t.Fatal(err)
+	if done, err := s.settleSearchFile(s.t.Context(), s.follow(), save); err != nil || !done {
+		s.t.Fatal(done, err)
 	}
 }
 

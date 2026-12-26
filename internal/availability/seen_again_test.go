@@ -41,7 +41,7 @@ func (x *episodeServer) written() (rows map[string]string, total int64) {
 }
 
 // A feed lists the same copies with every poll. Only what has something new to say is
-// written, and the time of the others once an hour.
+// written, and the time of the others a few times a day.
 func TestAPageThatIsReadAgainWritesNothing(t *testing.T) {
 	x := newEpisodeServer(t, time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC))
 	x.series(1, "Whole Orchard", "2026-12-16", "2026-12-17", "2026-12-18")
@@ -80,7 +80,7 @@ func TestAPageThatIsReadAgainWritesNothing(t *testing.T) {
 			t.Errorf("%s: %d writes, and these rows are new: %v", why, total, changed)
 		}
 	}
-	x.now = x.now.Add(15 * time.Minute)
+	x.now = x.now.Add(time.Hour)
 	quiet("the same page")
 	for i := range x.posts {
 		x.posts[i].Grabs, x.posts[i].Seeders = 7+i, 3
@@ -99,9 +99,9 @@ func TestAPageThatIsReadAgainWritesNothing(t *testing.T) {
 		t.Errorf("one copy has its posting time now, and these rows are new: %v", changed)
 	}
 	quiet("the posting time again")
-	x.now = x.now.Add(time.Hour)
+	x.now = x.now.Add(seenAgainRest)
 	if changed, _ := poll(); len(changed) != 22+4 {
-		t.Errorf("after an hour %d rows get their new time, want all 26", len(changed))
+		t.Errorf("after its rest %d rows get their new time, want all 26", len(changed))
 	}
 	var oldest, newest int64
 	if err := x.svc.db.QueryRowContext(t.Context(), `SELECT MIN(last_seen),MAX(last_seen) FROM availability_releases`).Scan(&oldest, &newest); err != nil || oldest != x.now.Unix() || newest != oldest {
@@ -113,7 +113,7 @@ func TestAPageThatIsReadAgainWritesNothing(t *testing.T) {
 	}
 	// A poll that finds nothing new doesn't give up what is known of a copy.
 	x.exec(`UPDATE availability_releases SET state='verified',verified_at=?,first_verified=? WHERE rating_key=?`, x.now.Unix(), x.now.Unix(), int64(core.EpisodeKey(2, 2, 1)))
-	x.now = x.now.Add(2 * time.Hour)
+	x.now = x.now.Add(2 * seenAgainRest)
 	poll()
 	var state string
 	if err := x.svc.db.QueryRowContext(t.Context(), `SELECT state FROM availability_releases WHERE rating_key=?`, int64(core.EpisodeKey(2, 2, 1))).Scan(&state); err != nil || state != "verified" {

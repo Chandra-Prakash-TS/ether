@@ -13,8 +13,10 @@ import (
 // seenAgainRest is how old the stored time of a copy may be that a feed lists again. A
 // feed lists the same copies with every poll, a pack belongs to every episode of its
 // season, and the time stands in several indexes: written each time it was most of what a
-// server at rest wrote. Whoever orders or keeps copies by that time bears an hour.
-const seenAgainRest = time.Hour
+// server at rest wrote. The feed of an indexer with a daily limit is read about once an
+// hour, so an hour's rest would save nothing there. Whoever orders or keeps copies by
+// that time bears six.
+const seenAgainRest = 6 * time.Hour
 
 // materialDigest is the part of a stored digest that says which copy it is. Behind it
 // stands everything a source said, also how often the copy was fetched, and that changes
@@ -68,7 +70,7 @@ func (s *Service) seenCopies(ctx context.Context, source string, ids []string) (
 	return out, nil
 }
 
-// sameCopy reports a stored copy that a source has listed again within the hour with
+// sameCopy reports a stored copy that a source has listed again within that rest with
 // nothing new to say.
 func (s *Service) sameCopy(stored map[string]seenCopyRow, f core.ReleaseFeed, t core.Title, r core.Release) bool {
 	row, ok := stored[observationKey(r.ID, t.Key, f.ID)]

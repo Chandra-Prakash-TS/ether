@@ -78,7 +78,7 @@ func TestACountThatJustEndedServes(t *testing.T) {
 // On a slow disk a count can take far longer than the pages that ask for it. It is made
 // once, and the first page after it tells the number.
 func TestALongCountIsMadeOnce(t *testing.T) {
-	for _, takes := range []time.Duration{20 * time.Second, 5 * time.Minute} {
+	for _, takes := range []time.Duration{20 * time.Second, 90 * time.Second} {
 		synctest.Test(t, func(t *testing.T) {
 			var k Kept
 			counts := 0

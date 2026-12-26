@@ -36,7 +36,7 @@ const (
 	rest      = time.Second
 	restTimes = 10
 	// limit ends a count that a slow disk can't get through.
-	limit = 10 * time.Minute
+	limit = 2 * time.Minute
 )
 
 // Kept holds the exact totals of lists that have no maintained one. A key

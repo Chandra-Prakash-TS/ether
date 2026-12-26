@@ -399,14 +399,14 @@ func (c *Catalog) oldIndexedBy(index string) string {
 	return ""
 }
 
-// LoadTitleIndexes reads which of newTitleIndexes the schema holds, so that
-// queries take their hints as the upgrade builds them. It reads the schema
+// LoadTitleIndexes reads which of newTitleIndexes and keysetIndex the schema holds, so
+// that queries take their hints as the upgrade builds them. It reads the schema
 // only, and nothing once all of them are there.
 func (c *Catalog) LoadTitleIndexes(ctx context.Context) error {
 	if store.DialectOf(c.db) == store.Postgres || c.titleIndexesMissing.Load() == nil {
 		return nil
 	}
-	missing, old := map[string]bool{}, map[string]bool{}
+	missing, old := map[string]bool{keysetIndex: true}, map[string]bool{}
 	for _, name := range newTitleIndexes {
 		missing[name] = true
 	}

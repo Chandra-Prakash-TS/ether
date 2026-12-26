@@ -2329,7 +2329,7 @@ func (c *Catalog) countTitles(ctx context.Context, db *sql.DB, f core.Filter, wh
 	} else if ok {
 		return scope.count(ctx, db)
 	}
-	err = store.ScanRead(ctx, db, `SELECT COUNT(*) FROM catalog_titles t`+c.browseIndexHint(f)+` WHERE `+forManyTitles(where), args, &total)
+	err = store.ScanRead(ctx, db, `SELECT COUNT(*) FROM catalog_titles t`+c.countIndexHint(f, where)+` WHERE `+forManyTitles(where), args, &total)
 	return total, err
 }
 

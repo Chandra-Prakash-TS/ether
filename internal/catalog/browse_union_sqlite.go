@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -85,13 +86,24 @@ func (c *Catalog) planTitleUnionCounts(plan *titleUnionPlan) {
 	}
 	var all, capped []string
 	var allArgs, cappedArgs []any
+	index := c.indexedBy(keysetIndex)
+	for _, scope := range plan.scopes.scopes {
+		f := scope.filter
+		f.Type = cmp.Or(f.Type, core.TypeMovie) // One without a type is for both.
+		if hasRestrictedCatalogueSources(f.CatalogueSources) {
+			f.CatalogueSources = nil // Beside it stands a library of all titles (walkable).
+		}
+		if !readsEveryTitle(f) {
+			index = ""
+		}
+	}
 	for _, typ := range []core.MediaType{core.TypeMovie, core.TypeShow} {
 		where, args := plan.scopes.closedTypeScope(typ)
 		if where == "" {
 			continue
 		}
 		matches := "SELECT 1 FROM catalog_titles t WHERE " + where
-		all, allArgs = append(all, matches), append(allArgs, args...)
+		all, allArgs = append(all, "SELECT 1 FROM catalog_titles t"+index+" WHERE "+where), append(allArgs, args...)
 		capped = append(capped, "SELECT 1 FROM ("+matches+" LIMIT ?) type_matches")
 		cappedArgs = append(append(cappedArgs, args...), itemTotalCap+1)
 	}

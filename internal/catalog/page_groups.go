@@ -80,6 +80,35 @@ func wholeType(f core.Filter) bool {
 	return walkableFilter(f) && len(f.Genres) == 0 && len(f.Years) == 0 && f.YearFrom == 0 && f.YearTo == 0
 }
 
+// readsEveryTitle reports whether a total of f has to look at every title of a type: f
+// asks each what it is, and nothing in f finds its few titles by an index of its own.
+func readsEveryTitle(f core.Filter) bool {
+	if f.Type != core.TypeMovie && f.Type != core.TypeShow || f.IncludeKeys != nil || hasRestrictedCatalogueSources(f.CatalogueSources) {
+		return false
+	}
+	f.CatalogueSources, f.ManualLibraryID, f.KnownAddedDate = nil, 0, false
+	f.StepAsideProtocol, f.StepAsideRevision, f.StepAsideSessionKeys = "", 0, nil
+	if f.Group != nil && unwatchedOnly(*f.Group) {
+		f.Group = nil
+	}
+	return wholeType(f) && len(f.IncludeCollectionNames) == 0 && len(f.ReleasedFilters) == 0 && f.MinRating == 0 && f.MinRuntime == 0 && f.MaxRuntime == 0 &&
+		f.FirstCharacter == "" && f.NameStartsWith == "" && f.NameStartsWithOrGreater == "" && f.NameLessThan == ""
+}
+
+// countIndexHint names the index for a total of f on SQLite. For one that reads every
+// title it is the one in the order of the titles' own rows, which a viewer's limits read.
+// SQLite may choose one in another order: then each row is a read of its own, 45 s for a
+// library of 1.3 million on a slow disk, against 7.
+func (c *Catalog) countIndexHint(f core.Filter, where string) string {
+	if hint := c.browseIndexHint(f); hint != "" {
+		return hint
+	}
+	if !readsEveryTitle(f) || !strings.Contains(where, "t.browsable=1") || !strings.Contains(where, "t.adult=0") {
+		return ""
+	}
+	return c.indexedBy(keysetIndex)
+}
+
 // highestFirst are the groups of manyWithout.
 func highestFirst(column, key string) []pageGroup {
 	return []pageGroup{

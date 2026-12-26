@@ -29,6 +29,9 @@ func (u titleUnionScopes) walkable() bool {
 			f.ManualLibraryID = 0
 			f.StepAsideProtocol, f.StepAsideRevision, f.StepAsideSessionKeys = "", 0, nil
 			f.CatalogueSources, f.KnownAddedDate = nil, false
+			if f.Group != nil && unwatchedOnly(*f.Group) {
+				f.Group = nil // Most titles are unwatched. The watched few have an index of their own.
+			}
 			if !walkableFilter(f) {
 				return false
 			}

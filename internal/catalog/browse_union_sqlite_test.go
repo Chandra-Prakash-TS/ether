@@ -84,6 +84,8 @@ func TestTitleUnionKeepsItsOrderReadByType(t *testing.T) {
 		"own files and all":    {{Type: core.TypeMovie, CatalogueSources: []string{local}}, {Type: core.TypeMovie}, {Type: core.TypeShow}},
 		"own files":            {{Type: core.TypeMovie, CatalogueSources: []string{local}}, {Type: core.TypeShow}},
 		"one library for both": {{ExcludeContentRatings: share}},
+		"unwatched":            {{Type: core.TypeMovie, Group: watchedGroup(7, false)}, {Type: core.TypeShow, Group: watchedGroup(7, false)}},
+		"watched":              {{Type: core.TypeMovie, Group: watchedGroup(7, true)}, {Type: core.TypeShow, Group: watchedGroup(7, true)}},
 	} {
 		var predicates []string
 		var args []any
@@ -239,6 +241,10 @@ func TestTitleUnionOrdersEndWithTheirPage(t *testing.T) {
 	}
 }
 
+func watchedGroup(viewer int64, watched bool) *core.FilterGroup {
+	return &core.FilterGroup{UserID: viewer, Watched: &watched}
+}
+
 // By name a page costs what it shows, too, while somebody plays a title, and with a library
 // that has sources of its own: SQLite then went over other indexes and sorted every title.
 // Far down it goes on behind the page before.
@@ -248,6 +254,8 @@ func TestByNameEndsWithItsPage(t *testing.T) {
 		"films":                  {{Type: core.TypeMovie}},
 		"films and series":       {{Type: core.TypeMovie}, {Type: core.TypeShow}},
 		"films with own sources": {{Type: core.TypeMovie, CatalogueSources: []string{"tmdb-movies", local}}},
+		"unwatched films":        {{Type: core.TypeMovie, Group: watchedGroup(7, false)}},
+		"unwatched":              {{Type: core.TypeMovie, Group: watchedGroup(7, false)}, {Type: core.TypeShow, Group: watchedGroup(7, false)}},
 	}
 	steps := func(films int) map[string]int64 {
 		c := unionOrderFixture(t, films)
@@ -302,6 +310,10 @@ func TestByNameEndsWithItsPage(t *testing.T) {
 			}
 		}
 		return out
+	}
+	// What a viewer has watched is few titles, which are found by the viewer's own rows.
+	if (titleUnionScopes{scopes: []titleUnionCountScope{{filter: core.Filter{Type: core.TypeMovie, Group: watchedGroup(7, true)}}}}).walkable() {
+		t.Error("the watched titles are looked for among all")
 	}
 	small, large := steps(400), steps(2400)
 	for list, n := range small {

@@ -3439,7 +3439,13 @@ func (m *Manager) markBad(releaseID, reason string) {
 	}
 	ctx, cancel := context.WithTimeout(m.ctx, 10*time.Second)
 	defer cancel()
-	if err := m.deps.Resolver.MarkBad(ctx, releaseID, reason); err != nil {
+	mark := m.deps.Resolver.MarkBad
+	if behind, ok := m.deps.Resolver.(interface {
+		MarkBadBehind(context.Context, string, string) error
+	}); ok {
+		mark = behind.MarkBadBehind // somebody waits for the next copy
+	}
+	if err := mark(ctx, releaseID, reason); err != nil {
 		m.log.Warn("mark release bad failed", "release", releaseID, "err", err)
 	}
 }

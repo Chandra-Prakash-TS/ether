@@ -1028,14 +1028,40 @@ func (s *Service) Available(ctx context.Context, key core.RatingKey) (bool, bool
 
 // MarkBad implements core.Resolver.
 func (s *Service) MarkBad(ctx context.Context, releaseID string, reason string) error {
+	_, store, err := s.markBad(ctx, releaseID, reason)
+	if err != nil || store == nil {
+		return err
+	}
+	return store(ctx)
+}
+
+// MarkBadBehind is MarkBad for a Play that goes on with the next copy: from here on nobody
+// gets this one, and it is stored behind. An index that is built can hold the database's only
+// writer for half a minute.
+func (s *Service) MarkBadBehind(ctx context.Context, releaseID string, reason string) error {
+	keys, store, err := s.markBad(ctx, releaseID, reason)
+	if err != nil || store == nil {
+		return err
+	}
+	s.mu.Lock()
+	for _, k := range keys {
+		s.dropVerificationScopeLocked(k)
+	}
+	s.mu.Unlock()
+	s.queueBookkeeping(bookkeepingJob{choice: true, keep: true, write: store})
+	return nil
+}
+
+// markBad notes a bad copy in memory and returns its content, and what stores it.
+func (s *Service) markBad(ctx context.Context, releaseID string, reason string) (scopes []string, store func(context.Context) error, err error) {
 	if releaseID == "" {
-		return fmt.Errorf("resolver: empty release id")
+		return nil, nil, fmt.Errorf("resolver: empty release id")
 	}
 	s.con.mu.Lock()
 	pinned := len(s.con.pinsByRelease[releaseID]) != 0
 	s.con.mu.Unlock()
 	if pinned {
-		return nil
+		return nil, nil, nil
 	}
 	contentKeys := s.idContentKeysDB(ctx, releaseID)
 	s.mu.Lock()
@@ -1048,21 +1074,23 @@ func (s *Service) MarkBad(ctx context.Context, releaseID string, reason string) 
 	s.bad[releaseID] = m
 	s.markBadContentLocked(contentKeys, m)
 	s.mu.Unlock()
-	if err := s.forgetVerifiedWithContent(ctx, releaseID, contentKeys...); err != nil {
-		return err
-	}
 	if urlKey, nzbHash, contentID := s.usenetKeysForReleaseID(releaseID, contentKeys); urlKey != "" || nzbHash != "" || contentID != "" {
 		s.usenetVerdicts.RecordPlaybackFailure(s.now(), urlKey, nzbHash, contentID, reason, false)
 	}
-	e := s.blockEntryFor(releaseID, reason, false)
-	if e.ContentID == "" {
-		e.ContentID = preferredContentKey(contentKeys)
-	}
-	if err := s.persistBad(ctx, e); err != nil {
-		return err
-	}
-	s.emitReleaseBlocklisted(e, BlockAuto)
-	return nil
+	return s.verifiedScopes(releaseID, contentKeys...), func(ctx context.Context) error {
+		if err := s.forgetVerifiedWithContent(ctx, releaseID, contentKeys...); err != nil {
+			return err
+		}
+		e := s.blockEntryFor(releaseID, reason, false)
+		if e.ContentID == "" {
+			e.ContentID = preferredContentKey(contentKeys)
+		}
+		if err := s.persistBad(ctx, e); err != nil {
+			return err
+		}
+		s.emitReleaseBlocklisted(e, BlockAuto)
+		return nil
+	}, nil
 }
 
 func (s *Service) isBad(id string) bool {

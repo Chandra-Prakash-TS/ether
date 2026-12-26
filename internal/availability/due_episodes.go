@@ -56,7 +56,11 @@ const (
 
 // searchesForEpisodes reports a server that finds new episodes only by searching.
 func (s *Service) searchesForEpisodes(a config.Availability, tvFeed bool) bool {
-	return !tvFeed && s.d.Search != nil && s.hasGateTable && s.hasCatalogTitles && a.Monitor && a.ModeFor(hiddenShows) == config.ModePlayable
+	return !tvFeed && s.canSearchForEpisodes(a)
+}
+
+func (s *Service) canSearchForEpisodes(a config.Availability) bool {
+	return s.d.Search != nil && s.hasGateTable && s.hasCatalogTitles && a.Monitor && a.ModeFor(hiddenShows) == config.ModePlayable
 }
 
 // dueEpisodesCutoff is the date up to which episodes show without a copy. What was
@@ -175,8 +179,9 @@ func (s *Service) readStoredDates(ctx context.Context) (cutoff, since int64, err
 }
 
 type dueEpisode struct {
-	key core.RatingKey
-	day releasepolicy.EpisodeDay
+	key  core.RatingKey
+	day  releasepolicy.EpisodeDay
+	date time.Time
 }
 
 type dueSeason struct {
@@ -199,11 +204,13 @@ type dueSearches struct {
 	seasons     int
 	waited      int
 	usedUpAt    time.Time
+	missingFrom time.Time // since when it is known that feeds miss copies
 }
 
 // SearchDueEpisodes looks for the episodes whose day has begun and that no copy shows
 // yet, on a server without a feed. It asks for at most seasonRevealHourlyMax seasons an
-// hour, and for each again after seasonRevealCooldown.
+// hour, and for each again after seasonRevealCooldown. Where feeds miss copies it looks
+// for what may lie in the gap.
 func (s *Service) SearchDueEpisodes(ctx context.Context) error {
 	if !s.dueMu.TryLock() {
 		return nil
@@ -211,16 +218,18 @@ func (s *Service) SearchDueEpisodes(ctx context.Context) error {
 	defer s.dueMu.Unlock()
 	input := s.discoverySnapshot()
 	if !input.searchesForEpisodes {
-		return nil
+		if !s.canSearchForEpisodes(input.availability) {
+			return nil
+		}
+		return s.searchMissed(ctx, input)
 	}
 	s.saveDueEpisodesSince(ctx)
 	s.noteDueDay(input.now)
-	d := &s.due
 	due, err := s.dueSeasons(ctx, input)
 	if err != nil || len(due) == 0 {
 		return err
 	}
-	if input.now.Before(d.usedUpUntil) {
+	if input.now.Before(s.due.usedUpUntil) {
 		return s.showByDate(ctx, input, due)
 	}
 	// Half of the day's searches is kept for what somebody waits for.
@@ -233,47 +242,76 @@ func (s *Service) SearchDueEpisodes(ctx context.Context) error {
 			return err
 		}
 	}
-	if input.now.Before(d.pausedUntil) {
-		return nil
+	var titles []dueTitle
+	for _, season := range lookFor(due, input.now) {
+		titles = append(titles, s.dueTitle(input, season))
+	}
+	usedUp, err := s.searchInTurn(ctx, input.now, titles, others)
+	if err != nil || !usedUp {
+		return err
+	}
+	return s.showByDate(ctx, input, due)
+}
+
+// dueTitle is a title whose turn it is to be searched for.
+type dueTitle struct {
+	key       core.RatingKey
+	waitedFor bool
+	asked     time.Time // when it was searched for last
+	search    func(ctx context.Context, deadline time.Time) (dueAnswer, error)
+}
+
+func (s *Service) dueTitle(input discoverySnapshot, season dueSeason) dueTitle {
+	return dueTitle{season.key, season.waitedFor, season.asked, func(ctx context.Context, deadline time.Time) (dueAnswer, error) {
+		return s.searchDueSeason(ctx, input, season.key, season.waitedFor, deadline)
+	}}
+}
+
+// searchInTurn searches for titles in their order, as many as one round and the hour
+// allow, and without others only for what somebody waits for. It reports that the day's
+// searches are used up.
+func (s *Service) searchInTurn(ctx context.Context, now time.Time, titles []dueTitle, others bool) (usedUp bool, err error) {
+	d := &s.due
+	if now.Before(d.pausedUntil) {
+		return false, nil
 	}
 	deadline, asked := time.Now().Add(dueSearchesTime), 0
-	for _, season := range lookFor(due, input.now) {
-		if !season.waitedFor && !others {
+	for _, title := range titles {
+		if !title.waitedFor && !others {
 			continue
 		}
 		if asked >= dueSeasonsPerRound || ctx.Err() != nil || time.Now().After(deadline) {
 			break
 		}
-		claimed, err := s.claimDueSearch(ctx, season.key, input.now)
+		claimed, err := s.claimDueSearch(ctx, title.key, now)
 		if err != nil || !claimed {
-			return err // the hour's searches are made
+			return false, err // the hour's searches are made
 		}
 		asked++
-		answer, err := s.searchDueSeason(ctx, input, season.key, season.waitedFor, deadline)
+		answer, err := title.search(ctx, deadline)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if answer.missing {
-			// Nobody has looked, so the season keeps its turn.
-			if err := s.returnDueSearch(ctx, season.key, season.asked); err != nil {
-				return err
+			// Nobody has looked, so the title keeps its turn.
+			if err := s.returnDueSearch(ctx, title.key, title.asked); err != nil {
+				return false, err
 			}
 			d.pausedUntil = answer.again
 			if answer.usedUp {
-				d.usedUpUntil, d.pausedUntil = input.now.Add(searchesUsedUpRest), time.Time{}
+				d.usedUpUntil, d.pausedUntil = now.Add(searchesUsedUpRest), time.Time{}
 				if d.usedUpAt.IsZero() {
-					d.usedUpAt = input.now
+					d.usedUpAt = now
 				}
-				return s.showByDate(ctx, input, due)
 			}
-			return nil
+			return answer.usedUp, nil
 		}
 		d.seasons++
-		if season.waitedFor {
+		if title.waitedFor {
 			d.waited++
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // lookFor are the seasons whose turn it is, in their order: what somebody waits for
@@ -395,7 +433,7 @@ func (s *Service) dueSeasons(ctx context.Context, input discoverySnapshot) ([]du
 			i, at[season] = len(out), len(out)
 			out = append(out, dueSeason{key: season, show: r.show, waitedFor: waits[r.show], asked: asked[season]})
 		}
-		out[i].episodes = append(out[i].episodes, dueEpisode{r.key, releasepolicy.EpisodeDayFor(&r.title, releasepolicy.EpisodeFacts{Countries: countries[r.show]})})
+		out[i].episodes = append(out[i].episodes, dueEpisode{r.key, releasepolicy.EpisodeDayFor(&r.title, releasepolicy.EpisodeFacts{Countries: countries[r.show]}), r.title.Released})
 	}
 	return out, nil
 }
@@ -494,7 +532,8 @@ func (s *Service) returnDueSearch(ctx context.Context, season core.RatingKey, be
 }
 
 // searchesLeftForOthers reports that less than half of the day's searches is used, at
-// one of the sources at least. The other half is for what somebody waits for.
+// one of the sources at least. The other half is for what somebody waits for. What the
+// feeds may read is counted by itself.
 func (s *Service) searchesLeftForOthers(ctx context.Context, input discoverySnapshot) (bool, error) {
 	budgets := s.budgets()
 	used := func(resource string) (int64, error) {
@@ -505,7 +544,8 @@ func (s *Service) searchesLeftForOthers(ctx context.Context, input discoverySnap
 		}
 		return n, err
 	}
-	any := false
+	any, left := false, false
+	var feedsUsed, feedsMay int64
 	for _, f := range input.sources.all {
 		if !selected(input.availability.IndexerIDs, f.ID) {
 			continue
@@ -518,13 +558,23 @@ func (s *Service) searchesLeftForOthers(ctx context.Context, input discoverySnap
 		if err != nil {
 			return false, err
 		}
-		if n*2 >= int64(budgets.IndexerAllowance(f.DailyLimit)) {
-			continue
+		may := int64(budgets.IndexerAllowance(f.DailyLimit))
+		if f.Supported && f.DailyFeedLimit > 0 {
+			pages, err := used(feedPagesBucket(f.ID))
+			if err != nil {
+				return false, err
+			}
+			reads := min(may, int64(f.DailyFeedLimit))
+			n, may = n-pages, may-reads
+			feedsUsed, feedsMay = feedsUsed+pages, feedsMay+reads
 		}
-		total, err := used("feedRequests")
-		return total*2 < int64(budgets.FeedRequests), err
+		left = left || n*2 < may
 	}
-	return !any, nil
+	if !any || !left {
+		return !any, nil
+	}
+	total, err := used("feedRequests")
+	return (total-feedsUsed)*2 < int64(budgets.FeedRequests)-feedsMay, err
 }
 
 // waitedForShows are the series whose next episode somebody waits for: watched or

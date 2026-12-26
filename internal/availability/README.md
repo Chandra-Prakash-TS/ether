@@ -48,8 +48,15 @@ needs (at most `MaxPages` per sync), resuming an unfinished gap every minute
 while its allowance has room. A first sync starts at the head; **catch-up**
 (optional) also walks recent history. Failed requests do not advance the cursor.
 
-Availability never sends its own title searches on a timer. Feeds are the
-background source of new releases. Searches for a title reuse cached answers
+A walk has an end (`feed_sync.go`): two days for a gap, 14 for catch-up, and at once
+when an indexer sends the same page for a later offset. A walk that doesn't find its
+place begins anew for an hour and then goes on from where it is.
+
+Availability sends its own title searches only on a server without a feed
+(`due_episodes.go`), for followed seasons, and for what may lie in a feed's gap
+(`feed_gaps.go`): `feedGap` says since when copies weren't told, `missedEpisodes`
+which hidden episodes that can concern, `searchInTurn` spends the allowance. None of
+them shows by its date. Otherwise feeds are the background source of new releases. Searches for a title reuse cached answers
 (a viewer's Play, the owner's console) through `IndexerSearch`, with one
 exception: **followed seasons**.
 

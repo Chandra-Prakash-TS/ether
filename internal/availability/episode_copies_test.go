@@ -19,15 +19,17 @@ import (
 // episodeServer is a server with one Usenet feed and a clock, on the real catalogue
 // and the real judgement of copies.
 type episodeServer struct {
-	t      *testing.T
-	now    time.Time
-	cfg    config.Config
-	cat    *catalog.Catalog
-	svc    *Service
-	posts  []core.Release // oldest first
-	asked  int            // feed pages
-	answer map[string]error
-	checks int
+	t     *testing.T
+	now   time.Time
+	cfg   config.Config
+	cat   *catalog.Catalog
+	svc   *Service
+	posts []core.Release // oldest first
+	asked int            // feed pages
+	// newestOnly answers every page with the newest one.
+	newestOnly bool
+	answer     map[string]error
+	checks     int
 	// unfed servers have a source that can only be searched.
 	unfed    bool
 	limit    int // requests a day; Ether takes a tenth
@@ -40,6 +42,9 @@ func (x *episodeServer) FeedSources() []core.ReleaseFeed {
 
 func (x *episodeServer) Recent(_ context.Context, _ string, offset, limit int) ([]core.Release, error) {
 	x.asked++
+	if x.newestOnly {
+		offset = 0
+	}
 	var out []core.Release
 	for i := len(x.posts) - 1 - offset; i >= 0 && len(out) < limit; i-- {
 		out = append(out, x.posts[i])

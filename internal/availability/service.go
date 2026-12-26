@@ -119,6 +119,7 @@ type Service struct {
 	now                  func() time.Time
 	log                  *slog.Logger
 	runMu                sync.Mutex
+	feedRests            map[string]time.Time // until when a feed's gap isn't asked for; guarded by runMu
 	wake                 chan struct{}
 	cacheSeeded          bool
 	discoveryDemand      atomic.Bool
@@ -653,11 +654,12 @@ func (s *Service) Cycle(ctx context.Context) error {
 	if err := s.cycle(ctx, true); err != nil {
 		return err
 	}
-	if !s.discoverySnapshot().searchesForEpisodes {
-		return nil
-	}
+	before := s.dueCopies.Load()
 	if err := s.SearchDueEpisodes(ctx); err != nil && !benign(err) {
 		return err
+	}
+	if s.dueCopies.Load() == before && !s.discoverySnapshot().searchesForEpisodes {
+		return nil
 	}
 	return s.cycle(ctx, false)
 }
@@ -665,7 +667,7 @@ func (s *Service) Cycle(ctx context.Context) error {
 // startDueSearches searches beside the cycles, so that a slow source holds up no check:
 // what somebody has opened is shown as soon as its copy is there.
 func (s *Service) startDueSearches(ctx context.Context) {
-	if !s.settled() || !s.discoverySnapshot().searchesForEpisodes {
+	if !s.settled() || !s.canSearchForEpisodes(s.discoverySnapshot().availability) {
 		return
 	}
 	s.visibilityMu.Lock()
@@ -746,7 +748,7 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 			// allowance left after today's head polls.
 			scheduled := st.polled == 0 || schedule.Due(s.now(), time.Unix(st.polled, 0), headPollInterval(f, live, st, s.now()))
 			resume := !scheduled && st.gap && !f.SinglePage && schedule.Due(s.now(), time.Unix(st.checked, 0), time.Minute)
-			if resume {
+			if resume = resume && !s.now().Before(s.feedRests[f.ID]); resume {
 				if resume, err = s.pageRoom(ctx, f, live); err != nil {
 					return err
 				}
@@ -769,7 +771,13 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 					return e
 				}
 			}
+			delete(s.feedRests, w.f.ID)
 			if err != nil {
+				// A gap waits for the next poll then, or it would be asked for every minute.
+				if s.feedRests == nil {
+					s.feedRests = map[string]time.Time{}
+				}
+				s.feedRests[w.f.ID] = s.now().Add(pollInterval(w.f, live))
 				if benign(err) {
 					continue // A paused indexer must not starve other feeds.
 				}

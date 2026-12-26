@@ -49,7 +49,34 @@ func (c *feedCheckpoint) cursor() *feedCursor {
 const (
 	bootstrapTarget = "__ether_recent_history__"
 	feedCatchingUp  = "Catching up on recent releases; progress is saved and fresh arrivals are polled first"
+	feedGaveUp      = "Some older releases were skipped; a search still finds them"
+
+	// feedGapEnd is how long a gap is being filled, and feedHistoryEnd the same for the
+	// first walk through what was posted before. An indexer that posts more than may be
+	// asked of it never lets a gap close, and all that is asked for it is missing for
+	// what comes in new.
+	feedGapEnd     = 48 * time.Hour
+	feedHistoryEnd = 14 * 24 * time.Hour
+	// feedRescan is how long a walk begins anew when it doesn't find its place again.
+	// Where the pages keep shifting it would never come further.
+	feedRescan = time.Hour
 )
+
+// open is how long the walk has been under way.
+func (c feedCheckpoint) open(now time.Time) time.Duration {
+	if c.target == "" || c.started == 0 {
+		return 0
+	}
+	return now.Sub(time.Unix(c.started, 0))
+}
+
+// over reports a walk that has had its time.
+func (c feedCheckpoint) over(now time.Time) bool {
+	if c.target == bootstrapTarget {
+		return c.open(now) >= feedHistoryEnd
+	}
+	return c.open(now) >= feedGapEnd
+}
 
 func (s *Service) checkpoint(ctx context.Context, f core.ReleaseFeed) (feedCheckpoint, error) {
 	var c feedCheckpoint
@@ -172,12 +199,28 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 	size := pageSize(f)
 	var matches []feedMatch
 	save := func(message string, complete bool) error {
+		if c.target != "" && c.started == 0 {
+			c.started = s.now().Unix()
+		}
 		return s.saveCheckpoint(parent, f, c, message, matches, complete)
 	}
 	finish := func() error {
 		c = feedCheckpoint{head: c.head, stored: c.stored}
 		return save("Feed is current within the recent-release window", true)
 	}
+	giveUp := func() error {
+		var from time.Time
+		if c.started != 0 {
+			from = time.Unix(c.started, 0)
+		}
+		s.log.Info("gap in a release feed given up", "source", f.Name, "open", c.open(s.now()).Round(time.Minute))
+		if err := s.noteSkipped(parent, f, from); err != nil {
+			return err
+		}
+		c = feedCheckpoint{head: c.head, stored: c.stored}
+		return save(feedGaveUp, true)
+	}
+	over := c.over(s.now())
 	initial := c.head == "" && c.target == ""
 	if initial && s.cfg().Availability.CatchUp {
 		c.target = bootstrapTarget
@@ -186,8 +229,10 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 	// A stable feed either advances its active cursor, completes, or records
 	// the reason it cannot continue. A failed boundary check replaces the
 	// stale cursor with a rescan starting from a page we actually covered.
-	headPollDue := scheduled || limit > 1 || c.target == ""
+	headPollDue := scheduled || limit > 1 || c.target == "" || over
 	offset, expected := 0, ""
+	var before []core.Release
+	same := 0
 	var headPage feedCursor
 	resume := func(after int) {
 		cursor := c.cursor()
@@ -225,7 +270,9 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 			}
 		}
 		incomplete := coverage.Incomplete()
-		if !incomplete && expected != "" && feedIndex(releases, expected) < 0 {
+		if !incomplete && expected != "" && feedIndex(releases, expected) < 0 && c.open(s.now()) >= feedRescan {
+			expected = "" // a few may be missed; go on from here
+		} else if !incomplete && expected != "" && feedIndex(releases, expected) < 0 {
 			*c.cursor() = headPage
 			if e = save(feedCatchingUp, false); e != nil {
 				return e
@@ -252,11 +299,18 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 			return finish()
 		}
 
-		if offset > 0 && size > 1 && (releases[0].ID == c.head || headPage.tail != "" && feedIndex(releases, c.head) >= 0) {
-			// The newest release again, so many places further back: this indexer has
-			// no older pages, and what a gap has lost it can't give any more.
-			return finish()
+		if offset > 0 && size > 1 && samePage(before, releases) {
+			same++
+		} else {
+			same = 0
 		}
+		if offset > 0 && size > 1 && (releases[0].ID == c.head || headPage.tail != "" && feedIndex(releases, c.head) >= 0 || same >= min(2, limit-1)) {
+			// The newest release again, so many places further back, or the page before,
+			// twice so that no shift looks like it: this indexer has no older ones, and
+			// what a gap has lost it can't give any more.
+			return giveUp()
+		}
+		before = releases
 		oldPage := true
 		// A page entirely older than the previous sync can close a gap
 		// whose target was deleted. Finish a pending historical walk first.
@@ -316,6 +370,9 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 			headPage = tail
 			previous := c.head
 			c.head = releases[0].ID
+			if over && feedIndex(releases, c.target) < 0 {
+				return giveUp()
+			}
 			if previous != "" {
 				switch i := feedIndex(releases, previous); {
 				case i >= 0:
@@ -351,10 +408,23 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 		*c.cursor() = tail
 		offset, expected = end, ""
 	}
-	if c.started == 0 {
-		c.started = s.now().Unix()
-	}
 	return save(feedCatchingUp, false)
+}
+
+// samePage reports a page with mostly the releases of the one before it, although it
+// stands further back. New posts move only a few rows from one page to the next.
+func samePage(before, page []core.Release) bool {
+	ids := make(map[string]bool, len(before))
+	for _, r := range before {
+		ids[r.ID] = true
+	}
+	again := 0
+	for _, r := range page {
+		if ids[r.ID] {
+			again++
+		}
+	}
+	return again*2 > len(page)
 }
 
 func feedIndex(releases []core.Release, id string) int {

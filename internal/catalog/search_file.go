@@ -266,16 +266,18 @@ func (c *Catalog) openSearchFile(ctx context.Context) error {
 		return err
 	}
 	if ix.State().Ready {
+		// Front to back, before its parts are read one by one: what is in memory lies
+		// scattered in it, and from a slow disk that alone took twenty seconds. The
+		// first searches find the rest of it there, too.
+		if err := ix.ReadThrough(ctx); err != nil && ctx.Err() == nil {
+			c.log.Info("search: could not read the file of names ahead", "err", err)
+		}
 		if err = c.resumeSearchFile(ctx, ix); err == nil {
 			f.index.Store(ix)
 			f.saved = time.Now()
 			f.lap.wanted = true // what was written while nobody looked
 			f.answersNow()
 			c.log.Info("search: the file of names is open", "titles", ix.Snapshot().Len(), "file_mb", ix.Size()>>20, "took", time.Since(began).Round(time.Millisecond))
-			// So that the first searches do not wait for a slow disk at each of its pages.
-			if err := ix.ReadThrough(ctx); err != nil && ctx.Err() == nil {
-				c.log.Info("search: could not read the file of names ahead", "err", err)
-			}
 			return nil
 		}
 		if ctx.Err() != nil {

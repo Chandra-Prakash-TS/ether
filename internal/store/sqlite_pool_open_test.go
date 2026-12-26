@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -192,4 +194,125 @@ func TestAConnectionIsReadyBesideLongReads(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// An opening that has handed its connection over is none any more, though its goroutine
+// has not ended yet: whoever comes in between has one opened.
+func TestAnOpeningThatHandedOverIsNotWaitedFor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for name, left := range map[string]bool{"to its caller": false, "to nobody, and somebody took it": true} {
+			pool, _ := newTestConns(3)
+			long, err := pool.take(t.Context(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answers, begun := slowDisk(pool)
+			ctx, cancel := context.WithCancel(t.Context())
+			taken := make(chan *sqliteConn, 1)
+			go func() {
+				conn, _ := pool.take(ctx, false)
+				taken <- conn
+			}()
+			synctest.Wait()
+			// The goroutine stands before its last step.
+			pool.mu.Lock()
+			pool.opening[&connWaiter{}] = func() {}
+			pool.mu.Unlock()
+			if left {
+				cancel()
+				<-taken
+			}
+			answers <- struct{}{}
+			synctest.Wait()
+			second := (*sqliteConn)(nil)
+			if left {
+				if second, err = pool.take(t.Context(), false); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				second = <-taken
+			}
+			next := make(chan *sqliteConn, 1)
+			go func() {
+				conn, _ := pool.take(t.Context(), false)
+				next <- conn
+			}()
+			synctest.Wait()
+			if n := begun.Load(); n != 2 {
+				t.Errorf("handed %s: %d connections were opened, want one for the caller who came then, too", name, n)
+				_ = pool.put(second, true)
+				second = nil
+			} else {
+				answers <- struct{}{}
+			}
+			_ = pool.put(<-next, true)
+			if second != nil {
+				_ = pool.put(second, true)
+			}
+			_ = pool.put(long, true)
+			cancel()
+		}
+	})
+}
+
+// Whoever waits has a connection coming, always: one is idle or being opened for each
+// caller in the line, or the pool has all it may have.
+func TestEveryCallerInTheLineHasAConnectionComing(t *testing.T) {
+	for seed := range uint64(40) {
+		synctest.Test(t, func(t *testing.T) {
+			pool, _ := newTestConns(3 + int(seed%5))
+			quick := pool.open
+			var mu sync.Mutex
+			rng := rand.New(rand.NewPCG(seed, 1))
+			pick := func(n int) int { mu.Lock(); defer mu.Unlock(); return rng.IntN(n) }
+			pool.open = func(ctx context.Context) (*sqliteConn, error) {
+				select {
+				case <-time.After(time.Duration(pick(40)) * time.Millisecond):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+				if pick(5) == 0 {
+					return nil, errors.New("not this time")
+				}
+				return quick(ctx)
+			}
+			check := func() {
+				pool.mu.Lock()
+				defer pool.mu.Unlock()
+				if waiting, coming := pool.waiting.Len(), len(pool.idle)+pool.coming; waiting > coming && pool.live < pool.capacity || pool.coming < 0 || pool.live > pool.capacity {
+					t.Errorf("seed %d: %d wait, %d idle, %d being opened, %d of %d places", seed, waiting, len(pool.idle), pool.coming, pool.live, pool.capacity)
+				}
+			}
+			var callers sync.WaitGroup
+			for range 60 {
+				callers.Go(func() {
+					time.Sleep(time.Duration(pick(200)) * time.Millisecond)
+					ctx, cancel := context.WithTimeout(t.Context(), time.Duration(1+pick(80))*time.Millisecond)
+					defer cancel()
+					if pick(3) == 0 {
+						ctx = t.Context() // This one waits however long it takes.
+					}
+					check()
+					conn, err := pool.take(ctx, pick(8) == 0)
+					check()
+					if err != nil {
+						return
+					}
+					time.Sleep(time.Duration(pick(60)) * time.Millisecond)
+					_ = pool.put(conn, pick(10) != 0)
+					check()
+				})
+			}
+			callers.Wait()
+			synctest.Wait()
+			time.Sleep(time.Second)
+			check()
+			if held, waiting := poolState(pool); held != 0 || waiting != 0 || pool.coming != 0 {
+				t.Errorf("seed %d: %d held, %d wait, %d being opened after everybody has left", seed, held, waiting, pool.coming)
+			}
+			if err := pool.close(); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

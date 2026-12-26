@@ -155,6 +155,8 @@ type sqliteConn struct {
 	setupWarned bool
 	// idleSince is when the read/write pool got the connection back.
 	idleSince time.Time
+	// coming says that sqliteConns.coming still counts it.
+	coming bool
 	// late holds statements closed after their checkout gave the connection
 	// back. Its next holder finalizes them: until then nothing else may
 	// touch the native handle, which SQLite opens without its own mutex.

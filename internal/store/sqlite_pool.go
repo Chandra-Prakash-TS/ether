@@ -190,6 +190,11 @@ type sqliteConns struct {
 	opening map[*connWaiter]context.CancelFunc
 	opened  chan struct{}
 	closed  bool
+	// coming counts the openings whose connection is still to be handed over, set aside or
+	// given up. It changes in the same hold of mu as that, so that this always holds: no
+	// more callers wait than connections are idle or coming, or the pool is full. Those in
+	// opening are there a moment longer.
+	coming int
 	// relying is how many people wait for one of those that was begun for somebody else.
 	relying atomic.Int32
 	// own counts the store's own work on a connection of this pool, which close ends
@@ -383,12 +388,14 @@ func (p *sqliteConns) beginOpening(w *connWaiter, entry *list.Element, first fun
 		p.opening = map[*connWaiter]context.CancelFunc{}
 	}
 	p.opening[w] = cancel
+	p.coming++
 	go func() {
 		defer p.openingEnded(w)
 		conn, err := p.open(openCtx)
 		cancel()
 		if err != nil {
 			p.mu.Lock()
+			p.coming--
 			if !w.out {
 				p.takeWaiter(entry)
 				w.err = err
@@ -401,10 +408,12 @@ func (p *sqliteConns) beginOpening(w *connWaiter, entry *list.Element, first fun
 		}
 		p.mu.Lock()
 		if !w.out {
+			p.coming--
 			p.takeWaiter(entry).ready <- conn
 			p.mu.Unlock()
 			return
 		}
+		conn.coming = true // until put has it
 		p.mu.Unlock()
 		// While it opened it read the schema: a WAL that this held may be truncated now.
 		_ = p.put(conn, true)
@@ -420,13 +429,13 @@ const sqliteAheadConns = 2
 // unclaimedLocked is how many connections are idle or being opened beyond those that
 // somebody waits for already.
 func (p *sqliteConns) unclaimedLocked() int {
-	return len(p.idle) + len(p.opening) - p.waiting.Len()
+	return len(p.idle) + p.coming - p.waiting.Len()
 }
 
 // openAheadLocked opens what sqliteAheadConns asks for. One that fails is tried again with
 // the next checkout.
 func (p *sqliteConns) openAheadLocked() {
-	if p.closed || p.live-len(p.idle)-len(p.opening) < sqliteKeptConns {
+	if p.closed || p.live-len(p.idle)-p.coming < sqliteKeptConns {
 		return
 	}
 	for p.live < p.capacity && p.unclaimedLocked() < sqliteAheadConns {
@@ -521,6 +530,10 @@ func (p *sqliteConns) takeBack(conn *sqliteConn, keep bool) error {
 	conn.reading.Store(nil)
 	now := time.Now()
 	p.mu.Lock()
+	if conn.coming {
+		conn.coming = false
+		p.coming--
+	}
 	if !keep || p.closed || conn.mmapSuspended != p.suspendMmap.Load() {
 		p.dropLocked()
 		p.mu.Unlock()

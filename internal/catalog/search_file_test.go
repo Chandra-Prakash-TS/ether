@@ -527,6 +527,68 @@ func TestSearchDoesNotWaitForANewFile(t *testing.T) {
 	}
 }
 
+// A new file begins with a line in the database. Where somebody writes for long, whoever
+// searches is answered without the file, and doesn't wait until they are done.
+func TestSearchDoesNotWaitForWhoeverWrites(t *testing.T) {
+	for _, onDisk := range []bool{true, false} {
+		t.Run(fmt.Sprintf("on disk %v", onDisk), func(t *testing.T) {
+			db := store.OpenTest(t)
+			if store.DialectOf(db) == store.SQLite {
+				var err error // the one in memory has a single connection
+				if db, err = store.OpenPath(t.Context(), filepath.Join(t.TempDir(), "ether.db")); err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+			}
+			var opts []Option
+			if onDisk {
+				opts = append(opts, WithSearchFile(t.TempDir(), ""))
+			}
+			c, err := New(db, nil, config.Catalog{}, nil, opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if err := c.upsertMany(t.Context(), []core.Title{{Key: movie(1), Type: core.TypeMovie, Title: "Pine", Released: time.Unix(1_000_000_000, 0)}}, upsertOpts{detail: true, browsable: true}); err != nil {
+				t.Fatal(err)
+			}
+			writer, err := db.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer writer.Rollback()
+			if _, err := writer.ExecContext(t.Context(), `UPDATE catalog_titles SET popularity=7`); err != nil {
+				t.Fatal(err)
+			}
+			search := func() bool {
+				t.Helper()
+				ctx := core.WithSearchLocalOnly(t.Context())
+				_, handled, err := c.StoredRootSearchPage(ctx, "pine", []core.MediaType{core.TypeMovie}, []core.Filter{{Type: core.TypeMovie}}, core.SearchPageOrder{}, 0, 5, nil, nil, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return handled
+			}
+			for range 2 {
+				if search() {
+					t.Fatal("answered from a file that cannot be there yet")
+				}
+			}
+			found, err := c.Search(core.WithSearchLocalOnly(t.Context()), "pine", []core.MediaType{core.TypeMovie}, 5)
+			if err != nil || len(found) != 1 {
+				t.Errorf("%d titles are found without it, %v", len(found), err)
+			}
+			if err := writer.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			for !search() { // made as soon as that is over
+				c.searchFile.restUntil.Store(0)
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
+	}
+}
+
 // Somebody new is found at once with their title. That another has fewer credits, or
 // another name, the file learns in the lap that goes on while the server runs.
 func TestPeopleComeIntoTheFileWithTheirTitles(t *testing.T) {

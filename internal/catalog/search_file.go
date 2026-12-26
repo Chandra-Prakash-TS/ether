@@ -57,6 +57,8 @@ const (
 	// on a server that is syncing it is tried again soon, though not at once:
 	// while it waits it holds others up.
 	searchLockRest = 30 * time.Second
+	// searchWaitsForWriter is how long a search waits when a new file waits for the writer.
+	searchWaitsForWriter = time.Second
 )
 
 // searchNamesForm changes whenever searchWords, isSearchArticle or
@@ -84,6 +86,7 @@ type searchFile struct {
 
 	// opening ends when the file answers, or cannot. It is nil before the first try.
 	opening atomic.Pointer[chan struct{}]
+	answers sync.Mutex // one closes it
 
 	// doubtful are the titles, ascending, in which the file may be ahead of the database
 	// (readDoubtfulTitles), and nil when there are none.
@@ -168,10 +171,14 @@ func (c *Catalog) namesIndex(ctx context.Context) (*searchfile.Index, error) {
 	if ix := f.index.Load(); ix != nil {
 		return ix, nil
 	}
-	if f.closed {
+	if f.closed || time.Now().UnixNano() < f.restUntil.Load() {
 		return nil, nil
 	}
-	if err := c.openSearchFile(ctx); err != nil {
+	if err := c.openSearchFile(ctx); errors.Is(err, errSearchReaderBusy) && ctx.Err() == nil {
+		// As with a file: it is tried again later, and until then answered without it.
+		f.restUntil.Store(time.Now().Add(searchLockRest).UnixNano())
+		return nil, nil
+	} else if err != nil {
 		return nil, err
 	}
 	return f.index.Load(), nil
@@ -202,6 +209,8 @@ func (c *Catalog) OpenSearchFile() {
 
 // answersNow lets go of the searches that wait for the file.
 func (f *searchFile) answersNow() {
+	f.answers.Lock()
+	defer f.answers.Unlock()
 	if opening := f.opening.Load(); opening != nil {
 		select {
 		case <-*opening:
@@ -253,7 +262,7 @@ func (f *searchFile) nextRest() time.Duration {
 	return f.rest
 }
 
-// errSearchReaderBusy: PostgreSQL's writers did not let the registration in.
+// errSearchReaderBusy: somebody who writes did not let the registration in.
 var errSearchReaderBusy = errors.New("the database's writers did not let the search in")
 
 // openSearchFile opens the file if it goes on from where this database is, and
@@ -349,17 +358,26 @@ func newSearchWord() int64 { return rand.Int64N(1<<62) + 1 }
 // from before the first read, so what changes meanwhile is read again after it.
 func (c *Catalog) fillSearchFile(ctx context.Context, ix *searchfile.Index) error {
 	f := &c.searchFile
+	// This writes to the database. Whoever holds the writer for long keeps the file waiting,
+	// and not those who search: they are answered without it.
+	late := time.AfterFunc(searchWaitsForWriter, f.answersNow)
+	defer late.Stop()
+	registering, done := ctx, func() {}
+	if !f.onDisk { // it is made within the search
+		registering, done = context.WithTimeout(ctx, searchWaitsForWriter)
+	}
+	defer done()
 	day, err := c.databaseDay(ctx)
 	if err != nil {
 		return err
 	}
 	prefix := c.searchReaderPrefix()
-	if _, err := c.db.ExecContext(ctx, `DELETE FROM `+titleChangeConsumers+` WHERE substr(name,1,?)=?`, len(prefix), prefix); err != nil {
-		return err
+	if _, err := c.db.ExecContext(registering, `DELETE FROM `+titleChangeConsumers+` WHERE substr(name,1,?)=?`, len(prefix), prefix); err != nil {
+		return errors.Join(errSearchReaderBusy, err)
 	}
 	f.name = prefix + strconv.FormatInt(day, 10)
 	journal := &Mirror{db: c.db}
-	word, err := journal.RegisterTitleChanges(ctx, f.name)
+	word, err := journal.RegisterTitleChanges(registering, f.name)
 	if err != nil {
 		return errors.Join(errSearchReaderBusy, err)
 	}
@@ -367,9 +385,10 @@ func (c *Catalog) fillSearchFile(ctx context.Context, ix *searchfile.Index) erro
 	if err != nil {
 		return err
 	}
-	if _, err := c.db.ExecContext(ctx, `UPDATE `+titleChangeConsumers+` SET pos=? WHERE name=?`, position, f.name); err != nil {
-		return err
+	if _, err := c.db.ExecContext(registering, `UPDATE `+titleChangeConsumers+` SET pos=? WHERE name=?`, position, f.name); err != nil {
+		return errors.Join(errSearchReaderBusy, err)
 	}
+	late.Stop()
 	series, err := c.searchSeries(ctx, nil)
 	if err != nil {
 		return err

@@ -1065,9 +1065,9 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	resumeViewer, resumable := episodeResumeViewer(q.Filter.Group)
 	var items []core.Title
 	var found bool
-	if !q.NoTotal && !boundedTotal && !q.SortLastViewed && !played && !resumable && store.DialectOf(c.db) == store.SQLite {
+	if !q.NoTotal && !boundedTotal && !q.SortLastViewed && !played && !resumable {
 		order, index, front, back := c.episodeOrder(ctx, q)
-		if back = back && offset > total/2 && foundByWalking(total-offset, total) && core.ExactListingTotal(ctx) && !storedShowScoped(q.Filter); back {
+		if back = back && store.DialectOf(c.db) == store.SQLite && offset > total/2 && foundByWalking(total-offset, total) && core.ExactListingTotal(ctx) && !storedShowScoped(q.Filter); back {
 			items, found, err = c.lastEpisodes(ctx, q.Filter, index, order, offset, limit, total)
 		} else if order != "" && !(front && (afterKey != 0 || foundByWalking(offset+limit, total))) {
 			items, found, err = c.episodePageBySeries(ctx, q.Filter, order, offset, limit, total, total <= fewChildren)
@@ -1117,12 +1117,17 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		if err != nil {
 			return core.Page{}, err
 		}
+		from := "catalog_titles e" + c.arrIndexHint(q.Filter)
 		if rules, ok, err := c.episodesBySeries(ctx, q.Filter); err != nil {
 			return core.Page{}, err
 		} else if ok && sortsWholeList(q) {
 			where, args = strings.Join(append(rules.own, rules.show), " AND "), slices.Concat(rules.ownArgs, rules.showArgs)
+			if store.DialectOf(c.db) == store.Postgres {
+				from, args = c.episodesFromSeries(q.Filter, rules)
+				from, where = "(SELECT e.* FROM "+from+" OFFSET 0) e", "1=1"
+			}
 		}
-		items, err := c.browseSortTermPage(ctx, q, "e", "catalog_titles e"+c.arrIndexHint(q.Filter)+" JOIN catalog_titles t ON t.key=e.show_key", where, args, offset, limit)
+		items, err := c.browseSortTermPage(ctx, q, "e", from+" JOIN catalog_titles t ON t.key=e.show_key", where, args, offset, limit)
 		if q.NoTotal {
 			total = offset + len(items)
 		}
@@ -1823,7 +1828,7 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
 	var items []core.Title
 	var found bool
-	if !q.NoTotal && !boundedTotal && !q.SortLastViewed && q.Filter.Group == nil && store.DialectOf(c.db) == store.SQLite {
+	if !q.NoTotal && !boundedTotal && !q.SortLastViewed && q.Filter.Group == nil {
 		// Orders with an index find a page near either end at once by walking it. By
 		// date changed only the front: many seasons can have the oldest date.
 		var order, index string
@@ -1844,6 +1849,9 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 			back = indexed && q.Sort == core.SortTitle
 			front = back || indexed && q.Sort == core.SortUpdated && q.Desc
 		}
+		if store.DialectOf(c.db) == store.Postgres {
+			front, back = false, false // it doesn't walk
+		}
 		back = back && offset > total/2 && foundByWalking(total-offset, total) && core.ExactListingTotal(ctx)
 		if back && order != "" {
 			items, found, err = c.lastSeasons(ctx, q.Filter, index, order, offset, limit, total)
@@ -1860,13 +1868,16 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		if err != nil {
 			return core.Page{}, err
 		}
+		from := "catalog_titles s" + c.arrIndexHint(q.Filter)
 		if rules, ok, err := c.seasonsBySeries(ctx, q.Filter); err != nil {
 			return core.Page{}, err
+		} else if ok && sortsWholeList(q) && store.DialectOf(c.db) == store.Postgres {
+			from, where, args = seasonsFromSeries(rules.show), strings.Join(rules.own, " AND "), slices.Concat(rules.showArgs, rules.ownArgs)
 		} else if ok && sortsWholeList(q) && c.indexedBrowseSort(ctx, q, "s").index == "" {
 			where = strings.Join(rules.own, " AND ") + " AND s.show_key IN (SELECT t.key FROM catalog_titles t WHERE " + rules.show + ")"
 			args = slices.Concat(rules.ownArgs, rules.showArgs)
 		}
-		items, err := c.browseSortTermPage(ctx, q, "s", "catalog_titles s"+c.arrIndexHint(q.Filter)+" JOIN catalog_titles t ON t.key=s.show_key", where, args, offset, limit)
+		items, err := c.browseSortTermPage(ctx, q, "s", from+" JOIN catalog_titles t ON t.key=s.show_key", where, args, offset, limit)
 		if q.NoTotal {
 			total = offset + len(items)
 		}

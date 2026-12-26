@@ -165,9 +165,6 @@ func readTotal(t *testing.T, c *Catalog, query string, args []any) (total int) {
 // season gives, for every viewer and whatever episodes a series has stored.
 func TestSeasonTotalBySeriesIsTheCountedOne(t *testing.T) {
 	c, ctx := childLibrary(t)
-	if store.DialectOf(c.db) != store.SQLite {
-		t.Skip("PostgreSQL looks at each")
-	}
 	for name, viewer := range childViewers() {
 		viewer.Type = core.TypeSeason
 		where, args, err := c.storedSeasonsWhere(ctx, viewer, false)
@@ -190,9 +187,6 @@ func TestSeasonTotalBySeriesIsTheCountedOne(t *testing.T) {
 // genre, label or Plex rating of their own, and for those that have still to air.
 func TestEpisodeTotalOfAShareIsTheCountedOne(t *testing.T) {
 	c, ctx := childLibrary(t)
-	if store.DialectOf(c.db) != store.SQLite {
-		t.Skip("PostgreSQL looks at each")
-	}
 	for name, viewer := range childViewers() {
 		viewer.Type = core.TypeEpisode
 		rules := viewer

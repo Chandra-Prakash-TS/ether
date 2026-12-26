@@ -15,9 +15,6 @@ import (
 // series, in every order and for every viewer, wherever a page lies.
 func TestEpisodePagesBySeriesAreTheWholeList(t *testing.T) {
 	c, ctx := childLibrary(t)
-	if store.DialectOf(c.db) != store.SQLite {
-		t.Skip("PostgreSQL looks at each")
-	}
 	for _, query := range []string{
 		`UPDATE catalog_titles SET fetched_at=1000+key%3,rating=key%5,year=2000+key%4,runtime_sec=60*(key%6),sort_title='name '||(key%9) WHERE type='episode'`,
 		`UPDATE catalog_titles SET sort_title='series '||(key%7) WHERE type='show'`,
@@ -96,7 +93,7 @@ func TestEpisodePagesBySeriesAreTheWholeList(t *testing.T) {
 				if !slices.Equal(got, want) {
 					t.Errorf("%s by %s, long list:\n%v, want\n%v", name, order, got, want)
 				}
-				if back && len(want) > 9 {
+				if back && len(want) > 9 && store.DialectOf(c.db) == store.SQLite {
 					page, ok, err := c.lastEpisodes(plain, viewer, index, by, len(want)-9, 7, len(want))
 					if err != nil || !ok || !slices.Equal(titleKeys(page), want[len(want)-9:len(want)-2]) {
 						t.Errorf("%s by %s from the end: %v (%t, %v), want %v", name, order, titleKeys(page), ok, err, want[len(want)-9:])
@@ -110,9 +107,6 @@ func TestEpisodePagesBySeriesAreTheWholeList(t *testing.T) {
 // Neither a share by ratings nor a very narrow one makes a page ask episode by episode.
 func TestEpisodePagesDoNotAskEachEpisode(t *testing.T) {
 	c, ctx := childLibrary(t)
-	if store.DialectOf(c.db) != store.SQLite {
-		t.Skip("PostgreSQL looks at each")
-	}
 	policy := core.Filter{ExcludeContentRatings: []string{"TV-MA"}}
 	viewer := core.Filter{Type: core.TypeEpisode, ExcludeContentRatings: []string{"TV-MA"}, ChildVisibility: &policy}
 	rules, ok, err := c.episodesBySeries(ctx, viewer)

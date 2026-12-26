@@ -43,9 +43,6 @@ func titleKeys(titles []core.Title) []core.RatingKey {
 // page asks season by season.
 func TestSeasonPagesBySeriesAreTheWholeList(t *testing.T) {
 	c, ctx := childLibrary(t)
-	if store.DialectOf(c.db) != store.SQLite {
-		t.Skip("PostgreSQL looks at each")
-	}
 	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET fetched_at=1000+key%3,rating=key%5,year=2000+key%4 WHERE type='season'`); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +98,7 @@ func TestSeasonPagesBySeriesAreTheWholeList(t *testing.T) {
 			}
 			index := map[string]string{"s.sort_title, s.key": "catalog_season_title_page_asc", "s.sort_title DESC, s.key": "catalog_season_title_page_asc",
 				"s.season_added_ts DESC, s.key": "catalog_season_added_desc", "s.season_premiere_ts=0, s.season_premiere_ts, s.key DESC": "catalog_season_premiere_asc"}[order]
-			if len(want) > 9 && (index != "" || strings.HasPrefix(order, "s.key")) {
+			if store.DialectOf(c.db) == store.SQLite && len(want) > 9 && (index != "" || strings.HasPrefix(order, "s.key")) {
 				page, ok, err := c.lastSeasons(ctx, viewer, index, order, len(want)-9, 7, len(want))
 				if err != nil || !ok || !slices.Equal(titleKeys(page), want[len(want)-9:len(want)-2]) {
 					t.Errorf("%s by %s from the end: %v (%t, %v), want %v", name, order, titleKeys(page), ok, err, want[len(want)-9:])

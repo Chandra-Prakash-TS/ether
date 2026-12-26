@@ -36,12 +36,16 @@ func asksOnlyOf(alias string, conds ...string) bool {
 // series have none stored. Here own is about a season alone, and show about its series,
 // to be asked once. ok is false for rules that have to be asked season by season.
 func (c *Catalog) seasonsBySeries(ctx context.Context, f core.Filter) (rules childRules, ok bool, err error) {
-	if store.DialectOf(c.db) != store.SQLite || f.IncludeKeys != nil || f.SearchVisibility || ownedLibrarySource(f) {
+	if f.IncludeKeys != nil || f.SearchVisibility || ownedLibrarySource(f) {
 		return childRules{}, false, nil
 	}
-	series, ok := c.seriesWithEpisodes()
-	if !ok {
-		return childRules{}, false, nil
+	mirrored := "series.mirrored" // seasonsFromSeries
+	if store.DialectOf(c.db) == store.SQLite {
+		series, ok := c.seriesWithEpisodes()
+		if !ok {
+			return childRules{}, false, nil
+		}
+		mirrored = "s.show_key IN (" + series + ")"
 	}
 	if rules, err = c.storedSeasonRules(ctx, f, false); err != nil {
 		return childRules{}, false, err
@@ -50,7 +54,7 @@ func (c *Catalog) seasonsBySeries(ctx context.Context, f core.Filter) (rules chi
 	if at < 0 || !asksOnlyOf("s", rules.show) || !asksOnlyOf("t", rules.own...) {
 		return childRules{}, false, nil
 	}
-	rules.own[at] = "(CASE WHEN s.show_key IN (" + series + ") THEN " + rules.listable + " ELSE " + rules.listableAlone + " END)"
+	rules.own[at] = "(CASE WHEN " + mirrored + " THEN " + rules.listable + " ELSE " + rules.listableAlone + " END)"
 	rules.own = append([]string{"s.key>? AND s.key<?"}, rules.own...)
 	rules.ownArgs = append([]any{seasonKeyStart, seasonKeyEnd}, rules.ownArgs...)
 	rules.show = forManyTitles(rules.show)
@@ -63,10 +67,22 @@ func (c *Catalog) seasonTotalSQL(ctx context.Context, f core.Filter) (query stri
 	if err != nil || !ok {
 		return "", nil, false, err
 	}
+	if store.DialectOf(c.db) == store.Postgres {
+		return "SELECT COUNT(*) FROM " + seasonsFromSeries(rules.show) + " WHERE " + strings.Join(rules.own, " AND "), slices.Concat(rules.showArgs, rules.ownArgs), true, nil
+	}
 	query = "WITH seasons AS MATERIALIZED (SELECT s.show_key AS show_key, COUNT(*) AS n FROM catalog_titles s NOT INDEXED WHERE " +
 		strings.Join(rules.own, " AND ") + " GROUP BY s.show_key)" +
 		" SELECT COALESCE(SUM(seasons.n),0) FROM seasons CROSS JOIN catalog_titles t NOT INDEXED ON t.key=seasons.show_key WHERE " + rules.show
 	return query, append(slices.Clone(rules.ownArgs), rules.showArgs...), true, nil
+}
+
+// seasonsFromSeries are the seasons s of the series t that show admits. PostgreSQL takes
+// this form for a whole library: its planner expects that rules admit next to nothing,
+// and then asks a series again for each season. Here each is asked once, also whether it
+// has an episode stored, and its seasons are found by its key.
+func seasonsFromSeries(show string) string {
+	return "(SELECT t.key AS key, EXISTS (SELECT 1 FROM catalog_titles m WHERE m.show_key=t.key AND m.type='episode' LIMIT 1 OFFSET 0) AS mirrored FROM catalog_titles t WHERE " + show + " OFFSET 0) series" +
+		" CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE show_key=series.key AND show_key<>0 AND type='season' AND adult=0 OFFSET 0) s"
 }
 
 // fewChildren is how many seasons or episodes are best found from their series.
@@ -85,6 +101,10 @@ func (c *Catalog) seasonPageBySeries(ctx context.Context, f core.Filter, order s
 	if err != nil || !ok {
 		return nil, false, err
 	}
+	if store.DialectOf(c.db) == store.Postgres {
+		from, args := seasonsFromSeries(rules.show)+" WHERE "+strings.Join(rules.own, " AND "), slices.Concat(rules.showArgs, rules.ownArgs)
+		return c.childPageFrom(ctx, "s", from, args, order, offset, limit, total)
+	}
 	own, series := strings.Join(rules.own, " AND "), "(SELECT t.key FROM catalog_titles t WHERE "+rules.show+")"
 	from, args := "catalog_titles s NOT INDEXED WHERE s.show_key IN "+series+" AND "+own, slices.Concat(rules.showArgs, rules.ownArgs)
 	if children := c.indexedBy(titleChildrenIndex); few && children != "" {
@@ -100,7 +120,7 @@ func (c *Catalog) lastSeasons(ctx context.Context, f core.Filter, index, order s
 	if index != "" {
 		hint = c.indexedBy(index)
 	}
-	if hint == "" {
+	if hint == "" || store.DialectOf(c.db) == store.Postgres {
 		return nil, false, nil
 	}
 	where, args, err := c.storedSeasonsWhere(ctx, f, true)

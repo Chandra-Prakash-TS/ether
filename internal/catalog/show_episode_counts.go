@@ -82,7 +82,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 	if f.EpisodeShowKey != 0 {
 		show.IncludeKeys = []core.RatingKey{f.EpisodeShowKey}
 	}
-	if !c.histogramVisible(f.ChildVisibility) && (store.DialectOf(c.db) != store.SQLite || f.EpisodeShowKey != 0) {
+	if !c.histogramVisible(f.ChildVisibility) && f.EpisodeShowKey != 0 {
 		// The episodes of one series are soon asked themselves, sooner than
 		// those of the server are searched for facts of their own.
 		return 0, false, nil
@@ -145,7 +145,7 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 				member += " AND e.show_key=" + strconv.FormatInt(int64(f.EpisodeShowKey), 10)
 			}
 			known += ") + (SELECT COUNT(CASE WHEN " + allOf(vis) + " THEN 1 END)-COUNT(CASE WHEN " + allOf(counted) + " THEN 1 END)" +
-				" FROM (SELECT DISTINCT key FROM (" + own + ") named) own CROSS JOIN catalog_titles e NOT INDEXED ON e.key=own.key" +
+				" FROM (SELECT DISTINCT key FROM (" + own + ") named) own" + c.episodeByKeyJoin("own") +
 				c.episodeCountShowJoin("e") + " WHERE " + member + " AND " + where
 			bind = slices.Concat(bind, visArgs, countedArgs, ownArgs, args)
 		}
@@ -272,6 +272,14 @@ func (c *Catalog) countStoredEpisodesBySeries(ctx context.Context, f core.Filter
 		return 0, false, err
 	}
 	return max(total, 0), true, nil
+}
+
+// episodeByKeyJoin reads the title e of each key of a list.
+func (c *Catalog) episodeByKeyJoin(list string) string {
+	if store.DialectOf(c.db) == store.Postgres {
+		return " CROSS JOIN LATERAL (SELECT * FROM catalog_titles WHERE key=" + list + ".key LIMIT 1) e"
+	}
+	return " CROSS JOIN catalog_titles e NOT INDEXED ON e.key=" + list + ".key"
 }
 
 // allOf joins conditions of which there may be none.

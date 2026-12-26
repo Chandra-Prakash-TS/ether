@@ -16,7 +16,7 @@ import (
 // their own but what catalog_show_episode_ratings groups them by, so each such group is
 // asked once, and the few others as before. ok is false for other questions.
 func (c *Catalog) episodesBySeries(ctx context.Context, f core.Filter) (rules childRules, ok bool, err error) {
-	if store.DialectOf(c.db) != store.SQLite || f.EpisodeShowKey != 0 || f.IncludeKeys != nil || f.SearchVisibility || ownedLibrarySource(f) ||
+	if f.EpisodeShowKey != 0 || f.IncludeKeys != nil || f.SearchVisibility || ownedLibrarySource(f) ||
 		f.Group != nil && !unwatchedOnly(*f.Group) {
 		return childRules{}, false, nil
 	}
@@ -48,6 +48,34 @@ func (c *Catalog) episodesBySeries(ctx context.Context, f core.Filter) (rules ch
 	return rules, true, nil
 }
 
+// episodesFromSeries are the episodes e of rules (episodesBySeries) for PostgreSQL, found
+// from their series, or where a viewer's rules read more than a series, from the groups
+// of its episodes. Each is asked once. The episodes with facts of their own, which no
+// group tells, are asked themselves.
+func (c *Catalog) episodesFromSeries(f core.Filter, rules childRules) (from string, args []any) {
+	const stored = "SELECT * FROM catalog_titles WHERE type='episode' AND adult=0 AND "
+	own := " WHERE " + strings.Join(rules.own, " AND ")
+	if rules.seen == "" {
+		return "(SELECT t.key AS key FROM catalog_titles t WHERE " + rules.series + " OFFSET 0) series CROSS JOIN LATERAL (" + stored + "show_key=series.key OFFSET 0) e" + own,
+			slices.Concat(rules.seriesArgs, rules.ownArgs)
+	}
+	group, groupArgs := c.childVisibilityCondsOn(f.ChildVisibility, childCols{rating: "h.content_rating", rank: "h.rating_rank", collection: "h.collection_name"})
+	facts, factArgs := c.episodesWithOwnFacts(f.ChildVisibility)
+	from = "(SELECT h.show_key,h.content_rating,h.rating_rank,h.collection_name FROM catalog_show_episode_ratings h" + c.episodeCountShowJoin("h") +
+		" WHERE " + forManyTitles(allOf(group)) + " AND " + rules.series + " OFFSET 0) g CROSS JOIN LATERAL (" + stored +
+		"show_key=g.show_key AND content_rating=g.content_rating AND content_rating_rank=g.rating_rank AND collection_name=g.collection_name AND released_ts<>0 OFFSET 0) e" + own
+	args = slices.Concat(groupArgs, rules.seriesArgs, rules.ownArgs)
+	single := "SELECT key FROM catalog_titles WHERE type='episode' AND released_ts=0"
+	if facts != "" {
+		from += " AND NOT EXISTS (SELECT 1 FROM (" + facts + ") fact WHERE fact.key=e.key)"
+		args = append(args, factArgs...)
+		single += " UNION ALL " + facts
+	}
+	from = "(SELECT e.* FROM " + from + " UNION ALL SELECT e.* FROM (SELECT DISTINCT key FROM (" + single + ") singles OFFSET 0) single CROSS JOIN LATERAL (" +
+		stored + "key=single.key OFFSET 0) e" + own + " AND " + c.storedEpisodeShowProbe(rules.series+" AND "+forManyTitles(rules.seen)) + ") e"
+	return from, slices.Concat(args, factArgs, rules.ownArgs, rules.seriesArgs, rules.seenArgs)
+}
+
 // episodePageBySeries reads a page of the total episodes, in the order given, that a walk
 // one by one finds late: far down in the list, or for a viewer who may see few of them,
 // whose series are then the place to start.
@@ -55,6 +83,10 @@ func (c *Catalog) episodePageBySeries(ctx context.Context, f core.Filter, order 
 	rules, ok, err := c.episodesBySeries(ctx, f)
 	if err != nil || !ok {
 		return nil, false, err
+	}
+	if store.DialectOf(c.db) == store.Postgres {
+		from, args := c.episodesFromSeries(f, rules)
+		return c.childPageFrom(ctx, "e", from, args, order, offset, limit, total)
 	}
 	own := strings.Join(rules.own, " AND ")
 	from, args := "catalog_titles e NOT INDEXED WHERE "+own+" AND "+rules.show, slices.Concat(rules.ownArgs, rules.showArgs)
@@ -100,7 +132,7 @@ func (c *Catalog) episodeOrder(ctx context.Context, q core.BrowseQuery) (order, 
 	if len(q.SecondarySorts) == 0 {
 		index = c.episodeOrderIndexName(q)
 	}
-	front = index != "" && c.indexedBy(index) != ""
+	front = index != "" && (c.indexedBy(index) != "" || store.DialectOf(c.db) == store.Postgres)
 	return order, index, front, front && (q.Sort == core.SortTitle && !q.Desc || q.Sort == core.SortAdded)
 }
 
@@ -111,7 +143,7 @@ func (c *Catalog) lastEpisodes(ctx context.Context, f core.Filter, index, order 
 	if index != "" {
 		hint = c.indexedBy(index)
 	}
-	if hint == "" {
+	if hint == "" || store.DialectOf(c.db) == store.Postgres {
 		return nil, false, nil
 	}
 	where, args, err := c.storedEpisodesProbeWhere(ctx, f)

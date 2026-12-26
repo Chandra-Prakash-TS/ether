@@ -773,7 +773,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 		key, partial = rkey, slices.Clone(rank.partial)
 		cand.MarkPartial(partial)
 	}
-	if pageCacheable && !q.SortLastViewed && c.writeGen.Load() == gen {
+	if pageCacheable && !q.SortLastViewed && c.writeGen.Load() == gen && withoutLateCounts(items) {
 		cachedItems := make([]core.Title, len(items))
 		for i := range items {
 			cachedItems[i] = cloneTitle(items[i])

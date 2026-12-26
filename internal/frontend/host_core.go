@@ -625,6 +625,11 @@ func WithBoundedItemTotals(ctx context.Context) context.Context {
 	return core.WithBoundedItemTotals(ctx)
 }
 
+// UnwatchedCountsUntil tells how long a list waits for its numbers of unwatched episodes.
+func UnwatchedCountsUntil(ctx context.Context) (time.Time, bool) {
+	return core.UnwatchedCountsUntil(ctx)
+}
+
 // WithFirstPageItemTotal keeps the total of a listing's first page stable.
 func WithFirstPageItemTotal(ctx context.Context) context.Context {
 	return core.WithFirstPageItemTotal(ctx)

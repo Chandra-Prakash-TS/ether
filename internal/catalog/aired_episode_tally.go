@@ -165,7 +165,7 @@ func (c *Catalog) sharedEpisodeTallies(ctx context.Context, userID, asOf int64, 
 			rest = append(rest, show)
 		}
 	}
-	facts, err := c.showEpisodeFacts(ctx, time.Unix(asOf, 0), own)
+	facts, err := c.showEpisodeFacts(ctx, time.Unix(asOf, 0), own, false)
 	if err != nil {
 		return nil, err
 	}

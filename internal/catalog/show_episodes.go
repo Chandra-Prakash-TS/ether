@@ -30,9 +30,11 @@ type showEpisodes struct {
 	latest      int64 // the last release of an episode, 0 without one
 }
 
+const showEpisodesKept = 4096
+
 func newShowEpisodesCache() *lru.Cache[core.RatingKey, *showEpisodes] {
 	return lru.New(lru.Options[core.RatingKey, *showEpisodes]{
-		MaxEntries: 4096,
+		MaxEntries: showEpisodesKept,
 		MaxCost:    8 << 20,
 		Cost: func(_ core.RatingKey, e *showEpisodes) int64 {
 			return 256 + int64(len(e.counts.bySeason))*80 + int64(len(e.tally))*32
@@ -42,7 +44,8 @@ func newShowEpisodesCache() *lru.Cache[core.RatingKey, *showEpisodes] {
 
 // showEpisodeFacts returns the facts of shows at now. It returns nil on a
 // database that has no versions yet: callers read the episodes themselves.
-func (c *Catalog) showEpisodeFacts(ctx context.Context, now time.Time, shows []core.RatingKey) (map[core.RatingKey]*showEpisodes, error) {
+// seasonRows asks for what airedShowSnapshot.seasonRows tells, too.
+func (c *Catalog) showEpisodeFacts(ctx context.Context, now time.Time, shows []core.RatingKey, seasonRows bool) (map[core.RatingKey]*showEpisodes, error) {
 	if c.showEpisodes == nil || len(shows) == 0 {
 		return nil, nil
 	}
@@ -74,7 +77,7 @@ func (c *Catalog) showEpisodeFacts(ctx context.Context, now time.Time, shows []c
 			continue
 		}
 		e, ok := c.showEpisodes.Get(show)
-		if !ok || e.table != versions[0] || e.version != versions[show] || second < e.from || second >= e.until {
+		if !ok || e.table != versions[0] || e.version != versions[show] || second < e.from || second >= e.until || seasonRows && !e.counts.seasonRows {
 			e = nil
 			missing = append(missing, show)
 		}
@@ -84,7 +87,7 @@ func (c *Catalog) showEpisodeFacts(ctx context.Context, now time.Time, shows []c
 	if len(missing) == 0 {
 		return facts, nil
 	}
-	counts, err := c.queryAiredCounts(ctx, reader, now, missing)
+	counts, err := c.queryAiredCounts(ctx, reader, now, missing, seasonRows)
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +95,7 @@ func (c *Catalog) showEpisodeFacts(ctx context.Context, now time.Time, shows []c
 		total, found := counts.shows[show]
 		facts[show] = &showEpisodes{
 			table: versions[0], version: versions[show], from: math.MinInt64, until: math.MaxInt64,
-			counts: airedShowSnapshot{total: total, found: found, bySeason: map[int]seasonAired{}}, tally: map[int]int{},
+			counts: airedShowSnapshot{total: total, found: found, bySeason: map[int]seasonAired{}, seasonRows: seasonRows}, tally: map[int]int{},
 		}
 	}
 	for id, season := range counts.seasons {

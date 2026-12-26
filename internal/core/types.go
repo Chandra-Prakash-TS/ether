@@ -126,6 +126,10 @@ type Title struct {
 	// AwaitingEpisodeRelease marks a metadata-only episode in a client listing.
 	AwaitingEpisodeRelease bool `json:"-"`
 
+	// CountsLate marks a series on a card whose numbers of seasons and episodes were not
+	// there in time (WithCardCounts). It has none, and no reader keeps it.
+	CountsLate bool `json:"-"`
+
 	// Season summary counts are provisional until the episode mirror commits.
 	SeasonSummaryOnly         bool `json:"-"`
 	SeasonSummaryEpisodeCount int  `json:"-"`

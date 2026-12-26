@@ -447,6 +447,7 @@ type Catalog struct {
 	titleUnionGates  *lru.Cache[titleUnionCountKey, titleUnionGate]
 	browseBoundary   browseBoundaryMemo
 	showEpisodes     *lru.Cache[core.RatingKey, *showEpisodes]
+	lateCounts       lateCounts
 	// showVersionsAbsent is when the database was last found without versions.
 	showVersionsAbsent time.Time
 	browseShuffles     map[string]browseShuffle

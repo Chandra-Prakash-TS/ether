@@ -521,6 +521,9 @@ func (c *Catalog) rememberStoredSnapshot(ctx context.Context, gen uint64, minute
 		snapshot.mu.Lock()
 		defer snapshot.mu.Unlock()
 		for _, st := range items {
+			if st.t.CountsLate {
+				continue
+			}
 			if prior, ok := snapshot.titles[st.t.Key]; !ok || st.metaKnown && !prior.metaKnown {
 				st.t = cloneTitle(st.t)
 				snapshot.titles[st.t.Key] = st
@@ -589,7 +592,7 @@ func (c *Catalog) ClearTitleSnapshots() {
 // minute. The caller holds cacheMu. A later hydrate must not replace it:
 // a background browse can read a credit row another writer just changed.
 func (c *Catalog) putSnapshotLocked(key core.RatingKey, gen uint64, minute int64, st storedTitle) {
-	if !cacheStoredTitle(key.Kind()) {
+	if !cacheStoredTitle(key.Kind()) || st.t.CountsLate {
 		return
 	}
 	if c.titleCache == nil {

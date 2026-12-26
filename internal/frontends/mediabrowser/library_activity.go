@@ -12,6 +12,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/ids"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/paging"
+	"github.com/braedonsaunders/ether/internal/frontend/kit/responseexpiry"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 )
@@ -525,19 +526,40 @@ func (i *instance) noteLocalUnplayedCounts(r *http.Request, viewer *frontend.Vie
 		return r
 	}
 	var keys, waiting []frontend.RatingKey
+	counts := unplayedCounts{absent: map[frontend.RatingKey]bool{}}
 	for _, title := range titles {
-		if title.Type == "show" || title.Type == "season" {
+		if title.CountsLate {
+			// Its episodes are still being counted, and the badge needs them, too.
+			counts.absent[title.Key] = true
+		} else if title.Type == "show" || title.Type == "season" {
 			keys, waiting = append(keys, title.Key), append(waiting, title.Waiting...)
 		}
 	}
-	if len(keys) == 0 {
+	if len(keys) == 0 && len(counts.absent) == 0 {
 		return r
 	}
-	n, err := local.LocalUnplayedCounts(r.Context(), viewer, keys)
-	if err != nil {
-		return r
+	n := map[frontend.RatingKey]int{}
+	if len(keys) > 0 {
+		ctx, cancel := r.Context(), context.CancelFunc(func() {})
+		if until, ok := frontend.UnwatchedCountsUntil(ctx); ok {
+			ctx, cancel = context.WithDeadline(ctx, until)
+		}
+		found, err := local.LocalUnplayedCounts(ctx, viewer, keys)
+		late := ctx.Err() != nil && r.Context().Err() == nil
+		cancel()
+		switch {
+		case err == nil:
+			n = found
+		case late:
+			// The list goes out without the badges and is not kept so.
+			if e := responseexpiry.From(r.Context()); e != nil {
+				e.Limit(responseexpiry.Never)
+			}
+		case len(counts.absent) == 0:
+			return r
+		}
 	}
-	counts := unplayedCounts{n: n, absent: map[frontend.RatingKey]bool{}}
+	counts.n = n
 	for _, key := range keys {
 		if _, ok := n[key]; !ok {
 			counts.absent[key] = true

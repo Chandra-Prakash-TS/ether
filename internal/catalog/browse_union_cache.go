@@ -250,7 +250,7 @@ func (c *Catalog) cachedBoundedTitleUnionPage(ctx context.Context, q core.Browse
 		return cloneTitleUnionPage(entry.page), nil
 	}
 	page, err := c.readTitleUnionPage(ctx, q, plan)
-	if err == nil && page.TotalExact && c.titleUnionCacheCurrent(ctx, plan, countKey, key.gate) {
+	if err == nil && page.TotalExact && withoutLateCounts(page.Items) && c.titleUnionCacheCurrent(ctx, plan, countKey, key.gate) {
 		c.cacheMu.Lock()
 		c.browseCache.Add(pageKey, cachedBrowse{page: cloneTitleUnionPage(page), gen: countKey.stamp.catalogue})
 		c.cacheMu.Unlock()
@@ -318,7 +318,7 @@ func (c *Catalog) rememberTitleUnion(ctx context.Context, plan titleUnionPlan, c
 			c.titleUnionRanks.Add(*windowKey, window)
 		}
 	}
-	if pageKey != "" {
+	if pageKey != "" && withoutLateCounts(page.Items) {
 		c.browseCache.Add(pageKey, cachedBrowse{page: cloneTitleUnionPage(page), gen: countKey.stamp.catalogue})
 	}
 }

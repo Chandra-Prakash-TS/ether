@@ -353,15 +353,16 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 	}
 	if fields["datecreated"] {
 		if _, ok := item["DateCreated"]; !ok {
-			if added := title.DateAdded(time.Now()); !added.IsZero() {
+			if added := title.DateAdded(time.Now()); !added.IsZero() && !title.CountsLate {
 				item["DateCreated"] = wireTime(added)
 			}
 		}
 	}
-	if fields["childcount"] {
+	// The numbers of a series that are still being counted are left out, never 0.
+	if fields["childcount"] && !title.CountsLate {
 		setMissing(item, "ChildCount", title.ChildCount)
 	}
-	if fields["recursiveitemcount"] {
+	if fields["recursiveitemcount"] && !title.CountsLate {
 		setMissing(item, "RecursiveItemCount", title.LeafCount)
 	}
 	if sources, ok := item["MediaSources"].([]any); ok {

@@ -227,6 +227,9 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 		// still bounds both stages if the client cancels or sets a deadline.
 		ctx, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
+		if mediaBrowserItems(surface, r.URL.Path) {
+			ctx = core.WithCardCounts(ctx, cardCountsPatience)
+		}
 		handler.ServeHTTP(w, r.WithContext(ctx))
 		if outcome, ok := ctx.Value(catalogueOutcomeKey{}).(*catalogueOutcome); ok {
 			switch {
@@ -348,6 +351,18 @@ func catalogueDeadlineRoute(surface string, r *http.Request) bool {
 func mediaBrowserCataloguePath(surface, path string) string {
 	path = strings.TrimPrefix(strings.ToLower(path), "/"+surface+"/")
 	return strings.TrimPrefix(path, "/")
+}
+
+// cardCountsPatience is how long a list of Jellyfin's and Emby's apps waits for the
+// numbers on its cards. Both take a series without them.
+var cardCountsPatience = 3 * time.Second
+
+func mediaBrowserItems(surface, path string) bool {
+	if surface != "jellyfin" && surface != "emby" {
+		return false
+	}
+	path = mediaBrowserCataloguePath(surface, path)
+	return path == "items" || strings.HasPrefix(path, "users/") && strings.HasSuffix(path, "/items")
 }
 
 func jellyfinReadLeaseRoute(path string) bool {

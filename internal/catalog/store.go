@@ -612,9 +612,12 @@ func (c *Catalog) readTitleFactRowsAt(ctx context.Context, now time.Time, items 
 	if set&factAirAdded != 0 {
 		// Where all of them are known, the query has less to do.
 		var containers []core.RatingKey
+		late := false
 		for _, arg := range keys {
 			key, _ := arg.(int64)
-			if at := idx[core.RatingKey(key)]; len(at) > 0 && (items[at[0]].Type == core.TypeShow || items[at[0]].Type == core.TypeSeason) {
+			if at := idx[core.RatingKey(key)]; len(at) > 0 && items[at[0]].CountsLate {
+				late = true // its episodes would have to be read now
+			} else if len(at) > 0 && (items[at[0]].Type == core.TypeShow || items[at[0]].Type == core.TypeSeason) {
 				containers = append(containers, core.RatingKey(key))
 			}
 		}
@@ -622,10 +625,24 @@ func (c *Catalog) readTitleFactRowsAt(ctx context.Context, now time.Time, items 
 		if err != nil {
 			return err
 		}
+		if late && len(rest) > 0 {
+			times, err := readAirAddedTimes(ctx, c.metadataReader(ctx), c.airAddedProjection(), rest, now)
+			if err != nil {
+				return err
+			}
+			for _, key := range rest {
+				aired[key] = times[key]
+			}
+			rest = nil
+		}
 		if len(rest) == 0 {
 			set &^= factAirAdded
 			for show, date := range aired {
-				if err := visit(titleFactRow{key: show, tag: "air_added", a: strconv.FormatInt(date.Unix(), 10)}); err != nil {
+				stamp := ""
+				if !date.IsZero() {
+					stamp = strconv.FormatInt(date.Unix(), 10)
+				}
+				if err := visit(titleFactRow{key: show, tag: "air_added", a: stamp}); err != nil {
 					return err
 				}
 			}

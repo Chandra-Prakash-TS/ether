@@ -23,9 +23,9 @@ import (
 // which no disk does, and one that doesn't is broken off. What isn't in memory stays, and so
 // does what is too large to go in a moment from there (dropPages).
 const (
-	// dropHold is how long the drop itself may take, and dropPageCost what a page is
-	// reckoned at until this machine has dropped something.
-	dropHold     = 600 * time.Millisecond
+	// dropHold is how long a turn may hold the writer, with the pass before the drop, and
+	// dropPageCost what dropping a page is reckoned at until this machine has done it.
+	dropHold     = 800 * time.Millisecond
 	dropPageCost = 15 * time.Microsecond
 	// Before that nothing larger than dropFirstPages goes while something smaller can.
 	dropFirstPages = 8000
@@ -141,15 +141,15 @@ func (r *dropRegistry) stays(o droppedObject, pages int, why string) {
 	r.tries[o.name()] = try
 }
 
-// most is how many pages go in dropHold.
-func (r *dropRegistry) most() int {
+// most is how many pages go in left: the pass before the drop has to end in it as well.
+func (r *dropRegistry) most(left time.Duration) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cost := r.page
 	if cost == 0 {
 		cost = dropPageCost
 	}
-	return int(dropHold / cost)
+	return int((left - dropPassBase) / (cost + dropPassPage))
 }
 
 func (r *dropRegistry) went(pages int, took time.Duration) {
@@ -214,44 +214,15 @@ func treePages(ctx context.Context, q queryer, name string) ([]int64, error) {
 	if err := q.QueryRowContext(ctx, `SELECT rootpage FROM main.sqlite_schema WHERE name=? COLLATE NOCASE AND rootpage<>0`, name).Scan(&root); err != nil {
 		return nil, err
 	}
-	children := func(n int64) ([]int64, error) {
-		var page []byte
-		if err := q.QueryRowContext(ctx, `SELECT data FROM sqlite_dbpage WHERE pgno=?`, n).Scan(&page); err != nil {
-			return nil, err
-		}
-		if len(page) < 512 {
-			return nil, errTreePage
-		}
-		switch page[0] {
-		case 0x0a, 0x0d:
-			return nil, nil // a leaf
-		case 0x02, 0x05:
-		default:
-			return nil, errTreePage
-		}
-		cells := int(binary.BigEndian.Uint16(page[3:]))
-		if 12+2*cells > len(page) {
-			return nil, errTreePage
-		}
-		out := make([]int64, 0, cells+1)
-		for i := range cells {
-			at := int(binary.BigEndian.Uint16(page[12+2*i:]))
-			if at+4 > len(page) {
-				return nil, errTreePage
-			}
-			out = append(out, int64(binary.BigEndian.Uint32(page[at:])))
-		}
-		return append(out, int64(binary.BigEndian.Uint32(page[8:]))), nil
-	}
 	pages, level := []int64{root}, []int64{root}
 	for range 20 {
 		// The tree is balanced: if the first of a level is a leaf, all are.
-		below, err := children(level[0])
+		below, err := childPages(ctx, q, level[0])
 		if err != nil || below == nil {
 			return pages, err
 		}
 		for _, n := range level[1:] {
-			more, err := children(n)
+			more, err := childPages(ctx, q, n)
 			if err != nil {
 				return nil, err
 			}
@@ -262,17 +233,79 @@ func treePages(ctx context.Context, q queryer, name string) ([]int64, error) {
 	return nil, errTreePage
 }
 
-// mapPages lists the pages in which SQLite keeps what each of pages is for. A file that gives
-// its space back has them, one for some eight hundred pages, and freeing a page writes its
-// own. No reading of an index touches them: with the pages of an index all over a large file
-// they were thousands of accesses that only the drop made.
-func mapPages(ctx context.Context, q queryer, pages []int64) ([]int64, error) {
-	var head []byte
-	if err := q.QueryRowContext(ctx, `SELECT data FROM sqlite_dbpage WHERE pgno=1`).Scan(&head); err != nil {
+func databasePage(ctx context.Context, q queryer, n int64) (page []byte, err error) {
+	err = q.QueryRowContext(ctx, `SELECT data FROM sqlite_dbpage WHERE pgno=?`, n).Scan(&page)
+	if err == nil && len(page) < 512 {
+		err = errTreePage
+	}
+	return page, err
+}
+
+// childPages lists the pages below page n of a b-tree, none if it is a leaf.
+func childPages(ctx context.Context, q queryer, n int64) ([]int64, error) {
+	page, err := databasePage(ctx, q, n)
+	if err != nil {
 		return nil, err
 	}
-	if len(head) < 512 {
+	switch page[0] {
+	case 0x0a, 0x0d:
+		return nil, nil
+	case 0x02, 0x05:
+	default:
 		return nil, errTreePage
+	}
+	cells := int(binary.BigEndian.Uint16(page[3:]))
+	if 12+2*cells > len(page) {
+		return nil, errTreePage
+	}
+	out := make([]int64, 0, cells+1)
+	for i := range cells {
+		at := int(binary.BigEndian.Uint16(page[12+2*i:]))
+		if at+4 > len(page) {
+			return nil, errTreePage
+		}
+		out = append(out, int64(binary.BigEndian.Uint32(page[at:])))
+	}
+	return append(out, int64(binary.BigEndian.Uint32(page[8:]))), nil
+}
+
+// movedRoots lists the pages that dropping so many b-trees visits of others: in a file that
+// gives its space back the b-tree with the last root moves to the place of the one that goes,
+// and the map says of each page below that root where it hangs.
+func movedRoots(ctx context.Context, q queryer, trees int) ([]int64, error) {
+	head, err := databasePage(ctx, q, 1)
+	if err != nil {
+		return nil, err
+	}
+	last := int64(binary.BigEndian.Uint32(head[52:]))
+	var out []int64
+	for n := last; n > 2 && n >= last-int64(trees); n-- {
+		below, err := childPages(ctx, q, n)
+		if errors.Is(err, errTreePage) {
+			continue // a page of the map
+		}
+		if err != nil {
+			return nil, err
+		}
+		below = append(below, n)
+		maps, err := mapPages(ctx, q, below)
+		if err != nil {
+			return nil, err
+		}
+		out = append(append(out, n), maps...)
+	}
+	return out, nil
+}
+
+// mapPages lists the pages in which SQLite keeps what each of pages is for. A file that gives
+// its space back has them, one for some eight hundred pages, and freeing a page writes its
+// own. Those of the pages that long values spill into are left out: in an index they are few.
+// No reading of an index touches them: with the pages of an index all over a large file
+// they were thousands of accesses that only the drop made.
+func mapPages(ctx context.Context, q queryer, pages []int64) ([]int64, error) {
+	head, err := databasePage(ctx, q, 1)
+	if err != nil {
+		return nil, err
 	}
 	if binary.BigEndian.Uint32(head[52:]) == 0 {
 		return nil, nil // it doesn't give space back
@@ -325,7 +358,12 @@ func (d readyDrop) inMemory(ctx context.Context, q queryer) (bool, error) {
 	pass, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	began := time.Now()
-	if err := readAll(pass, q, d.maps); err != nil {
+	// Which one moves changes with every drop.
+	moved, err := movedRoots(pass, q, len(d.trees))
+	if err == nil {
+		err = readAll(pass, q, append(moved, d.maps...))
+	}
+	if err != nil {
 		if pass.Err() != nil {
 			return false, ctx.Err()
 		}
@@ -349,6 +387,7 @@ type readyDrop struct {
 	trees []string
 	maps  []int64 // mapPages
 	pages int     // all of them
+	small bool    // so few that the drop may read them itself
 }
 
 // fetch reads what dropping o visits. ready is false if o has to stay for now, or if first
@@ -372,16 +411,31 @@ func (r *dropRegistry) fetch(ctx context.Context, db *sql.DB, o droppedObject, f
 	if drop.maps, err = mapPages(ctx, db, pages); err != nil {
 		return drop, false, err
 	}
-	pages = append(pages, drop.maps...)
+	moved, err := movedRoots(ctx, db, len(drop.trees)+1)
+	if err != nil {
+		return drop, false, err
+	}
+	pages = append(append(pages, drop.maps...), moved...)
 	if drop.pages = len(pages); first && drop.pages > dropFirstPages && r.unmeasured() {
 		return drop, false, nil
 	}
-	if drop.pages > r.most() {
+	if drop.pages > r.most(dropHold) {
 		r.stays(o, drop.pages, "it is too large to go in a moment")
 		return drop, false, nil
 	}
 	if drop.pages <= dropAnyPages {
-		return drop, true, nil
+		few := 0
+		for _, tree := range drop.trees {
+			var n int
+			// Long values spill into pages that were not counted.
+			if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM dbstat WHERE name=? LIMIT ?)`, tree, 2*dropAnyPages+1).Scan(&n); err != nil {
+				return drop, false, err
+			}
+			few += n
+		}
+		if drop.small = few <= 2*dropAnyPages; drop.small {
+			return drop, true, nil
+		}
 	}
 	if err := readPages(ctx, db, pages); err != nil {
 		return drop, false, err
@@ -434,15 +488,16 @@ func dropEmpty(ctx context.Context, db *sql.DB, objects []droppedObject) (bool, 
 	})
 }
 
-// gather reads the first of objects that can go, as many as fit in a turn.
-func (r *dropRegistry) gather(ctx context.Context, db *sql.DB, objects []droppedObject, alone, first bool) (ready []readyDrop, err error) {
+// gather reads the first of objects that can go, as many as fit in a turn. more says that it
+// has ended before it had looked at all.
+func (r *dropRegistry) gather(ctx context.Context, db *sql.DB, objects []droppedObject, alone, first bool) (ready []readyDrop, more bool, err error) {
 	began, pages := time.Now(), 0
-	for _, o := range objects {
+	for i, o := range objects {
 		if !alone && r.rests(ctx, db, o) {
 			continue
 		}
-		if len(ready) > 0 && (time.Since(began) > schemaReadAhead || pages >= r.most()) {
-			break
+		if i > 0 && time.Since(began) > schemaReadAhead || len(ready) > 0 && pages >= r.most(dropHold) {
+			return ready, true, nil
 		}
 		if alone {
 			ready = append(ready, readyDrop{droppedObject: o})
@@ -450,7 +505,7 @@ func (r *dropRegistry) gather(ctx context.Context, db *sql.DB, objects []dropped
 		}
 		drop, ok, err := r.fetch(ctx, db, o, first)
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		}
 		if err != nil {
 			// Whatever it is, the drop would have to read it.
@@ -463,12 +518,12 @@ func (r *dropRegistry) gather(ctx context.Context, db *sql.DB, objects []dropped
 			pages += drop.pages
 		}
 	}
-	return ready, nil
+	return ready, false, nil
 }
 
 // dropTurn drops the first of objects in one turn, as many as fit in it, and reports how
-// many. Those that have to stay for now it passes over; with 0 none can go.
-func dropTurn(ctx context.Context, db *sql.DB, objects []droppedObject) (dropped int, err error) {
+// many. Those that have to stay for now it passes over; with 0 and not more none can go.
+func dropTurn(ctx context.Context, db *sql.DB, objects []droppedObject) (dropped int, more bool, err error) {
 	g := gateOfDB(ctx, db)
 	r := &dropRegistry{}
 	if g != nil {
@@ -476,19 +531,19 @@ func dropTurn(ctx context.Context, db *sql.DB, objects []droppedObject) (dropped
 	}
 	alone := ctx.Value(onlineAloneKey{}) != nil && !r.tested()
 	if !alone && snapshotUnderWay(ctx, db) {
-		return 0, errOnlinePutOff
+		return 0, false, errOnlinePutOff
 	}
 	if !alone {
 		if err := r.rest(ctx); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
-	ready, err := r.gather(ctx, db, objects, alone, true)
-	if err == nil && len(ready) == 0 && !alone && r.unmeasured() {
-		ready, err = r.gather(ctx, db, objects, alone, false)
+	ready, more, err := r.gather(ctx, db, objects, alone, true)
+	if err == nil && len(ready) == 0 && !more && !alone && r.unmeasured() {
+		ready, more, err = r.gather(ctx, db, objects, alone, false)
 	}
 	if err != nil || len(ready) == 0 {
-		return 0, err
+		return 0, more, err
 	}
 	var stay []readyDrop
 	var began time.Time
@@ -496,11 +551,11 @@ func dropTurn(ctx context.Context, db *sql.DB, objects []droppedObject) (dropped
 		dropped, stay = 0, nil
 		began = time.Now()
 		for i, o := range ready {
-			if i > 0 && time.Since(began)+time.Duration(o.pages)*dropPageCost > dropHold {
+			if i > 0 && o.pages > r.most(dropHold-time.Since(began)) {
 				break
 			}
 			// The writer may have been long in coming.
-			if o.pages > dropAnyPages {
+			if !alone && !o.small {
 				if still, err := o.inMemory(ctx, tx); ctx.Err() != nil {
 					return false, ctx.Err()
 				} else if err != nil || !still || r.isCold(o.droppedObject) {
@@ -509,6 +564,8 @@ func dropTurn(ctx context.Context, db *sql.DB, objects []droppedObject) (dropped
 				}
 			}
 			now := time.Now()
+			// Should it take long all the same, those who save wait for it, and none fails.
+			g.extendHeld(now.Add(maintenanceHold))
 			if _, err := tx.ExecContext(ctx, o.statement()); err != nil {
 				return false, err
 			}
@@ -518,13 +575,13 @@ func dropTurn(ctx context.Context, db *sql.DB, objects []droppedObject) (dropped
 		return true, nil
 	})
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	r.held(ctx, db, time.Since(began))
 	for _, o := range stay {
 		r.stays(o.droppedObject, o.pages, "it doesn't stay in memory")
 	}
-	return dropped, nil
+	return dropped, more, nil
 }
 
 // dropOrLeave drops an index of a table that stays in use. One that can't go in a moment is
@@ -539,7 +596,7 @@ func dropOrLeave(ctx context.Context, db *sql.DB, name string) (left bool, err e
 	if err != nil {
 		return false, err
 	}
-	if n, err := dropTurn(ctx, db, []droppedObject{o}); err != nil || n != 0 {
+	if n, _, err := dropTurn(ctx, db, []droppedObject{o}); err != nil || n != 0 {
 		return false, err
 	}
 	if g := gateOfDB(ctx, db); g != nil && g.drops.triedTwice(o) {

@@ -1454,7 +1454,7 @@ func retireBatch(ctx context.Context, db *sql.DB, table string) (bool, error) {
 		return false, errOnlinePutOff
 	}
 	indexes := objects[:len(objects)-1]
-	if n, err := dropTurn(ctx, db, indexes); err != nil || n != 0 {
+	if n, more, err := dropTurn(ctx, db, indexes); err != nil || n != 0 || more {
 		return false, err
 	}
 	rows, err := db.QueryContext(ctx, `SELECT name,wr FROM pragma_table_list WHERE schema='main' AND (name=? AND type='table'
@@ -1484,8 +1484,10 @@ func retireBatch(ctx context.Context, db *sql.DB, table string) (bool, error) {
 			return false, err
 		}
 	}
-	if n, err := dropTurn(ctx, db, objects[len(indexes):]); err != nil || n != 0 {
-		return n != 0 && len(indexes) == 0, err
+	if len(indexes) == 0 { // or it would take them along, and nobody has looked at them
+		if n, _, err := dropTurn(ctx, db, objects); err != nil || n != 0 {
+			return n != 0, err
+		}
 	}
 	for _, part := range parts {
 		if none, err := part.turn(ctx, db, 1); err != nil || !none {
@@ -1548,10 +1550,15 @@ func (t emptiedTable) turn(ctx context.Context, db *sql.DB, least int) (few bool
 	})
 }
 
+// emptyReadAhead is how long the reading before a turn may take.
+const emptyReadAhead = 2 * time.Second
+
 // readAhead reads the rows of the next turn and what the indexes that are left say of them,
 // so that the turn finds it in memory. What can't be read like that the turn reads itself:
 // it is short whatever a row costs.
 func (t emptiedTable) readAhead(ctx context.Context, db *sql.DB, key string, limit int) {
+	ctx, cancel := context.WithTimeout(ctx, emptyReadAhead)
+	defer cancel()
 	table := `main.` + quoteIdent(t.name)
 	var n sql.NullInt64
 	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT `+key+` FROM `+table+` NOT INDEXED ORDER BY `+key+` LIMIT ?)`, limit).Scan(&n)
@@ -1564,7 +1571,10 @@ func (t emptiedTable) readAhead(ctx context.Context, db *sql.DB, key string, lim
 		if err != nil {
 			return
 		}
-		var same []string
+		var same, own []string
+		for _, column := range strings.Split(key, ",") { // or each row would find all of its kind
+			own = append(own, `x.`+column+` IS r.`+column)
+		}
 		for rows.Next() {
 			var column string
 			if rows.Scan(&column) != nil || column == "" {
@@ -1577,8 +1587,8 @@ func (t emptiedTable) readAhead(ctx context.Context, db *sql.DB, key string, lim
 		if rows.Close() != nil || len(same) == 0 {
 			continue
 		}
-		_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT * FROM `+table+` NOT INDEXED ORDER BY `+key+` LIMIT ?) r CROSS JOIN `+
-			table+` x INDEXED BY `+quoteIdent(index.name)+` ON `+strings.Join(same, ` AND `), limit).Scan(&n)
+		_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT `+key+`,* FROM `+table+` NOT INDEXED ORDER BY `+key+` LIMIT ?) r CROSS JOIN `+
+			table+` x INDEXED BY `+quoteIdent(index.name)+` ON `+strings.Join(append(same, own...), ` AND `), limit).Scan(&n)
 	}
 }
 

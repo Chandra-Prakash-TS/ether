@@ -310,8 +310,8 @@ func (p *onlineUpgrade) groupTurn(ctx context.Context, db *sql.DB) (bool, error)
 	if len(drops) == 0 {
 		return false, nil
 	}
-	n, err := dropTurn(ctx, db, drops)
-	return n != 0, err
+	n, more, err := dropTurn(ctx, db, drops)
+	return n != 0 || more, err
 }
 
 // ungroup ends the grouping: one of the steps cannot be done, and some may have

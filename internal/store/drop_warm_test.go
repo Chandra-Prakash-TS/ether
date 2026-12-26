@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/binary"
 	"errors"
 	"os"
@@ -166,7 +167,7 @@ INSERT INTO stopped WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	gateOfDB(ctx, db).drops.cold = func(string) bool { cancel(); return false }
-	if n, err := dropTurn(ctx, db, []droppedObject{{table: "stopped", index: "stopped_a"}}); n != 0 || !errors.Is(err, context.Canceled) {
+	if n, _, err := dropTurn(ctx, db, []droppedObject{{table: "stopped", index: "stopped_a"}}); n != 0 || !errors.Is(err, context.Canceled) {
 		t.Errorf("dropped %d, %v", n, err)
 	}
 	if there, err := sqliteIndexExists(t.Context(), db, "stopped_a"); err != nil || !there {
@@ -184,27 +185,42 @@ func TestTheReadingBeforeADropMissesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	// The index grows with the table, so its pages lie all over the file.
-	if _, err := db.ExecContext(ctx, `CREATE TABLE spread(id INTEGER PRIMARY KEY, a TEXT, b BLOB); CREATE INDEX spread_a ON spread(a,id);
-INSERT INTO spread WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<40000) SELECT i,'name '||(i*7919%40009),randomblob(700) FROM n`); err != nil {
+	// The first index lies all over the file. So does the last one, which has the last root:
+	// it moves when an index is dropped.
+	if _, err := db.ExecContext(ctx, `CREATE TABLE near(id INTEGER PRIMARY KEY, a TEXT); CREATE INDEX near_a ON near(a);
+CREATE TABLE spread(id INTEGER PRIMARY KEY, a TEXT, b BLOB); CREATE INDEX spread_a ON spread(a,id); CREATE INDEX spread_last ON spread(a,id,a,a,a,a,a,a,a,a,a,a,a,a,a);
+INSERT INTO near WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<20000) SELECT i,'name '||i FROM n;
+INSERT INTO spread WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60000) SELECT i,'name '||(i*7919%60013),randomblob(1500) FROM n`); err != nil {
 		t.Fatal(err)
 	}
+	for _, index := range []droppedObject{{table: "near", index: "near_a"}, {table: "spread", index: "spread_a"}} {
+		changedByDrop(t, db, path, index)
+	}
+}
+
+func changedByDrop(t *testing.T, db *sql.DB, path string, index droppedObject) {
+	t.Helper()
+	ctx := t.Context()
 	if err := CheckpointFull(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	drop, ready, err := gateOfDB(ctx, db).drops.fetch(ctx, db, droppedObject{table: "spread", index: "spread_a"}, false)
-	if err != nil || !ready || len(drop.maps) < 5 {
+	drop, ready, err := gateOfDB(ctx, db).drops.fetch(ctx, db, index, false)
+	if err != nil || !ready || len(drop.maps) == 0 {
 		t.Fatalf("read %t with %d pages of the map, %v", ready, len(drop.maps), err)
 	}
-	pages, err := treePages(ctx, db, "spread_a")
+	pages, err := treePages(ctx, db, index.index)
 	if err != nil {
 		t.Fatal(err)
 	}
 	read := map[uint32]bool{}
-	for _, n := range append(pages, drop.maps...) {
+	moved, err := movedRoots(ctx, db, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range slices.Concat(pages, drop.maps, moved) {
 		read[uint32(n)] = true
 	}
-	if n, err := dropTurn(ctx, db, []droppedObject{drop.droppedObject}); err != nil || n != 1 {
+	if n, _, err := dropTurn(ctx, db, []droppedObject{drop.droppedObject}); err != nil || n != 1 {
 		t.Fatalf("dropped %d, %v", n, err)
 	}
 	wal, err := os.ReadFile(path + "-wal")
@@ -224,7 +240,41 @@ INSERT INTO spread WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n 
 	if maps < len(drop.maps) {
 		t.Errorf("the drop wrote %d pages of the map, and %d were read for it", maps, len(drop.maps))
 	}
-	if len(missed) > 15 {
-		t.Errorf("the drop changed %d pages that nobody had read before", len(missed))
+	if len(missed) > 3 { // the first page and one or two of the schema
+		t.Errorf("dropping %s changed %d pages that nobody had read before", index.index, len(missed))
+	}
+}
+
+// Reading the rows of a turn ahead finds of each index what it says of these rows, and not of
+// all that have the same value.
+func TestReadingRowsAheadFindsOnlyThem(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "ether.db")
+	stop := AccountSQLiteWork(path)
+	defer stop()
+	db, err := OpenPath(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE of_kinds(id INTEGER PRIMARY KEY, kind INTEGER, a TEXT); CREATE INDEX of_kinds_kind ON of_kinds(kind);
+CREATE TABLE of_kinds_by_key(a TEXT, b INTEGER, kind INTEGER, PRIMARY KEY(a,b)) WITHOUT ROWID; CREATE INDEX of_kinds_by_key_kind ON of_kinds_by_key(kind);
+INSERT INTO of_kinds WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<60000) SELECT i,i%2,'name '||i FROM n;
+INSERT INTO of_kinds_by_key SELECT a,id,kind FROM of_kinds`); err != nil {
+		t.Fatal(err)
+	}
+	emptiedTable{name: "of_kinds"}.readAhead(ctx, db, "rowid", 64)
+	emptiedTable{name: "of_kinds_by_key", withoutRowID: true}.readAhead(ctx, db, `"a","b"`, 64)
+	read := 0
+	for statement, work := range SQLiteWork(path) {
+		if strings.Contains(statement, "INDEXED BY") && strings.Contains(statement, "of_kinds") {
+			read++
+			if work.Pages > 1500 {
+				t.Errorf("%d pages for 64 rows: %s", work.Pages, statement)
+			}
+		}
+	}
+	if read != 2 {
+		t.Errorf("read ahead of %d indexes, want 2", read)
 	}
 }

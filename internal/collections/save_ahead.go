@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/networkindex"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -13,15 +14,6 @@ import (
 // readAheadFrom is how many members make a list a large one. A smaller one is saved in a
 // moment however slow the disk is.
 const readAheadFrom = 50
-
-// titlesOfList is what a save reads of every title of the list: when it was released, and
-// when it could first be seen at home or was first broadcast.
-var titlesOfList = []string{
-	`SELECT SUM(t.content_rating_rank+t.browsable+t.release_known+t.released_ts+t.adult+t.year+t.popularity+t.rating)
-		FROM json_each(?) k CROSS JOIN catalog_titles t ON t.key=k.value`,
-	`SELECT SUM(h.checked+h.earliest_ts) FROM json_each(?) k CROSS JOIN catalog_home_release h ON h.key=k.value`,
-	`SELECT SUM(a.aired_at) FROM json_each(?) k CROSS JOIN catalog_show_aired a ON a.key=k.value`,
-}
 
 // readAhead reads what saving keys as the list id will read, before the save begins. A list
 // is saved in one piece, so that nobody ever sees half of it. With some thousand titles on a
@@ -57,9 +49,7 @@ func (s *Service) readAhead(ctx context.Context, id int64, keys []core.RatingKey
 			series = append(series, key)
 		}
 	}
-	for _, query := range titlesOfList {
-		store.ReadPages(ctx, s.db, query, titles)
-	}
+	catalog.ReadAheadOfList(ctx, s.db, titles)
 	store.ReadPages(ctx, s.db, `SELECT COUNT(*) FROM json_each(?) k CROSS JOIN collections_members m INDEXED BY collections_members_title ON m.key=k.value`, changed)
 	networkindex.ReadAhead(ctx, s.db, series)
 	return len(changed)

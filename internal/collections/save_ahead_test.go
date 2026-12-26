@@ -112,9 +112,9 @@ func TestALongListIsReadBeforeItIsWritten(t *testing.T) {
 	defer made.Close()
 	counted, stats := store.WithQueryStats(ctx)
 	save(&Service{db: made, now: time.Now}, counted, list(4))
-	for _, query := range titlesOfList {
-		if !slices.ContainsFunc(stats.Statements(), func(s store.StatementStat) bool { return strings.Contains(s.SQL, query) }) {
-			t.Errorf("not read before the save: %s", query)
+	for _, table := range []string{"catalog_titles", "catalog_home_release", "catalog_show_aired"} {
+		if !slices.ContainsFunc(stats.Statements(), func(s store.StatementStat) bool { return strings.Contains(s.SQL, "k CROSS JOIN "+table+" ") }) {
+			t.Errorf("not read before the save: %s", table)
 		}
 	}
 }

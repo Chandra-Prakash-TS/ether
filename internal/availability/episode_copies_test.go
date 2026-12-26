@@ -541,6 +541,12 @@ func TestAWaitingEpisodeIsNotCountedAndABegunOneStays(t *testing.T) {
 			}
 		}
 	}
+	if _, err := x.svc.PagingFilter(core.WithCatalogViewer(ctx, &core.User{ID: 10}), core.Filter{Type: core.TypeMovie}); err != nil {
+		t.Fatal(err)
+	}
+	if _, asked := x.svc.begun[10]; asked {
+		t.Error("looked for begun episodes for a list that has none")
+	}
 	count(7, 2)
 	count(8, 1)
 	// Who has begun what is remembered for some seconds, and for both checks alike.

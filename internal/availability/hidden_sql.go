@@ -248,8 +248,12 @@ func (s *Service) pagingFilterFor(ctx context.Context, f core.Filter, input disc
 		}
 		if showGate && (input.tvFeed || input.searchesForEpisodes) {
 			f.EpisodeGateCutoff = input.episodeGateCutoff.Unix()
-			if begun := s.begunWaiting(ctx, input); len(begun) > 0 && (f.Type == "" || f.Type == core.TypeEpisode) {
-				f.AvailabilityKeepKeys = append(slices.Clone(f.AvailabilityKeepKeys), begun...)
+			// Finding them reads the title of all that the viewer watched in three months: not
+			// for a list or a count that has no episodes.
+			if f.Type == "" || f.Type == core.TypeEpisode {
+				if begun := s.begunWaiting(ctx, input); len(begun) > 0 {
+					f.AvailabilityKeepKeys = append(slices.Clone(f.AvailabilityKeepKeys), begun...)
+				}
 			}
 		}
 		return f, nil

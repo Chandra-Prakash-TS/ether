@@ -28,7 +28,9 @@ type creditMatch struct {
 	kinds  []creditRole
 	most   float64 // the score if every place in the cast is the best one
 	score  float64
-	placed bool // score is known
+	placed bool    // score is known
+	gain   float64 // what it has more because somebody has watched the title
+	sure   bool    // or, without this, may have at most
 }
 
 type creditRole struct{ kind, role string }
@@ -204,16 +206,44 @@ func (c *Catalog) placeCredits(ctx context.Context, m *creditMatches, hits []*cr
 // credits (storedSearchScored).
 const creditAffinity = 0.0006
 
-// firstCredits returns the titles by people that can be among the first prefix
-// of a page, or all with prefix 0, and whose score can reach floor. admit asks which of some titles the viewer
-// may see.
-func (c *Catalog) firstCredits(ctx context.Context, m *creditMatches, prefix int, floor float64, admit func([]uint32, func(uint32)) error) ([]creditMatch, error) {
+func watchedGain(affinity int) float64 {
+	switch affinity {
+	case core.AffinityViewer:
+		return creditAffinity
+	case core.AffinityServer:
+		return creditAffinity / 2
+	}
+	return 0
+}
+
+// reach is the score on a page that a credit with score has at least, and at most
+// (joinCredits).
+func (m *creditMatch) reach(score float64) (least, most float64) {
+	_, _, _, ceiling := personSearchBand(m.tier)
+	if most = min(score+m.gain, ceiling); m.sure {
+		return most, most
+	}
+	return min(score, ceiling), most
+}
+
+// firstCredits returns the titles by people that can be among the first prefix of a page,
+// or all with prefix 0, and whose score can reach floor. out tells of titles the viewer
+// certainly may not see, and admit asks the database about others.
+//
+// To ask is the dearest: it takes a title's row, and what the rules of a child read beside
+// it. The place in the cast is one read, and with it the score is known. So the places are
+// read first, until it is certain which titles would be the first ones if the viewer may see
+// them all, and only these are asked about. For each one that is hidden another one follows.
+// watched gives what some titles gain because somebody has watched them. Without it each may
+// gain the most.
+func (c *Catalog) firstCredits(ctx context.Context, m *creditMatches, prefix int, floor float64, watched func([]*creditMatch), out func(uint32) bool, admit func([]uint32, func(uint32)) error) ([]creditMatch, error) {
 	if m == nil || len(m.hits) == 0 {
 		return nil, nil
 	}
 	waiting := make([]*creditMatch, 0, len(m.hits))
 	for i := range m.hits {
-		if m.hits[i].most+creditAffinity >= floor {
+		if !out(m.hits[i].ord) {
+			m.hits[i].gain, m.hits[i].sure = creditAffinity, false
 			waiting = append(waiting, &m.hits[i])
 		}
 	}
@@ -222,34 +252,78 @@ func (c *Catalog) firstCredits(ctx context.Context, m *creditMatches, prefix int
 	if prefix > 0 {
 		width = prefix + matchWindowSlack
 	}
-	var out []creditMatch
-	for len(waiting) > 0 {
-		next := waiting[:min(width, len(waiting))]
-		waiting = waiting[len(next):]
+	var placed []*creditMatch // not asked about yet
+	var found []creditMatch
+	// bar is the score to beat for the first prefix, as long as nobody of placed is hidden.
+	bar := func() float64 {
+		if prefix <= 0 || len(found)+len(placed) < prefix {
+			return floor
+		}
+		scores := make([]float64, 0, len(found)+len(placed))
+		for i := range found {
+			least, _ := found[i].reach(found[i].score)
+			scores = append(scores, least)
+		}
+		for _, hit := range placed {
+			least, _ := hit.reach(hit.score)
+			scores = append(scores, least)
+		}
+		slices.Sort(scores)
+		return max(floor, scores[len(scores)-prefix])
+	}
+	// take moves those of from whose score can reach the bar, at most n, to the result.
+	take := func(from *[]*creditMatch, n int, score func(*creditMatch) float64) (taken []*creditMatch) {
+		least := bar()
+		*from = slices.DeleteFunc(*from, func(hit *creditMatch) bool {
+			_, most := hit.reach(score(hit))
+			if most < least || len(taken) == n {
+				return false
+			}
+			taken = append(taken, hit)
+			return true
+		})
+		return taken
+	}
+	for {
+		next := take(&waiting, width, func(hit *creditMatch) float64 { return hit.most })
+		if len(next) > 0 {
+			if err := c.placeCredits(ctx, m, slices.DeleteFunc(slices.Clone(next), func(hit *creditMatch) bool { return hit.placed })); err != nil {
+				return nil, err
+			}
+			placed = append(placed, next...)
+			if prefix > 0 {
+				width = creditsNextAtOnce
+			}
+			continue
+		}
+		ask := take(&placed, len(placed), func(hit *creditMatch) float64 { return hit.score })
+		if len(ask) == 0 {
+			return found, nil
+		}
+		if unknown := slices.DeleteFunc(slices.Clone(ask), func(hit *creditMatch) bool { return hit.sure }); watched != nil && len(unknown) > 0 {
+			watched(unknown)
+			placed = append(placed, ask...)
+			continue
+		}
 		admitted := map[uint32]bool{}
-		ords := make([]uint32, len(next))
-		for i, hit := range next {
+		ords := make([]uint32, len(ask))
+		for i, hit := range ask {
 			ords[i] = hit.ord
 		}
 		if err := admit(ords, func(ord uint32) { admitted[ord] = true }); err != nil {
 			return nil, err
 		}
-		next = slices.DeleteFunc(slices.Clone(next), func(hit *creditMatch) bool { return !admitted[hit.ord] })
-		if err := c.placeCredits(ctx, m, slices.DeleteFunc(slices.Clone(next), func(hit *creditMatch) bool { return hit.placed })); err != nil {
-			return nil, err
-		}
-		for _, hit := range next {
-			out = append(out, *hit)
-		}
-		if prefix > 0 && len(out) >= prefix && len(waiting) > 0 {
-			slices.SortFunc(out, func(a, b creditMatch) int { return cmp.Compare(b.score, a.score) })
-			if out[prefix-1].score > waiting[0].most+creditAffinity {
-				break
+		for _, hit := range ask {
+			if admitted[hit.ord] {
+				found = append(found, *hit)
 			}
 		}
 	}
-	return out, nil
 }
+
+// creditsNextAtOnce is how many places are read at once after the first page of them: the
+// fewer, the fewer in vain.
+const creditsNextAtOnce = 16
 
 // creditSource gives credits to a statement as credit_ranks.
 func (c *Catalog) creditSource(m *creditMatches, hits []creditMatch) (string, []any, error) {
@@ -319,12 +393,7 @@ func (m *titleMatches) joinCredits(found []core.TitleSearchKey, people []creditM
 	for _, credit := range people {
 		_, _, _, ceiling := personSearchBand(credit.tier)
 		key, score := core.RatingKey(m.snapshot.Key(credit.ord)), credit.score
-		switch watched[key] {
-		case core.AffinityViewer:
-			score += creditAffinity
-		case core.AffinityServer:
-			score += creditAffinity / 2
-		}
+		score += watchedGain(watched[key])
 		score = min(score, ceiling)
 		if i, ok := at[key]; ok {
 			ranks[i].score = max(ranks[i].score, score)

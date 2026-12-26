@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -357,7 +358,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 			found = matches.searchKeys(hits)
 		}
 		var err error
-		if credited, err = c.firstCredits(ctx, credits, window, creditFloor(found, window), admit); err != nil {
+		if credited, err = c.firstCredits(ctx, credits, window, creditFloor(found, window), nil, viewer.out, admit); err != nil {
 			return err
 		}
 		source, err := c.rankSource(append(found, given...))
@@ -457,18 +458,24 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		if err != nil {
 			return nil, true, err
 		}
-		people, err := c.firstCredits(ctx, credits, window, creditFloor(found, window), admit)
+		// What a viewer has watched goes before its equals.
+		watched := map[core.RatingKey]int{}
+		gain := func(credits []*creditMatch) {
+			affinity := core.SearchAffinity(ctx)
+			if affinity != nil && core.CatalogViewerID(ctx) > 0 {
+				keys := make([]core.RatingKey, len(credits))
+				for i, credit := range credits {
+					keys[i] = core.RatingKey(matches.snapshot.Key(credit.ord))
+				}
+				maps.Copy(watched, affinity(ctx, keys))
+			}
+			for _, credit := range credits {
+				credit.gain, credit.sure = watchedGain(watched[core.RatingKey(matches.snapshot.Key(credit.ord))]), true
+			}
+		}
+		people, err := c.firstCredits(ctx, credits, window, creditFloor(found, window), gain, viewer.out, admit)
 		if err != nil {
 			return nil, true, err
-		}
-		// What a viewer has watched goes before its equals.
-		var watched map[core.RatingKey]int
-		if affinity := core.SearchAffinity(ctx); affinity != nil && len(people) > 0 && core.CatalogViewerID(ctx) > 0 {
-			keys := make([]core.RatingKey, len(people))
-			for i, credit := range people {
-				keys[i] = core.RatingKey(matches.snapshot.Key(credit.ord))
-			}
-			watched = affinity(ctx, keys)
 		}
 		ranks := matches.joinCredits(found, people, watched)
 		slices.SortFunc(ranks, compareRootSearchRank)

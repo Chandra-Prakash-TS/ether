@@ -1069,8 +1069,16 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		order, index, front, back := c.episodeOrder(ctx, q)
 		if back = back && store.DialectOf(c.db) == store.SQLite && offset > total/2 && foundByWalking(total-offset, total) && core.ExactListingTotal(ctx) && !storedShowScoped(q.Filter); back {
 			items, found, err = c.lastEpisodes(ctx, q.Filter, index, order, offset, limit, total)
-		} else if order != "" && !(front && (afterKey != 0 || foundByWalking(offset+limit, total))) {
-			items, found, err = c.episodePageBySeries(ctx, q.Filter, order, offset, limit, total, total <= fewChildren)
+		} else {
+			walked := front && (afterKey != 0 || foundByWalking(offset+limit, total))
+			if walked && afterKey == 0 && q.Sort == core.SortReleased && len(q.SortTerms) == 0 && len(q.SecondarySorts) == 0 &&
+				q.Filter.EpisodeShowKey == 0 && q.Filter.IncludeKeys == nil && store.DialectOf(c.db) == store.Postgres {
+				items, found, err = c.firstEpisodesByDate(ctx, q, offset, limit, episodeDateWalk)
+				walked = found
+			}
+			if err == nil && order != "" && !walked {
+				items, found, err = c.episodePageBySeries(ctx, q.Filter, order, offset, limit, total, total <= fewChildren)
+			}
 		}
 		if err != nil {
 			return core.Page{}, err

@@ -54,6 +54,7 @@ func TestEpisodePagesBySeriesAreTheWholeList(t *testing.T) {
 				"e.content_rating_rank=0, e.content_rating_rank, e.key": {Sort: core.SortContentRating},
 				"e.released_ts DESC, e.key":                             {Sort: core.SortAdded, Desc: true},
 				"e.released_ts=0, e.released_ts, e.key DESC":            {Sort: core.SortReleased},
+				"e.released_ts=0, e.released_ts DESC, e.key":            {Sort: core.SortReleased, Desc: true},
 				"e.season, e.episode, e.key":                            {Sort: core.SortEpisodeSequence},
 				"t.sort_title, e.season, e.episode, e.key": {SortTerms: []core.BrowseSortTerm{
 					{Scope: core.TypeShow, Sort: core.SortTitle}, {Scope: core.TypeSeason, Sort: core.SortIndex}, {Sort: core.SortIndex}}},
@@ -93,12 +94,45 @@ func TestEpisodePagesBySeriesAreTheWholeList(t *testing.T) {
 				if !slices.Equal(got, want) {
 					t.Errorf("%s by %s, long list:\n%v, want\n%v", name, order, got, want)
 				}
+				if q.Sort == core.SortReleased && store.DialectOf(c.db) == store.Postgres {
+					checkEpisodesByDate(t, c, plain, name+" by "+order, q, want)
+				}
 				if back && len(want) > 9 && store.DialectOf(c.db) == store.SQLite {
 					page, ok, err := c.lastEpisodes(plain, viewer, index, by, len(want)-9, 7, len(want))
 					if err != nil || !ok || !slices.Equal(titleKeys(page), want[len(want)-9:len(want)-2]) {
 						t.Errorf("%s by %s from the end: %v (%t, %v), want %v", name, order, titleKeys(page), ok, err, want[len(want)-9:])
 					}
 				}
+			}
+		}
+	}
+}
+
+// By date the first pages come from a walk that gives up where it finds too little, and an
+// app that asks for no exact total walks on, also from the dated to the undated.
+func checkEpisodesByDate(t *testing.T, c *Catalog, ctx context.Context, name string, q core.BrowseQuery, want []core.RatingKey) {
+	t.Helper()
+	dated := map[core.RatingKey]bool{}
+	for _, key := range listedKeys(t, c, "SELECT key FROM catalog_titles WHERE type='episode' AND released_ts<>0", nil) {
+		dated[key] = true
+	}
+	where, args, err := c.storedEpisodesProbeWhere(ctx, q.Filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for offset := 0; offset < len(want); offset += 7 {
+		page := want[offset:min(offset+7, len(want))]
+		items, err := c.indexedEpisodeReleaseWindow(ctx, q, where, args, offset, 7)
+		if err != nil || !slices.Equal(titleKeys(items), page) {
+			t.Errorf("%s walked from %d: %v (%v), want %v", name, offset, titleKeys(items), err, page)
+		}
+		for _, most := range []int{5000, 1} {
+			items, ok, err := c.firstEpisodesByDate(ctx, q, offset, 7, most)
+			if err != nil || ok && !slices.Equal(titleKeys(items), page) {
+				t.Errorf("%s, the first, from %d: %v (%v), want %v", name, offset, titleKeys(items), err, page)
+			}
+			if most == 5000 && len(page) == 7 && dated[page[6]] && !ok {
+				t.Errorf("%s, the first, from %d: not found", name, offset)
 			}
 		}
 	}

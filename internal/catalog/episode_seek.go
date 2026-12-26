@@ -108,13 +108,12 @@ func (c *Catalog) readEpisodeRanges(ctx context.Context, from, where string, arg
 		columns += ", w.last_viewed_at"
 		viewed = make(map[core.RatingKey]int64, limit)
 	}
-	for _, span := range ranges {
+	for i, span := range ranges {
 		a := append(append([]any{}, args...), span.args...)
 		statement := "SELECT " + columns + " FROM " + from + " WHERE " + where + span.predicate + " ORDER BY " + order + " LIMIT ?"
 		a = append(a, limit-len(keys))
 		if offset != 0 {
-			// Absolute offsets use a single ordered range. Contiguous
-			// pages pass zero and seek inside the individual spans.
+			// Contiguous pages pass zero and seek inside the individual spans.
 			statement += " OFFSET ?"
 			a = append(a, offset)
 		}
@@ -143,8 +142,26 @@ func (c *Catalog) readEpisodeRanges(ctx context.Context, from, where string, arg
 		if err != nil {
 			return nil, err
 		}
-		if len(keys) == limit {
+		if len(keys) == limit || i == len(ranges)-1 {
 			break
+		}
+		if offset != 0 && len(keys) == 0 {
+			// The page can begin in a later span: go on after what this one holds.
+			var held int
+			counted := append(append([]any{}, args...), span.args...)
+			rows, err := query(ctx, "SELECT COUNT(*) FROM "+from+" WHERE "+where+span.predicate, counted...)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				err = rows.Scan(&held)
+			}
+			if err = errors.Join(err, rows.Err(), rows.Close()); err != nil {
+				return nil, err
+			}
+			offset -= held
+		} else {
+			offset = 0
 		}
 	}
 	if tx != nil {

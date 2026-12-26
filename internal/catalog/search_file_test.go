@@ -1,12 +1,16 @@
 package catalog
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"hash/fnv"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,10 +133,22 @@ func (s *searchServer) want(why string) {
 			s.t.Fatalf("%s: %q finds %v, want %v", why, word, got, keys)
 		}
 	}
-	for _, gone := range []string{"vanished", "misspelt"} {
-		if len(words[gone]) == 0 && snapshot.Names(gone) != 0 {
-			s.t.Fatalf("%s: %q is still in the file", why, gone)
+	// The words, for typing errors, are what a new file would have.
+	fresh, err := searchfile.Open(ctx, "", searchLanguage)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer fresh.Close()
+	if err := fresh.Fill(ctx, searchfile.State{}, nil, func(_ context.Context, after int64) ([]searchfile.Title, error) {
+		if after > 0 {
+			return nil, nil
 		}
+		return titles, nil
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+	if got, want := snapshot.Words(), fresh.Snapshot().Words(); !maps.Equal(got, want) {
+		s.t.Fatalf("%s: the words are %v, want %v", why, got, want)
 	}
 }
 
@@ -349,5 +365,69 @@ func TestTitleChangesAreClearedInPieces(t *testing.T) {
 	var left int
 	if err := s.db.QueryRowContext(context.Background(), `SELECT COUNT(*) FROM catalog_title_changes`).Scan(&left); err != nil || left != 1 {
 		t.Fatal(left, err)
+	}
+}
+
+// Whatever is left of the file, the server starts and makes a new one.
+func TestUselessSearchFileIsMadeAgain(t *testing.T) {
+	for name, spoil := range map[string]func(path string) error{
+		"empty":     func(path string) error { return os.WriteFile(path, nil, 0o600) },
+		"cut short": func(path string) error { return os.Truncate(path, 20000) },
+		"no database": func(path string) error {
+			return os.WriteFile(path, bytes.Repeat([]byte("nothing "), 9000), 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := startSearchServer(t, t.TempDir())
+			for i := 1; i <= 40; i++ {
+				s.add(movie(i), fmt.Sprintf("Pine House %d", i))
+			}
+			s.settle(true)
+			s.stop()
+			_ = os.Remove(filepath.Join(s.dir, searchFileName) + "-wal")
+			if err := spoil(filepath.Join(s.dir, searchFileName)); err != nil {
+				t.Fatal(err)
+			}
+			s = startSearchServer(t, s.dir)
+			defer s.stop()
+			s.want("with a new file")
+		})
+	}
+}
+
+// A file made from an empty catalogue takes in all that comes later, through
+// the worker's own turns.
+func TestSearchFileOfAnEmptyCatalogueFillsUp(t *testing.T) {
+	s := startSearchServer(t, t.TempDir())
+	defer s.stop()
+	const titles = 10*searchFollowBatch + 1
+	s.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+		INSERT INTO catalog_titles(key,type,title,year,popularity) SELECT 1000000000000000+i,'movie','Pine '||i,1990,3 FROM n`, titles)
+	for turn := range 3 {
+		s.writeGen.Add(1)
+		s.keepSearchFile(t.Context(), time.Now().Add(time.Duration(turn)*time.Minute))
+	}
+	snapshot := s.searchFile.index.Load().Snapshot()
+	if snapshot.Len() != titles || snapshot.NamesWith(fmt.Sprint(titles)) != 1 {
+		t.Fatalf("%d of %d titles are in the file, the last one in %d names", snapshot.Len(), titles, snapshot.NamesWith(fmt.Sprint(titles)))
+	}
+}
+
+// Names are kept as this version folds them. If this fails, change
+// searchNamesForm together with what is expected here, so that every server
+// makes its file again.
+func TestSearchNamesFormKeepsPace(t *testing.T) {
+	var b strings.Builder
+	for _, name := range []string{"The Matrix", "Amélie", "Spider-Man: No Way Home", "千と千尋の神隠し", "기생충", "Москва слезам не верит", "M*A*S*H", "An Officer & a Gentleman", "Ærøskøbing Straße", "Rocky IV", "สวัสดี โลก", "L'Été"} {
+		words := foldedSearchName(name)
+		fmt.Fprintf(&b, "%s|", words)
+		for _, word := range strings.Fields(words) {
+			fmt.Fprintf(&b, "%v,%v;", isSearchArticle(word), searchLanguage.Parts(word))
+		}
+	}
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(b.String()))
+	if got := fmt.Sprintf("%s:%x", searchNamesForm, h.Sum64()); got != "1:7f6ccd8a0de5c1f7" {
+		t.Fatalf("names are folded as %s\n%s", got, b.String())
 	}
 }

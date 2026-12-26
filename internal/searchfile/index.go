@@ -24,6 +24,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/braedonsaunders/ether/internal/datafs"
 	"modernc.org/sqlite"
 	sqlite3 "modernc.org/sqlite/lib"
 )
@@ -38,7 +39,8 @@ const (
 	marks  = Whole + Short + Series + Part
 )
 
-// form is the version of everything in the file. Another one is built anew.
+// form is the version of the tables. A file of another form, or whose names
+// were folded by other rules (Language.Form), is built anew.
 const form = "1"
 
 // Kind is what a title is, as a bit.
@@ -74,6 +76,10 @@ type Title struct {
 
 // Language tells the index what only the catalogue's folding of names knows.
 type Language struct {
+	// Form changes whenever a name is folded or taken apart in another way.
+	// A name can only be taken out of the full-text table by exactly the words
+	// that were put in.
+	Form     string
 	Article  func(word string) bool // "the": a name is also found without it
 	Unspaced func(r rune) bool      // a letter of a script without spaces
 }
@@ -87,6 +93,7 @@ type Index struct {
 	snap  atomic.Pointer[Snapshot]
 	state State
 	sets  sets
+	saved map[string][]uint64 // of each saved part, its blocks' sums
 }
 
 // State is what the file says of itself. Positions are those of the database's
@@ -112,21 +119,32 @@ CREATE TABLE meta(name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE form(version TEXT NOT NULL);
 CREATE TABLE titles(key INTEGER PRIMARY KEY, own INTEGER NOT NULL, names TEXT NOT NULL);
 CREATE TABLE written(key INTEGER PRIMARY KEY);
+CREATE TABLE counts(word TEXT PRIMARY KEY, names INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE memory(part TEXT NOT NULL, block INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(part,block)) WITHOUT ROWID;
 CREATE VIRTUAL TABLE names USING fts5(words, content='', detail=none, columnsize=0, prefix='1 2 3 4', tokenize="ascii tokenchars '=~#^'");
-CREATE VIRTUAL TABLE vocabulary USING fts5vocab(names, row);
-INSERT INTO form(version) VALUES('` + form + `');`
+CREATE VIRTUAL TABLE vocabulary USING fts5vocab(names, row);`
+
+// ErrUseless is a file that has to be made new: it is damaged, of another form,
+// or was not filled to its end.
+var ErrUseless = errors.New("the search file is of no use")
 
 // Open opens the search file at path, or an empty one in memory for "". A file
-// that is missing, damaged or of another form is made new; State().Ready is
-// false until it has been filled.
+// that is missing or useless is made new; State().Ready is false until it has
+// been filled. Any other failure (a full disk, a file that a virus scanner
+// holds) leaves the file as it is.
 func Open(ctx context.Context, path string, lang Language) (*Index, error) {
 	ix, err := open(ctx, path, lang)
-	if err == nil || path == "" {
-		return ix, err
+	if err == nil && (ix.state.Ready || path == "") {
+		return ix, nil
 	}
-	if removeErr := Remove(path); removeErr != nil {
-		return nil, errors.Join(err, removeErr)
+	if err == nil {
+		// New, or left over from a filling that was cut off.
+		_ = ix.Close()
+	} else if !errors.Is(err, ErrUseless) && !Damaged(err) {
+		return nil, err
+	}
+	if err := Remove(path); err != nil {
+		return nil, err
 	}
 	return open(ctx, path, lang)
 }
@@ -155,7 +173,15 @@ func open(ctx context.Context, path string, lang Language) (_ *Index, err error)
 		if err := f.Close(); err != nil {
 			return nil, err
 		}
-		dsn = fileURI(path) + "?_pragma=page_size(8192)&_pragma=busy_timeout(10000)&_pragma=journal_mode(wal)&_pragma=synchronous(full)&_pragma=cache_size(-8192)"
+		journal := "wal"
+		info, err := datafs.Inspect(filepath.Dir(path))
+		if err != nil {
+			return nil, err
+		}
+		if datafs.SQLiteNeedsRollbackJournal(info) {
+			journal = "delete"
+		}
+		dsn = fileURI(path) + "?_pragma=page_size(8192)&_pragma=busy_timeout(10000)&_pragma=journal_mode(" + journal + ")&_pragma=synchronous(normal)&_pragma=cache_size(-8192)"
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -187,16 +213,22 @@ func open(ctx context.Context, path string, lang Language) (_ *Index, err error)
 		if _, err := tx.ExecContext(ctx, schema); err != nil {
 			return nil, err
 		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO form(version) VALUES(?)`, form+"/"+lang.Form); err != nil {
+			return nil, err
+		}
 		if err := tx.Commit(); err != nil {
 			return nil, err
 		}
 	}
 	var version string
-	if err := db.QueryRowContext(ctx, `SELECT version FROM form`).Scan(&version); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT version FROM form)`).Scan(&version); err != nil {
+		if ctx.Err() == nil && strings.Contains(err.Error(), "no such table") {
+			err = errors.Join(ErrUseless, err)
+		}
 		return nil, err
 	}
-	if version != form {
-		return nil, fmt.Errorf("searchfile: form %q, not %q", version, form)
+	if version != form+"/"+lang.Form {
+		return nil, fmt.Errorf("%w: its form is %q", ErrUseless, version)
 	}
 	if err := ix.readState(ctx); err != nil {
 		return nil, err
@@ -232,7 +264,7 @@ func Damaged(err error) bool {
 		return false
 	}
 	switch e.Code() & 0xff {
-	case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CANTOPEN:
+	case sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB:
 		return true
 	}
 	return false

@@ -14,6 +14,7 @@ import (
 )
 
 var testLanguage = Language{
+	Form:     "test",
 	Article:  func(w string) bool { return w == "the" || w == "a" },
 	Unspaced: func(r rune) bool { return unicode.Is(unicode.Han, r) },
 }
@@ -97,7 +98,7 @@ func (l library) check(t *testing.T, ix *Index) {
 		if n > 0 {
 			words = append(words, word)
 		}
-		if got := s.Names(word); got != int64(n) {
+		if got := s.NamesWith(word); got != int64(n) {
 			t.Fatalf("%q is in %d names, want %d", word, got, n)
 		}
 	}
@@ -176,7 +177,8 @@ func TestIndexHoldsWhatTheLibraryHolds(t *testing.T) {
 		}
 		l.fill(t, ix)
 		l.check(t, ix)
-		for round := range 25 {
+		unsaved := map[int64]Title{} // changed since the numbers were saved
+		for round := range 40 {
 			b := Batch{Applied: int64(10 + round)}
 			keys := slices.Sorted(maps.Keys(l.titles))
 			for range rng.IntN(12) {
@@ -208,11 +210,36 @@ func TestIndexHoldsWhatTheLibraryHolds(t *testing.T) {
 				l.series[id] = []string{"", "pine", "the pine house", "river"}[rng.IntN(4)]
 				b.Series = map[int64]string{id: l.series[id]}
 			}
+			for _, title := range b.Titles {
+				unsaved[title.Key] = title
+			}
 			if err := ix.Apply(t.Context(), b); err != nil {
 				t.Fatal(err)
 			}
 			l.check(t, ix)
+			if path != "" && round%5 == 2 {
+				// The server ends without saving: the numbers are those of
+				// before, and the changes since then are read again.
+				if err := ix.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if ix, err = Open(t.Context(), path, testLanguage); err != nil {
+					t.Fatal(err)
+				}
+				if err := ix.LoadMemory(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				again := Batch{Applied: b.Applied}
+				for _, title := range unsaved {
+					again.Titles = append(again.Titles, title)
+				}
+				if err := ix.Apply(t.Context(), again); err != nil {
+					t.Fatal(err)
+				}
+				l.check(t, ix)
+			}
 			if path != "" && round%6 == 5 {
+				clear(unsaved)
 				if at, err := ix.SaveMemory(t.Context()); err != nil || at != b.Applied {
 					t.Fatal(at, err)
 				}
@@ -284,6 +311,21 @@ func TestUselessFileIsMadeNew(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"empty": func(t *testing.T, path string) {
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"without its tables": func(t *testing.T, path string) {
+			ix, err := Open(t.Context(), path, testLanguage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ix.Close()
+			if _, err := ix.db.Exec(`DROP TABLE form; DROP TABLE titles`); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"cut short": func(t *testing.T, path string) {
 			if err := os.Truncate(path, 12288); err != nil {
 				t.Fatal(err)
@@ -333,5 +375,40 @@ func TestNearestWordsComeFirst(t *testing.T) {
 	})
 	if fmt.Sprint(got) != "[{heart 2 1} {heat 1 1} {beat 1 2}]" {
 		t.Fatal(got)
+	}
+}
+
+// A file that cannot be opened for a reason that will pass is left alone.
+func TestAGoodFileIsKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "search.db")
+	ix, err := Open(t.Context(), path, testLanguage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	library{titles: map[int64]Title{1: {Key: 1, Kind: Movie, Own: []string{"pine"}}}}.fill(t, ix)
+	if err := ix.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stopped, stop := context.WithCancel(t.Context())
+	stop()
+	if ix, err := Open(stopped, path, testLanguage); err == nil {
+		_ = ix.Close()
+		t.Fatal("a server that is stopping opened the file")
+	}
+	if ix, err = Open(t.Context(), path, testLanguage); err != nil || !ix.State().Ready {
+		t.Fatal("the file is gone", err)
+	}
+	_ = ix.Close()
+}
+
+// A changed popularity shares all other numbers with the state before.
+func TestNumbersThatStayAreShared(t *testing.T) {
+	s := emptySnapshot().with([]Title{{Key: 1, Kind: Movie, Year: 1990, Rank: 4}, {Key: 2, Kind: Show, Year: 1991, Rank: 5}}, emptySnapshot().words, true)
+	after := s.with([]Title{{Key: 2, Kind: Show, Year: 1991, Rank: 50}}, s.words, false)
+	if &after.keys[0] != &s.keys[0] || &after.year[0] != &s.year[0] || &after.kind[0] != &s.kind[0] || &after.series[0] != &s.series[0] {
+		t.Error("numbers that did not change were copied")
+	}
+	if s.rank[1] != 5 || after.rank[1] != 50 || after.names != s.names {
+		t.Error("the state before changed")
 	}
 }

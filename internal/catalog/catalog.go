@@ -256,6 +256,7 @@ type Catalog struct {
 	ownerCollectionLabels bool
 	commonWordTitles      int // see minCommonWordTitles
 	searchFile            searchFile
+	searchUpdated         atomic.Bool // the update that the search file waits for is through
 	libraryMembership     libraryMembershipCache
 	networkPresenceMemo   networkPresenceCache
 	playbackPins          atomic.Pointer[func(core.RatingKey) bool]

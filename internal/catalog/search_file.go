@@ -4,13 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
+	"maps"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -30,26 +34,38 @@ import (
 // without it, and it fills a new file when it comes back.
 const (
 	searchConsumerPrefix = "search:"
-	searchConsumerEnd    = "search;" // the first name after all with the prefix
 	searchConsumerDays   = 7
 
 	searchFileName = "search.db"
 	// How many titles are read and written at a time.
 	searchFillBatch   = 2000
 	searchFollowBatch = 2000
-	// A search takes this many changed titles in before it answers; more are
-	// left to the worker, and it answers from what the file has.
-	searchFollowInline = 100
 	// The database takes the file's word this often while titles change, and
 	// the numbers in memory are saved this often.
 	searchWordEvery = 30 * time.Second
 	searchSaveEvery = time.Hour
-	// A fill that failed (a full disk) is tried again after this long.
-	searchFillRest = 10 * time.Minute
+	// The worker looks for changes this often, and after changes that no
+	// search could notice (popularities) less often.
+	searchLookEvery  = 2 * time.Second
+	searchRanksEvery = 10 * time.Second
+	// What failed (a full disk) is tried again after a rest that grows to
+	// searchRestMost. A file that has failed for searchFileGivenUp is made new.
+	searchRestFirst   = 10 * time.Second
+	searchRestMost    = 10 * time.Minute
+	searchFileGivenUp = 10 * time.Minute
+	// Registering among the journal's readers waits for PostgreSQL's writers;
+	// on a server that is syncing it is tried again soon, though not at once:
+	// while it waits it holds others up.
+	searchLockRest = 30 * time.Second
 )
 
+// searchNamesForm changes whenever searchWords, isSearchArticle or
+// isUnspacedSearchRune treat some name in another way: every search file is
+// then made anew (TestSearchNamesFormKeepsPace).
+const searchNamesForm = "1"
+
 // searchLanguage is what the file has to know of the folding of names.
-var searchLanguage = searchfile.Language{Article: isSearchArticle, Unspaced: isUnspacedSearchRune}
+var searchLanguage = searchfile.Language{Form: searchNamesForm, Article: isSearchArticle, Unspaced: isUnspacedSearchRune}
 
 var searchKinds = map[string]searchfile.Kind{
 	string(core.TypeMovie): searchfile.Movie, string(core.TypeShow): searchfile.Show,
@@ -65,14 +81,35 @@ type searchFile struct {
 	index atomic.Pointer[searchfile.Index]
 	name  string // of this server's row among the journal's readers
 
-	closed    bool // mu
+	closed    bool        // mu
 	starting  atomic.Bool
 	restUntil atomic.Int64
+	round     searchRound
 	gen       uint64 // the catalogue's write generation at the last look
 	looked    time.Time
+	ranked    time.Time // the last look found only popularities
 	worded    time.Time
 	saved     time.Time
+	rest      time.Duration
+	failing   time.Time // the first failure since the last success
 }
+
+// searchRound is where a PostgreSQL server is in the changes since its
+// position. A position there is a transaction, and one transaction can change
+// more titles than a turn takes, so the titles are read in key order and the
+// position moves when all are in.
+type searchRound struct {
+	open  bool
+	next  int64 // the position when all are in
+	after int64 // the last key read
+	// seen are the titles taken in since the position, with the transaction
+	// that changed them: while a long one runs (a backup) the position stands
+	// still, and they would be read again at every look.
+	seen map[int64]int64
+}
+
+// searchSeenMost bounds that memory. Past it titles are read again.
+const searchSeenMost = 500_000
 
 // WithSearchFile puts the search file into dir. node tells the servers of one
 // database apart.
@@ -90,6 +127,9 @@ func (c *Catalog) namesIndex(ctx context.Context) (*searchfile.Index, error) {
 	f := &c.searchFile
 	if ix := f.index.Load(); ix != nil {
 		return ix, nil
+	}
+	if !c.searchUpdateDone(ctx) {
+		return nil, nil
 	}
 	if f.path != "" {
 		c.startSearchFile(ctx)
@@ -109,10 +149,24 @@ func (c *Catalog) namesIndex(ctx context.Context) (*searchfile.Index, error) {
 	return f.index.Load(), nil
 }
 
+// searchUpdateDone reports whether the update of the database is through. The
+// file waits for it: before, the titles are not yet what search reads, and the
+// search itself reads indexes and repaired rows that the update supplies.
+func (c *Catalog) searchUpdateDone(ctx context.Context) bool {
+	if c.searchUpdated.Load() {
+		return true
+	}
+	if store.OnlineUpgrade(ctx, c.db).Pending() {
+		return false
+	}
+	c.searchUpdated.Store(true)
+	return true
+}
+
 // startSearchFile opens the file, or fills a new one, behind the server.
 func (c *Catalog) startSearchFile(ctx context.Context) {
 	f := &c.searchFile
-	if f.index.Load() != nil || time.Now().UnixNano() < f.restUntil.Load() || !f.starting.CompareAndSwap(false, true) {
+	if f.index.Load() != nil || !c.searchUpdateDone(ctx) || time.Now().UnixNano() < f.restUntil.Load() || !f.starting.CompareAndSwap(false, true) {
 		return
 	}
 	if !c.beginBackground() {
@@ -130,11 +184,25 @@ func (c *Catalog) startSearchFile(ctx context.Context) {
 			return
 		}
 		if err := c.openSearchFile(ctx); err != nil && ctx.Err() == nil {
-			f.restUntil.Store(time.Now().Add(searchFillRest).UnixNano())
-			c.log.Error("search: the file of names could not be made; search answers without it and it is tried again", "path", f.path, "again_in", searchFillRest, "err", err)
+			rest := f.nextRest()
+			if errors.Is(err, errSearchReaderBusy) {
+				rest = searchLockRest
+			}
+			f.restUntil.Store(time.Now().Add(rest).UnixNano())
+			c.log.Warn("search: the file of names could not be made; search answers without it, and it is tried again", "path", f.path, "again_in", rest, "err", err)
+		} else if err == nil {
+			f.rest = 0
 		}
 	}()
 }
+
+func (f *searchFile) nextRest() time.Duration {
+	f.rest = min(max(2*f.rest, searchRestFirst), searchRestMost)
+	return f.rest
+}
+
+// errSearchReaderBusy: PostgreSQL's writers did not let the registration in.
+var errSearchReaderBusy = errors.New("the database's writers did not let the search in")
 
 // openSearchFile opens the file if it goes on from where this database is, and
 // else fills a new one. The caller holds searchFile.mu.
@@ -142,6 +210,13 @@ func (c *Catalog) openSearchFile(ctx context.Context) error {
 	f := &c.searchFile
 	began := time.Now()
 	ix, err := searchfile.Open(ctx, f.path, searchLanguage)
+	if spare := filepath.Join(os.TempDir(), "ether-"+f.node, searchFileName); err != nil && f.path != spare && (errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)) {
+		// A data folder that is mounted for reading only. The temporary
+		// folder may be empty after each start; then the file is filled again.
+		c.log.Warn("search: the data folder cannot be written; the file of names goes to the temporary folder", "path", spare, "err", err)
+		f.path = spare
+		ix, err = searchfile.Open(ctx, f.path, searchLanguage)
+	}
 	if err != nil {
 		return err
 	}
@@ -187,10 +262,10 @@ type searchReader struct {
 func (c *Catalog) searchReaderPrefix() string { return searchConsumerPrefix + c.searchFile.node + "@" }
 
 func (c *Catalog) readSearchReader(ctx context.Context) (*searchReader, error) {
-	prefix := c.searchReaderPrefix()
 	var r searchReader
-	err := c.db.QueryRowContext(ctx, `SELECT name,pos,epoch FROM `+titleChangeConsumers+` WHERE name>=? AND name<? ORDER BY name DESC LIMIT 1`,
-		prefix, nextSearchPrefix(prefix)).Scan(&r.name, &r.position, &r.word)
+	prefix := c.searchReaderPrefix()
+	err := c.db.QueryRowContext(ctx, `SELECT name,pos,epoch FROM `+titleChangeConsumers+` WHERE substr(name,1,?)=? ORDER BY pos DESC LIMIT 1`,
+		len(prefix), prefix).Scan(&r.name, &r.position, &r.word)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -206,6 +281,7 @@ func (c *Catalog) databaseDay(ctx context.Context) (day int64, err error) {
 	return day, c.db.QueryRowContext(ctx, query).Scan(&day)
 }
 
+// newSearchWord is a word that no other state of a database has.
 func newSearchWord() int64 { return rand.Int64N(1<<62) + 1 }
 
 // fillSearchFile reads every title into an empty file. The journal is followed
@@ -217,14 +293,14 @@ func (c *Catalog) fillSearchFile(ctx context.Context, ix *searchfile.Index) erro
 		return err
 	}
 	prefix := c.searchReaderPrefix()
-	if _, err := c.db.ExecContext(ctx, `DELETE FROM `+titleChangeConsumers+` WHERE name>=? AND name<?`, prefix, nextSearchPrefix(prefix)); err != nil {
+	if _, err := c.db.ExecContext(ctx, `DELETE FROM `+titleChangeConsumers+` WHERE substr(name,1,?)=?`, len(prefix), prefix); err != nil {
 		return err
 	}
 	f.name = prefix + strconv.FormatInt(day, 10)
 	journal := &Mirror{db: c.db}
 	word, err := journal.RegisterTitleChanges(ctx, f.name)
 	if err != nil {
-		return err
+		return errors.Join(errSearchReaderBusy, err)
 	}
 	position, err := journal.TitleChangePosition(ctx)
 	if err != nil {
@@ -434,107 +510,126 @@ func (c *Catalog) applySearchChanges(ctx context.Context, ix *searchfile.Index, 
 // followSearchChanges brings the file up to the journal, at most limit titles,
 // and reports whether it has come to its end. The caller holds searchFile.mu.
 func (c *Catalog) followSearchChanges(ctx context.Context, ix *searchfile.Index, limit int) (bool, error) {
-	from := ix.State().Applied
 	if store.DialectOf(c.db) == store.Postgres {
-		return c.followPostgresSearchChanges(ctx, ix, from, limit)
+		return c.followPostgresSearchChanges(ctx, ix, limit)
 	}
+	from := ix.State().Applied
 	for limit > 0 {
 		page := min(limit, searchFollowBatch)
 		rows, err := c.db.QueryContext(ctx, `SELECT key,seq FROM `+titleChangesTable+` WHERE seq>=? ORDER BY seq LIMIT ?`, from, page)
 		if err != nil {
 			return false, err
 		}
-		keys, last, err := scanSearchChanges(rows)
+		changes, err := scanSearchChanges(rows)
 		if err != nil {
 			return false, err
 		}
-		if len(keys) == 0 {
+		if len(changes) == 0 {
 			return true, nil
 		}
-		from = last + 1
+		keys := make([]int64, len(changes))
+		for i, change := range changes {
+			keys[i] = change.key
+		}
+		from = changes[len(changes)-1].position + 1
 		if err := c.applySearchChanges(ctx, ix, keys, from); err != nil {
 			return false, err
 		}
-		if len(keys) < page {
+		if len(changes) < page {
 			return true, nil
 		}
-		limit -= len(keys)
+		limit -= len(changes)
 	}
 	return false, nil
 }
 
-// A PostgreSQL position is a transaction, and one transaction can change more
-// titles than a batch holds. So the titles are read in key order, and the
-// position moves when all are in: until then a crash reads them again.
-func (c *Catalog) followPostgresSearchChanges(ctx context.Context, ix *searchfile.Index, from int64, limit int) (bool, error) {
-	next, err := (&Mirror{db: c.db}).TitleChangePosition(ctx)
-	if err != nil {
-		return false, err
+func (c *Catalog) followPostgresSearchChanges(ctx context.Context, ix *searchfile.Index, limit int) (bool, error) {
+	round := &c.searchFile.round
+	from := ix.State().Applied
+	if !round.open {
+		next, err := (&Mirror{db: c.db}).TitleChangePosition(ctx)
+		if err != nil {
+			return false, err
+		}
+		round.open, round.next, round.after = true, next, 0
 	}
-	after := int64(0)
 	for limit > 0 {
 		page := min(limit, searchFollowBatch)
-		rows, err := c.db.QueryContext(ctx, `SELECT key,seq FROM `+titleChangesTable+` WHERE seq>=? AND key>? ORDER BY key LIMIT ?`, from, after, page)
+		rows, err := c.db.QueryContext(ctx, `SELECT key,seq FROM `+titleChangesTable+` WHERE seq>=? AND key>? ORDER BY key LIMIT ?`, from, round.after, page)
 		if err != nil {
 			return false, err
 		}
-		keys, _, err := scanSearchChanges(rows)
+		changes, err := scanSearchChanges(rows)
 		if err != nil {
 			return false, err
 		}
-		if len(keys) == 0 {
-			return true, nil
+		var keys []int64
+		for _, change := range changes {
+			if round.seen[change.key] != change.position {
+				keys = append(keys, change.key)
+			}
 		}
-		applied := from
-		if len(keys) < page {
-			applied = next
+		last := len(changes) < page
+		if len(keys) > 0 {
+			if err := c.applySearchChanges(ctx, ix, keys, from); err != nil {
+				return false, err
+			}
+			if round.seen == nil || len(round.seen)+len(keys) > searchSeenMost {
+				round.seen = map[int64]int64{}
+			}
+			for _, change := range changes {
+				round.seen[change.key] = change.position
+			}
 		}
-		if err := c.applySearchChanges(ctx, ix, keys, applied); err != nil {
-			return false, err
+		if !last {
+			round.after = changes[len(changes)-1].key
+			limit -= page
+			continue
 		}
-		if len(keys) < page {
-			return true, nil
+		round.open = false
+		if round.next > from && (len(changes) > 0 || round.after > 0) {
+			// Nothing before next can change any more.
+			if err := c.applySearchChanges(ctx, ix, nil, round.next); err != nil {
+				return false, err
+			}
+			maps.DeleteFunc(round.seen, func(_, position int64) bool { return position < round.next })
 		}
-		after = keys[len(keys)-1]
-		limit -= len(keys)
+		return true, nil
 	}
 	return false, nil
 }
 
-func scanSearchChanges(rows *sql.Rows) (keys []int64, last int64, err error) {
+type searchChange struct{ key, position int64 }
+
+func scanSearchChanges(rows *sql.Rows) (changes []searchChange, err error) {
 	defer rows.Close()
 	for rows.Next() {
-		var key int64
-		if err := rows.Scan(&key, &last); err != nil {
-			return nil, 0, err
+		var change searchChange
+		if err := rows.Scan(&change.key, &change.position); err != nil {
+			return nil, err
 		}
-		keys = append(keys, key)
+		changes = append(changes, change)
 	}
-	return keys, last, rows.Err()
+	return changes, rows.Err()
 }
 
-// catchUpSearch takes the last few changes in before a search, so that a title
-// just added is found. It waits for nobody: while the worker is at it, or
-// behind many changes, the search answers from what the file has.
-func (c *Catalog) catchUpSearch(ctx context.Context, ix *searchfile.Index) {
+// catchUpSearch takes the changes in before a search where no worker does: in
+// memory (tests and tools). With a file a search never waits for them; the
+// worker is seconds behind.
+func (c *Catalog) catchUpSearch(ctx context.Context, ix *searchfile.Index) error {
 	f := &c.searchFile
-	limit := searchFollowInline
-	if f.path == "" {
-		limit = 1 << 30
-		f.mu.Lock()
-	} else if !f.mu.TryLock() {
-		return
+	if f.path != "" {
+		return nil
 	}
+	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, err := c.followSearchChanges(ctx, ix, limit); err != nil {
-		if ctx.Err() == nil {
-			c.log.Warn("search: could not take in the latest changes", "err", err)
+	for {
+		done, err := c.followSearchChanges(ctx, ix, 10*searchFollowBatch)
+		if err != nil {
+			return err
 		}
-		return
-	}
-	if f.path == "" {
-		if err := c.compareSearchSeries(ctx, ix); err != nil && ctx.Err() == nil {
-			c.log.Warn("search: could not read the names of film series", "err", err)
+		if done {
+			return c.compareSearchSeries(ctx, ix)
 		}
 	}
 }
@@ -573,31 +668,43 @@ func (c *Catalog) RunSearchFile(ctx context.Context) {
 		return
 	}
 	ctx = store.WithBackgroundDB(ctx)
-	tick := time.NewTicker(2 * time.Second)
+	tick := time.NewTicker(searchLookEvery)
 	defer tick.Stop()
 	for {
-		c.keepSearchFile(ctx, time.Now(), false)
+		c.keepSearchFile(ctx, time.Now())
 		select {
 		case <-ctx.Done():
 			// What is in memory is kept for the next start.
 			last, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
-			c.keepSearchFile(last, time.Now(), true)
+			c.saveSearchFile(last)
 			return
 		case <-tick.C:
 		}
 	}
 }
 
+func (c *Catalog) saveSearchFile(ctx context.Context) {
+	f := &c.searchFile
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if ix := f.index.Load(); ix != nil && ix.State().Saved != ix.State().Applied {
+		if err := c.settleSearchFile(ctx, ix, true); err != nil {
+			c.log.Info("search: the numbers in memory were not saved; the next start reads the changes again", "err", err)
+		}
+	}
+}
+
 // keepSearchFile is one look of the worker. It asks the database nothing while
-// nothing has been written, but for one look in five minutes.
-func (c *Catalog) keepSearchFile(ctx context.Context, now time.Time, closing bool) {
+// nothing has been written, but for one look a minute.
+func (c *Catalog) keepSearchFile(ctx context.Context, now time.Time) {
 	f := &c.searchFile
 	ix := f.index.Load()
 	if ix == nil {
-		if !closing {
-			c.startSearchFile(ctx)
-		}
+		c.startSearchFile(ctx)
+		return
+	}
+	if now.UnixNano() < f.restUntil.Load() {
 		return
 	}
 	f.mu.Lock()
@@ -605,32 +712,47 @@ func (c *Catalog) keepSearchFile(ctx context.Context, now time.Time, closing boo
 	if f.index.Load() != ix {
 		return
 	}
-	gen := c.writeGen.Load()
-	if gen != f.gen || now.Sub(f.looked) >= 5*time.Minute {
-		f.gen, f.looked = gen, now
-		if !closing {
-			done, err := c.followSearchChanges(ctx, ix, 10*searchFollowBatch)
-			if err != nil {
-				c.searchFileFailed(ctx, ix, err)
-				return
-			}
-			if !done {
-				f.looked = time.Time{}
-			}
-		}
-	}
-	save := closing || now.Sub(f.saved) >= searchSaveEvery
-	state := ix.State()
-	if state.Applied == state.Since && !(save && state.Saved != state.Applied) || !save && now.Sub(f.worded) < searchWordEvery {
+	if err := c.lookAtSearchChanges(ctx, ix, now); err != nil {
+		c.searchFileFailed(ctx, ix, now, err)
 		return
 	}
-	f.worded = now
-	if err := c.settleSearchFile(ctx, ix, save); err != nil {
-		c.searchFileFailed(ctx, ix, err)
+	f.rest, f.failing = 0, time.Time{}
+}
+
+func (c *Catalog) lookAtSearchChanges(ctx context.Context, ix *searchfile.Index, now time.Time) error {
+	f := &c.searchFile
+	gen := c.writeGen.Load()
+	if (gen != f.gen || now.Sub(f.looked) >= time.Minute) && now.Sub(f.ranked) >= searchRanksEvery {
+		f.gen, f.looked = gen, now
+		names, applied := ix.Snapshot().Names(), ix.State().Applied
+		done, err := c.followSearchChanges(ctx, ix, 10*searchFollowBatch)
+		if err != nil {
+			f.looked = time.Time{}
+			return err
+		}
+		switch {
+		case !done:
+			f.looked = time.Time{}
+		case ix.Snapshot().Names() == names && ix.State().Applied != applied:
+			f.ranked = now
+		}
 	}
+	state := ix.State()
+	save := now.Sub(f.saved) >= searchSaveEvery && state.Saved != state.Applied
+	// Once a day the server shows that it is there, whether or not anything
+	// changed: the others clear the journal without one that is gone.
+	seen := now.Sub(f.worded) >= 24*time.Hour
+	if !save && !seen && (state.Applied == state.Since || now.Sub(f.worded) < searchWordEvery) {
+		return nil
+	}
+	if err := c.settleSearchFile(ctx, ix, save); err != nil {
+		return err
+	}
+	f.worded = now
 	if save {
 		f.saved = now
 	}
+	return nil
 }
 
 // settleSearchFile gives the database the file's next word, and with save also
@@ -662,7 +784,7 @@ func (c *Catalog) settleSearchFile(ctx context.Context, ix *searchfile.Index, sa
 			return err
 		}
 		// Servers that stayed away too long. The day is in their name.
-		rows, err := tx.QueryContext(ctx, `SELECT name FROM `+titleChangeConsumers+` WHERE name>=? AND name<?`, searchConsumerPrefix, searchConsumerEnd)
+		rows, err := tx.QueryContext(ctx, `SELECT name FROM `+titleChangeConsumers+` WHERE substr(name,1,?)=?`, len(searchConsumerPrefix), searchConsumerPrefix)
 		if err != nil {
 			return err
 		}
@@ -702,18 +824,25 @@ func (c *Catalog) settleSearchFile(ctx context.Context, ix *searchfile.Index, sa
 	return nil
 }
 
-// searchFileFailed ends a file that cannot go on; the next look makes a new one.
-func (c *Catalog) searchFileFailed(ctx context.Context, ix *searchfile.Index, err error) {
+// searchFileFailed gives a file that failed a rest, or ends it when it is of no
+// use any more: the next look makes a new one. The caller holds searchFile.mu.
+func (c *Catalog) searchFileFailed(ctx context.Context, ix *searchfile.Index, now time.Time, err error) {
 	if ctx.Err() != nil {
 		return
 	}
-	if !errors.Is(err, errSearchFileLost) && !searchfile.Damaged(err) {
-		c.log.Warn("search: could not bring the file of names up to date; it is tried again", "err", err)
+	f := &c.searchFile
+	if f.failing.IsZero() {
+		f.failing = now
+	}
+	if !errors.Is(err, errSearchFileLost) && !searchfile.Damaged(err) && now.Sub(f.failing) < searchFileGivenUp {
+		rest := f.nextRest()
+		f.restUntil.Store(now.Add(rest).UnixNano())
+		c.log.Warn("search: could not bring the file of names up to date; it is tried again", "again_in", rest, "err", err)
 		return
 	}
 	c.log.Warn("search: the file of names is of no use any more and is made again", "err", err)
-	f := &c.searchFile
 	f.index.Store(nil)
+	f.failing = time.Time{}
 	if removed := errors.Join(ix.Close(), searchfile.Remove(f.path)); removed != nil {
 		c.log.Warn("search: could not delete the old file of names", "err", removed)
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -74,7 +75,7 @@ var childChangeColumns = []string{"key", "type", "adult", "title", "original_tit
 
 // searchConsumers is the condition that some server follows the journal for its
 // search file.
-const searchConsumers = `EXISTS(SELECT 1 FROM ` + titleChangeConsumers + ` WHERE name>='` + searchConsumerPrefix + `' AND name<'` + searchConsumerEnd + `')`
+const searchConsumers = `EXISTS(SELECT 1 FROM ` + titleChangeConsumers + ` WHERE substr(name,1,7)='` + searchConsumerPrefix + `')`
 
 func titleChangedSQL(columns []string) string {
 	parts := make([]string, len(columns))
@@ -302,10 +303,11 @@ func (m *Mirror) TitleChangesSince(ctx context.Context, pos int64, limit int) (k
 		rows, err = m.db.QueryContext(ctx, `WITH h AS (SELECT pg_snapshot_xmin(pg_current_snapshot())::text::bigint AS hi)
 SELECT c.key,h.hi FROM h LEFT JOIN (SELECT key FROM `+titleChangesTable+` WHERE seq>=? AND key<`+titleKeyBound+` LIMIT ?) c ON true`, pos, limit+1)
 	} else {
+		// By position ("+key"): after a first sync the journal is long.
 		// The position goes past the seasons and episodes in between, so that
 		// they do not wait for the next changed film to be pruned.
 		rows, err = m.db.QueryContext(ctx, `WITH h AS (SELECT COALESCE(MAX(seq),0)+1 AS hi FROM `+titleChangesTable+`)
-SELECT c.key,h.hi FROM h LEFT JOIN (SELECT key FROM `+titleChangesTable+` WHERE seq>=? AND key<`+titleKeyBound+` LIMIT ?) c ON true`, pos, limit+1)
+SELECT c.key,h.hi FROM h LEFT JOIN (SELECT key FROM `+titleChangesTable+` WHERE seq>=? AND +key<`+titleKeyBound+` LIMIT ?) c ON true`, pos, limit+1)
 	}
 	if err != nil {
 		return nil, 0, false, err
@@ -343,7 +345,10 @@ func (m *Mirror) AdvanceTitleChanges(ctx context.Context, name string, pos int64
 
 // prunedAtOnce bounds how long one turn of pruning holds the writer: a first
 // sync leaves millions of rows behind.
-const prunedAtOnce = 5000
+const (
+	prunedAtOnce = 5000
+	prunePause   = 50 * time.Millisecond
+)
 
 func pruneTitleChanges(ctx context.Context, db *sql.DB) error {
 	where := `seq<(SELECT MIN(pos) FROM ` + titleChangeConsumers + `)`
@@ -352,13 +357,22 @@ func pruneTitleChanges(ctx context.Context, db *sql.DB) error {
 		where += ` AND seq<(SELECT MAX(seq) FROM ` + titleChangesTable + `)`
 	}
 	for {
-		result, err := db.ExecContext(ctx, `DELETE FROM `+titleChangesTable+` WHERE key IN (SELECT key FROM `+titleChangesTable+
-			` WHERE `+where+` ORDER BY seq LIMIT ?)`, prunedAtOnce)
-		if err != nil {
+		var pruned int64
+		// A turn of its own each, and people's writes go between them.
+		if err := store.RunBackgroundTx(ctx, db, func(tx *sql.Tx) error {
+			result, err := tx.ExecContext(ctx, `DELETE FROM `+titleChangesTable+` WHERE key IN (SELECT key FROM `+titleChangesTable+
+				` WHERE `+where+` ORDER BY seq LIMIT ?)`, prunedAtOnce)
+			if err == nil {
+				pruned, err = result.RowsAffected()
+			}
+			return err
+		}); err != nil || pruned < prunedAtOnce {
 			return err
 		}
-		if n, err := result.RowsAffected(); err != nil || n < prunedAtOnce {
-			return err
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(prunePause):
 		}
 	}
 }

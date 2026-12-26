@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"slices"
 	"strings"
 )
@@ -199,7 +200,8 @@ type Batch struct {
 	Applied int64
 }
 
-// Apply writes a batch and shows it to the searches that begin after it.
+// Apply writes a batch and shows it to the searches that begin after it. A power
+// cut can lose the last batches; State().Applied then says so.
 func (ix *Index) Apply(ctx context.Context, b Batch) error {
 	ix.write.Lock()
 	defer ix.write.Unlock()
@@ -223,6 +225,16 @@ func (ix *Index) Apply(ctx context.Context, b Batch) error {
 	}
 	for id, name := range b.Series {
 		if err := w.putSeries(ctx, id, name); err != nil {
+			return err
+		}
+	}
+	// The words in memory are saved once in a while; until then this is what
+	// has changed since.
+	for word, names := range w.counts {
+		if names == 0 {
+			continue
+		}
+		if _, err := w.tx.ExecContext(ctx, `INSERT INTO counts(word,names) VALUES(?,?) ON CONFLICT(word) DO UPDATE SET names=names+excluded.names`, word, names); err != nil {
 			return err
 		}
 	}
@@ -253,8 +265,21 @@ func (ix *Index) TakeWord(ctx context.Context, next int64) error {
 	})
 }
 
+// commitState writes state, and more with it, and returns when a power cut can
+// no longer undo it or anything written before.
 func (ix *Index) commitState(ctx context.Context, state State, more func(*sql.Tx) error) error {
-	tx, err := ix.db.BeginTx(ctx, nil)
+	conn, err := ix.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if ix.path != "" {
+		if _, err := conn.ExecContext(ctx, `PRAGMA synchronous=EXTRA`); err != nil {
+			return err
+		}
+		defer conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA synchronous=NORMAL`)
+	}
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -385,13 +410,13 @@ func (ix *Index) Fill(ctx context.Context, state State, series map[int64]string,
 	}
 	s.words = words
 	state.Ready, state.Since, state.Saved = true, state.Applied, state.Applied
-	if err := ix.commitState(ctx, state, func(tx *sql.Tx) error { return s.save(ctx, tx) }); err != nil {
+	ix.snap.Store(s)
+	if err := ix.saveMemory(ctx, state); err != nil {
 		return err
 	}
 	if ix.path != "" {
 		_, _ = ix.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 	}
-	ix.snap.Store(s)
 	return nil
 }
 
@@ -417,7 +442,8 @@ func (ix *Index) readVocabulary(ctx context.Context) (*vocabulary, error) {
 
 // SaveMemory writes the numbers and words that are in memory into the file, so
 // that the next start reads them there instead of asking the database for every
-// title. It returns the position they belong to.
+// title. Only what differs from the last time is written. It returns the
+// position they belong to.
 func (ix *Index) SaveMemory(ctx context.Context) (int64, error) {
 	ix.write.Lock()
 	defer ix.write.Unlock()
@@ -426,44 +452,80 @@ func (ix *Index) SaveMemory(ctx context.Context) (int64, error) {
 	}
 	state := ix.state
 	state.Saved = state.Applied
-	s := ix.snap.Load()
-	err := ix.commitState(ctx, state, func(tx *sql.Tx) error { return s.save(ctx, tx) })
-	return ix.state.Saved, err
+	return state.Saved, ix.saveMemory(ctx, state)
 }
 
 const memoryBlock = 1 << 20
 
-func (s *Snapshot) save(ctx context.Context, tx *sql.Tx) error {
-	if _, err := tx.ExecContext(ctx, `DELETE FROM memory`); err != nil {
-		return err
-	}
+// parts are what is saved of a snapshot.
+func (s *Snapshot) parts() ([]part, error) {
 	counts := make([]uint32, s.words.len())
 	for i := range counts {
 		counts[i] = s.words.before[i+1] - s.words.before[i]
 	}
-	for _, part := range []struct {
-		name string
-		data any
-	}{
-		{"keys", s.keys}, {"kind", s.kind}, {"year", s.year}, {"rank", s.rank}, {"series", s.series},
-		{"words", []byte(s.words.text)}, {"offsets", s.words.offsets}, {"names", counts},
-	} {
-		data, err := binary.Append(nil, binary.LittleEndian, part.data)
-		if err != nil {
+	parts := []part{{name: "keys", of: s.keys}, {name: "kind", of: s.kind}, {name: "year", of: s.year}, {name: "rank", of: s.rank}, {name: "series", of: s.series},
+		{name: "words", of: []byte(s.words.text)}, {name: "offsets", of: s.words.offsets}, {name: "names", of: counts}}
+	for i, p := range parts {
+		var err error
+		if parts[i].data, err = binary.Append(nil, binary.LittleEndian, p.of); err != nil {
+			return nil, err
+		}
+	}
+	return parts, nil
+}
+
+type part struct {
+	name string
+	of   any
+	data []byte
+}
+
+var blockSeed = maphash.MakeSeed()
+
+func (p part) sums() []uint64 {
+	var sums []uint64
+	for block := range slices.Chunk(p.data, memoryBlock) {
+		sums = append(sums, maphash.Bytes(blockSeed, block))
+	}
+	return sums
+}
+
+func (ix *Index) saveMemory(ctx context.Context, state State) error {
+	parts, err := ix.snap.Load().parts()
+	if err != nil {
+		return err
+	}
+	saved := make(map[string][]uint64, len(parts))
+	if err := ix.commitState(ctx, state, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM counts`); err != nil {
 			return err
 		}
-		for block := 0; block*memoryBlock < len(data); block++ {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO memory(part,block,data) VALUES(?,?,?)`, part.name, block,
-				data[block*memoryBlock:min(len(data), (block+1)*memoryBlock)]); err != nil {
+		for _, p := range parts {
+			had := ix.saved[p.name]
+			saved[p.name] = p.sums()
+			for i, sum := range saved[p.name] {
+				if i < len(had) && had[i] == sum {
+					continue
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO memory(part,block,data) VALUES(?,?,?) ON CONFLICT(part,block) DO UPDATE SET data=excluded.data`,
+					p.name, i, p.data[i*memoryBlock:min(len(p.data), (i+1)*memoryBlock)]); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM memory WHERE part=? AND block>=?`, p.name, len(saved[p.name])); err != nil {
 				return err
 			}
 		}
+		return nil
+	}); err != nil {
+		return err
 	}
+	ix.saved = saved
 	return nil
 }
 
-// LoadMemory reads back what SaveMemory wrote. The changes since State().Saved
-// have to be applied again.
+// LoadMemory reads back what SaveMemory wrote, and the words that changed since.
+// The changes of titles since State().Saved have to be applied again.
 func (ix *Index) LoadMemory(ctx context.Context) error {
 	ix.write.Lock()
 	defer ix.write.Unlock()
@@ -526,7 +588,34 @@ func (ix *Index) LoadMemory(ctx context.Context) error {
 		}
 		b.add(text[offsets[i]:offsets[i+1]], names)
 	}
+	changes, err := ix.changedCounts(ctx)
+	if err != nil {
+		return err
+	}
 	s.words = b.done()
+	ix.saved = make(map[string][]uint64, len(parts))
+	for name, data := range parts {
+		ix.saved[name] = part{data: data.Bytes()}.sums()
+	}
+	s.words = s.words.with(changes)
 	ix.snap.Store(s)
 	return nil
+}
+
+func (ix *Index) changedCounts(ctx context.Context) (map[string]int, error) {
+	rows, err := ix.db.QueryContext(ctx, `SELECT word,names FROM counts`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	changes := map[string]int{}
+	for rows.Next() {
+		var word string
+		var names int
+		if err := rows.Scan(&word, &names); err != nil {
+			return nil, err
+		}
+		changes[word] = names
+	}
+	return changes, rows.Err()
 }

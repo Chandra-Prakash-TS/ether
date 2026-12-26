@@ -50,6 +50,22 @@ func (s *Snapshot) Bytes() int {
 
 func small(n int) uint16 { return uint16(min(max(n, 0), 1<<16-1)) }
 
+// changed is one column of s after the changes, or the column itself.
+func changed[T comparable](s *Snapshot, column []T, changes []Title, value func(Title) T) []T {
+	own := false
+	for _, t := range changes {
+		ord, ok := s.Find(t.Key)
+		if !ok || column[ord] == value(t) {
+			continue
+		}
+		if !own {
+			column, own = slices.Clone(column), true
+		}
+		column[ord] = value(t)
+	}
+	return column
+}
+
 // with returns s after the changes, which are in key order. A Title with Kind 0
 // is gone.
 func (s *Snapshot) with(changes []Title, words *vocabulary, namesMoved bool) *Snapshot {
@@ -63,12 +79,12 @@ func (s *Snapshot) with(changes []Title, words *vocabulary, namesMoved bool) *Sn
 		out.names++
 	}
 	if !moved {
-		out.keys, out.kind, out.year, out.rank, out.series = s.keys, slices.Clone(s.kind), slices.Clone(s.year), slices.Clone(s.rank), slices.Clone(s.series)
-		for _, t := range changes {
-			if ord, ok := s.Find(t.Key); ok {
-				out.kind[ord], out.year[ord], out.rank[ord], out.series[ord] = t.Kind, small(t.Year), small(t.Rank), t.Series
-			}
-		}
+		// Mostly the popularities alone move: the rest is shared.
+		out.keys = s.keys
+		out.kind = changed(s, s.kind, changes, func(t Title) Kind { return t.Kind })
+		out.year = changed(s, s.year, changes, func(t Title) uint16 { return small(t.Year) })
+		out.rank = changed(s, s.rank, changes, func(t Title) uint16 { return small(t.Rank) })
+		out.series = changed(s, s.series, changes, func(t Title) int64 { return t.Series })
 		return out
 	}
 	n := len(s.keys) + len(changes)
@@ -184,8 +200,12 @@ func (v *vocabulary) find(word string) (int, bool) {
 	return i, i < v.len() && v.word(i) == word
 }
 
-// Names returns how many names hold word.
-func (s *Snapshot) Names(word string) int64 {
+// Names moves when a name, or the place of a title in memory, has changed; not
+// for a popularity.
+func (s *Snapshot) Names() uint64 { return s.names }
+
+// NamesWith returns how many names hold word.
+func (s *Snapshot) NamesWith(word string) int64 {
 	if i, ok := s.words.find(word); ok {
 		return int64(s.words.before[i+1] - s.words.before[i])
 	}
@@ -240,4 +260,14 @@ func (s *Snapshot) Near(word string, edits, limit int, distance func(string) (in
 		return cmp.Or(cmp.Compare(a.Edits, b.Edits), cmp.Compare(b.Names, a.Names), strings.Compare(a.Word, b.Word))
 	})
 	return out[:min(len(out), limit)]
+}
+
+// Words returns every word with the number of names that hold it. It is for
+// tests: the list is long.
+func (s *Snapshot) Words() map[string]int {
+	words := make(map[string]int, s.words.len())
+	for i := range s.words.len() {
+		words[s.words.word(i)] = int(s.words.before[i+1] - s.words.before[i])
+	}
+	return words
 }

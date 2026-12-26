@@ -749,6 +749,14 @@ func (s *Service) buildBrowsePlan(
 		driver = nil
 	}
 
+	if driver == nil && !q.seek && !q.OrderedLibrary && q.ShelfPolicy == nil && q.CollectionID == 0 && parentRef == "" && col != "seq" && kind != "field" && kind != "last_viewed" {
+		if few, err := s.fewRated(ctx, q, tally.libTotal); err != nil {
+			return browseQueryPlan{}, err
+		} else if few != nil {
+			driver = few
+		}
+	}
+
 	// Base filter predicate.
 	var bw strings.Builder
 	baseArgs := []any{int64(q.LibraryID)}

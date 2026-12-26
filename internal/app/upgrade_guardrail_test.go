@@ -335,6 +335,9 @@ func onlineUpgradeMatchesOffline(t *testing.T, swapped bool) {
 	}
 
 	onlineSchema, offlineSchema := upgradedSchema(t, online), upgradedSchema(t, offline)
+	if swapped {
+		forgetGoneWithTheirTable(onlineSchema, offlineSchema)
+	}
 	for _, name := range sortedKeys(offlineSchema) {
 		if got, ok := onlineSchema[name]; !ok {
 			t.Errorf("the online upgrade did not create %s", name)
@@ -1073,6 +1076,17 @@ var schemaSpace = regexp.MustCompile(`\s+`)
 // statement is compared without its layout or its quoting: an index built
 // after listening is created from the migration's statement rewritten so
 // that it can run twice. SQLite's own statistics tables are left out.
+// forgetGoneWithTheirTable takes out of offline the indexes of the previous release that
+// stay in a table and are left out of a rebuilt one.
+func forgetGoneWithTheirTable(online, offline map[string]string) {
+	for name := range offline {
+		index, ok := strings.CutPrefix(name, "index ")
+		if _, there := online[name]; ok && !there && store.IndexGoesWithItsTable(index) {
+			delete(offline, name)
+		}
+	}
+}
+
 func upgradedSchema(t *testing.T, db *sql.DB) map[string]string {
 	t.Helper()
 	rows, err := db.Query(`SELECT type,name,tbl_name,COALESCE(sql,'') FROM sqlite_schema WHERE name NOT LIKE 'sqlite\_%' ESCAPE '\'`)

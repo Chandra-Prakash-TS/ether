@@ -694,7 +694,11 @@ func olderReleasesMatchOffline(t *testing.T, swapped bool) {
 			if cursors := queryLines(t, online, `SELECT component||'/'||version FROM schema_migration_progress ORDER BY component,version`); cursors != "" {
 				t.Errorf("the finished online upgrade left cursors behind:\n%s", cursors)
 			}
-			assertSameSchema(t, upgradedSchema(t, online), upgradedSchema(t, offline))
+			onlineSchema, offlineSchema := upgradedSchema(t, online), upgradedSchema(t, offline)
+			if swapped {
+				forgetGoneWithTheirTable(onlineSchema, offlineSchema)
+			}
+			assertSameSchema(t, onlineSchema, offlineSchema)
 			assertSameBackfilledRows(t, online, offline)
 			if swapped {
 				assertRepairBuildsBySwap(t, online)

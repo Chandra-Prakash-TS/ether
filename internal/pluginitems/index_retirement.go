@@ -5,7 +5,7 @@ import "github.com/braedonsaunders/ether/internal/store"
 const pluginIndexRetirementVersion = 94
 
 func init() {
-	previous := sqlitePluginRetirements(
+	store.RetireIndexes("pluginitems", pluginIndexRetirementVersion, append(stayingPluginRetirements(
 		// Each track seek fixes its scope and reverses both ordered columns.
 		"plugin_items_track_order_desc",
 		"plugin_items_level_track_order_desc",
@@ -16,11 +16,7 @@ func init() {
 		"plugin_items_updated_desc",
 		"plugin_items_level_updated_desc",
 		"plugin_items_parent_updated_desc",
-	)
-	for i := range previous { // v0.4.1 made these
-		previous[i].Stays = store.SQLite
-	}
-	store.RetireIndexes("pluginitems", pluginIndexRetirementVersion, append(previous, sqlitePluginRetirements(
+	), sqlitePluginRetirements(
 		"plugin_items_union_title_desc",
 		"plugin_items_union_added_desc",
 	)...)...)
@@ -38,6 +34,15 @@ func sqlitePluginRetirements(names ...string) []store.RetiredIndex {
 	indexes := make([]store.RetiredIndex, 0, len(names))
 	for _, name := range names {
 		indexes = append(indexes, store.RetiredIndex{Name: name, Only: store.SQLite})
+	}
+	return indexes
+}
+
+// stayingPluginRetirements are those that v0.4.1 made.
+func stayingPluginRetirements(names ...string) []store.RetiredIndex {
+	indexes := sqlitePluginRetirements(names...)
+	for i := range indexes {
+		indexes[i].Stays = store.SQLite
 	}
 	return indexes
 }

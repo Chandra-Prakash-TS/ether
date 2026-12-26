@@ -159,7 +159,7 @@ func (p swapPlan) names() []string {
 // it writes every such index again, only for it to be dropped.
 func (p swapPlan) retired() string {
 	for _, index := range slices.Concat(p.Kept, p.Built) {
-		if goesWithItsTable(index.Name) {
+		if IndexGoesWithItsTable(index.Name) {
 			return index.Name
 		}
 	}
@@ -1745,7 +1745,7 @@ func (g *writeGate) swapWants(ctx context.Context, db *sql.DB, table string, req
 		return nil, nil, err
 	}
 	for _, index := range own {
-		if goesWithItsTable(index.name) && !slices.Contains(dropNames, index.name) {
+		if IndexGoesWithItsTable(index.name) && !slices.Contains(dropNames, index.name) {
 			dropNames = append(dropNames, index.name)
 		}
 	}

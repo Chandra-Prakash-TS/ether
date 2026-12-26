@@ -106,8 +106,8 @@ func IndexRetired(d Dialect, name string) bool {
 	return retiredIndexes[d][name]
 }
 
-// goesWithItsTable reports whether a rebuilt SQLite table is left without the index.
-func goesWithItsTable(name string) bool {
+// IndexGoesWithItsTable reports whether a rebuilt SQLite table is left without the index.
+func IndexGoesWithItsTable(name string) bool {
 	retiredIndexMu.RLock()
 	defer retiredIndexMu.RUnlock()
 	return retiredIndexes[SQLite][name] && !namedIndexes[name]

@@ -489,6 +489,9 @@ type childRules struct {
 	ownArgs  []any
 	show     string
 	showArgs []any
+	// series is the part of show about t alone; seen is what is left of it.
+	series, seen         string
+	seriesArgs, seenArgs []any
 	// listable is the condition of own on the dates of a season and its episodes,
 	// listableAlone the same for a series without stored episodes.
 	listable, listableAlone string
@@ -560,7 +563,8 @@ func (c *Catalog) storedEpisodeRules(ctx context.Context, f core.Filter) (childR
 		showCond += " AND (" + clause + ")"
 		probeArgs = append(probeArgs, a...)
 	}
-	return childRules{own: conds, ownArgs: outArgs, show: showCond, showArgs: probeArgs}, nil
+	return childRules{own: conds, ownArgs: outArgs, show: showCond, showArgs: probeArgs,
+		series: where, seriesArgs: args, seen: strings.TrimPrefix(showCond[len(where):], " AND "), seenArgs: probeArgs[len(args):]}, nil
 }
 
 // StoredEpisodesByKey returns up to limit stored, aired, non-adult episodes
@@ -1058,7 +1062,22 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}()
 	}
 
-	if len(q.SortTerms) != 0 {
+	resumeViewer, resumable := episodeResumeViewer(q.Filter.Group)
+	var items []core.Title
+	var found bool
+	if !q.NoTotal && !boundedTotal && !q.SortLastViewed && !played && !resumable && store.DialectOf(c.db) == store.SQLite {
+		order, index, front, back := c.episodeOrder(ctx, q)
+		if back = back && offset > total/2 && foundByWalking(total-offset, total) && core.ExactListingTotal(ctx) && !storedShowScoped(q.Filter); back {
+			items, found, err = c.lastEpisodes(ctx, q.Filter, index, order, offset, limit, total)
+		} else if order != "" && !(front && (afterKey != 0 || foundByWalking(offset+limit, total))) {
+			items, found, err = c.episodePageBySeries(ctx, q.Filter, order, offset, limit, total, total <= fewChildren)
+		}
+		if err != nil {
+			return core.Page{}, err
+		}
+	}
+
+	if len(q.SortTerms) != 0 && !found {
 		if sort := c.indexedBrowseSort(ctx, q, "e"); sort.index != "" && (!ownedLibrarySource(q.Filter) || q.Filter.EpisodeShowKey != 0) && q.Filter.IncludeKeys == nil {
 			where, args, err := c.storedEpisodesProbeWhere(ctx, q.Filter)
 			if err != nil {
@@ -1098,6 +1117,11 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		if err != nil {
 			return core.Page{}, err
 		}
+		if rules, ok, err := c.episodesBySeries(ctx, q.Filter); err != nil {
+			return core.Page{}, err
+		} else if ok && sortsWholeList(q) {
+			where, args = strings.Join(append(rules.own, rules.show), " AND "), slices.Concat(rules.ownArgs, rules.showArgs)
+		}
 		items, err := c.browseSortTermPage(ctx, q, "e", "catalog_titles e"+c.arrIndexHint(q.Filter)+" JOIN catalog_titles t ON t.key=e.show_key", where, args, offset, limit)
 		if q.NoTotal {
 			total = offset + len(items)
@@ -1118,7 +1142,6 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 		}
 		return core.Page{Items: items, Total: total, TotalExact: !q.NoTotal && published}, err
 	}
-	resumeViewer, resumable := episodeResumeViewer(q.Filter.Group)
 	if q.SortLastViewed && (!resumable || len(q.SecondarySorts) > 0 || resumeViewer != q.SortViewerID) {
 		where, args, err := c.storedEpisodesWhere(ctx, q.Filter)
 		if err != nil {
@@ -1148,8 +1171,9 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	// common all-zero case. Avoid a separate probe of the entire population.
 	smallScoped := q.Filter.EpisodeShowKey != 0 || storedShowScoped(q.Filter) &&
 		((!q.NoTotal && !boundedTotal && total <= 5000) || hasCollectionMembers(q.Filter) || ownedLibrarySource(q.Filter))
-	var items []core.Title
-	if len(seekSpecs) != 0 && afterKey != 0 && !keyOrder && !resumable && !played {
+	if found {
+		err = nil
+	} else if len(seekSpecs) != 0 && afterKey != 0 && !keyOrder && !resumable && !played {
 		items, err = c.seekEpisodePage(ctx, q, seekSpecs, afterKey, limit)
 		if err != nil && !errors.Is(err, core.ErrSeekUnavailable) {
 			return core.Page{}, err
@@ -1159,7 +1183,7 @@ func (c *Catalog) BrowseStoredEpisodes(ctx context.Context, q core.BrowseQuery) 
 	}
 	switch {
 	case err == nil:
-		// The cursor already supplied this page.
+		// The cursor or the series already supplied this page.
 	case played:
 		items, err = c.playedEpisodeOrderPage(ctx, q, afterKey, offset, limit, keyOrder || ratingKeyOrder)
 	case (keyOrder || ratingKeyOrder) && q.Filter.IncludeKeys == nil &&
@@ -1535,7 +1559,7 @@ func (c *Catalog) storedSeasonRules(ctx context.Context, f core.Filter, probePar
 		where += " AND (" + clause + ")"
 		args = append(args, a...)
 	}
-	return childRules{conds, outArgs, where, args, listable, listableAlone}, nil
+	return childRules{own: conds, ownArgs: outArgs, show: where, showArgs: args, listable: listable, listableAlone: listableAlone}, nil
 }
 
 // StoredSeasonsByKey returns up to limit stored, listable seasons after the

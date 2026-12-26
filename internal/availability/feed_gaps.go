@@ -38,6 +38,9 @@ const (
 	// feedGapSpare is how long before it was noticed a gap can have begun: since the
 	// last look at the feed.
 	feedGapSpare = 2 * time.Hour
+	// feedGapLongest is how far back one gap after another can reach. Without an end a
+	// feed that loses something at every look would have titles searched for for months.
+	feedGapLongest = 14 * 24 * time.Hour
 
 	// Behind each stands the kind of title.
 	feedSkippedKey     = "availability_feed_skipped:"
@@ -62,7 +65,8 @@ func tells(f core.ReleaseFeed, kind core.MediaType) bool {
 	return f.Supported && (len(f.MediaTypes) == 0 || slices.Contains(f.MediaTypes, kind))
 }
 
-// noteSkipped stores that a feed's gap was given up.
+// noteSkipped stores that a feed's gap was given up. What an earlier one has lost may not
+// have been searched for yet, so the two become one that begins with the first.
 func (s *Service) noteSkipped(ctx context.Context, f core.ReleaseFeed, from time.Time) error {
 	if !s.hasCatalogTitles {
 		return nil
@@ -70,14 +74,22 @@ func (s *Service) noteSkipped(ctx context.Context, f core.ReleaseFeed, from time
 	if from.IsZero() {
 		from = s.now()
 	}
+	now := s.now()
 	for _, kind := range []core.MediaType{core.TypeMovie, core.TypeEpisode} {
 		if !tells(f, kind) {
 			continue
 		}
-		if err := s.writeStamp(ctx, feedSkippedFromKey+string(kind), from.Add(-feedGapSpare)); err != nil {
+		begin := from.Add(-feedGapSpare)
+		if now.Sub(readStamp(ctx, s.db, feedSkippedKey+string(kind))) < feedGapWindow {
+			before := readStamp(ctx, s.db, feedSkippedFromKey+string(kind))
+			if before = later(before, now.Add(-feedGapLongest)); before.Before(begin) {
+				begin = before
+			}
+		}
+		if err := s.writeStamp(ctx, feedSkippedFromKey+string(kind), begin); err != nil {
 			return err
 		}
-		if err := s.writeStamp(ctx, feedSkippedKey+string(kind), s.now()); err != nil {
+		if err := s.writeStamp(ctx, feedSkippedKey+string(kind), now); err != nil {
 			return err
 		}
 	}

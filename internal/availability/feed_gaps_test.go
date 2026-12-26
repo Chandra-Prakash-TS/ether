@@ -419,3 +419,69 @@ func TestAFeedThatHadItsRequestsForTheDaySaysSo(t *testing.T) {
 		t.Error("its state still says so on the next day")
 	}
 }
+
+// The server was off for days, and the feed loses something at the next look as well. What
+// was lost while it was off is still searched for.
+func TestANewGapDoesntMakeAFeedForgetTheOneBefore(t *testing.T) {
+	x := newEpisodeServer(t, time.Date(2026, 12, 11, 4, 0, 0, 0, time.UTC))
+	x.skipping(nil)
+	x.newestOnly, x.nothingBehind = false, true
+	x.series(1, "Copper Field", "2026-12-14")
+	x.series(2, "Empty Reef", "2026-12-14")
+	x.post("Unheard.Quarry.S01E01.1080p.WEB.H264-QUAY")
+	x.until("2026-12-11 10:00")
+	x.now = x.at("2026-12-15 20:00") // off all the time
+	x.post("Copper.Field.S02E01.1080p.WEB.H264-QUAY")
+	x.now = x.at("2026-12-17 10:00")
+	for range 8 { // before every look more is posted than the feed shows
+		x.flood()
+		x.until(x.now.Add(30 * time.Minute).Format("2006-01-02 15:04"))
+	}
+	x.want(1, 1, true, "lost while the server was off, and a search has found it")
+	x.want(2, 1, false, "nobody has a copy")
+}
+
+// A feed that loses something at every look has one gap without end. It reaches back two
+// weeks at most, and an episode without a copy is searched for a few times all the same.
+func TestAFeedThatLosesSomethingAtEveryLookIsntSearchedForForEver(t *testing.T) {
+	x := newEpisodeServer(t, time.Date(2026, 12, 11, 4, 0, 0, 0, time.UTC))
+	x.skipping(nil)
+	x.newestOnly, x.nothingBehind = false, true
+	days := make([]string, 20)
+	for i := range days {
+		days[i] = x.now.AddDate(0, 0, i).Format(time.DateOnly)
+	}
+	for id := range int64(3) {
+		x.series(id+1, seriesName(id+1), days...)
+	}
+	x.post("Unheard.Quarry.S01E01.1080p.WEB.H264-QUAY")
+	x.until("2026-12-11 08:00")
+	for range len(days) * 4 {
+		x.flood()
+		x.until(x.now.Add(6 * time.Hour).Format("2006-01-02 15:04"))
+		for _, kind := range []core.MediaType{core.TypeMovie, core.TypeEpisode} {
+			from := readStamp(t.Context(), x.svc.db, feedSkippedFromKey+string(kind))
+			if from.IsZero() || x.now.Sub(from) > feedGapLongest+24*time.Hour {
+				t.Fatalf("%s at %s: the gap begins at %v", kind, x.now, from)
+			}
+		}
+	}
+	type asked struct {
+		series  string
+		episode int // 0 for the whole season
+	}
+	each := map[asked]int{}
+	for _, req := range x.searches {
+		each[asked{req.Title, req.Episode}]++
+	}
+	t.Logf("%d searches in %d days", len(x.searches), len(days))
+	for what, n := range each {
+		most := 6
+		if what.episode == 0 {
+			most = 2 * len(days)
+		}
+		if n > most {
+			t.Errorf("%+v: searched for %d times, want at most %d", what, n, most)
+		}
+	}
+}

@@ -467,7 +467,24 @@ func snapshotUnderWay(ctx context.Context, db *sql.DB) bool {
 
 // dropEmpty drops objects that have nothing left in them.
 func dropEmpty(ctx context.Context, db *sql.DB, objects []droppedObject) (bool, error) {
+	// Empty as they are, for each of their b-trees the last root moves.
+	count := 0
+	for _, o := range objects {
+		trees, err := objectTrees(ctx, db, o)
+		if err != nil {
+			return false, err
+		}
+		count += len(trees)
+	}
+	moved, err := movedRoots(ctx, db, count+1)
+	if err != nil {
+		return false, err
+	}
+	if err := readPages(ctx, db, moved); err != nil {
+		return false, err
+	}
 	return runOnlineStep(ctx, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		gateOfDB(ctx, db).extendHeld(time.Now().Add(maintenanceHold))
 		for _, o := range objects {
 			trees, err := objectTrees(ctx, tx, o)
 			if err != nil {
@@ -491,12 +508,13 @@ func dropEmpty(ctx context.Context, db *sql.DB, objects []droppedObject) (bool, 
 // gather reads the first of objects that can go, as many as fit in a turn. more says that it
 // has ended before it had looked at all.
 func (r *dropRegistry) gather(ctx context.Context, db *sql.DB, objects []droppedObject, alone, first bool) (ready []readyDrop, more bool, err error) {
-	began, pages := time.Now(), 0
-	for i, o := range objects {
+	began, pages, looked := time.Now(), 0, false
+	for _, o := range objects {
 		if !alone && r.rests(ctx, db, o) {
 			continue
 		}
-		if i > 0 && time.Since(began) > schemaReadAhead || len(ready) > 0 && pages >= r.most(dropHold) {
+		// Not before one has been read or noted: the next turn would begin at the same.
+		if looked && time.Since(began) > schemaReadAhead || len(ready) > 0 && pages >= r.most(dropHold) {
 			return ready, true, nil
 		}
 		if alone {
@@ -511,8 +529,10 @@ func (r *dropRegistry) gather(ctx context.Context, db *sql.DB, objects []dropped
 			// Whatever it is, the drop would have to read it.
 			storeLog().Debug("store: could not read what is to be dropped", "name", o.name(), "err", err)
 			r.stays(o, drop.pages, "it could not be read")
+			looked = true
 			continue
 		}
+		looked = looked || ok || r.rests(ctx, db, o)
 		if ok {
 			ready = append(ready, drop)
 			pages += drop.pages

@@ -32,6 +32,16 @@ type passedOver struct {
 	more int  // how many match
 	// drawn, for the random order, are all that match. Which are kept is drawn from them.
 	drawn []drawnTitle
+	// waiting, for an order by an air date, are all series that match. Their dates are
+	// looked up together, and which are kept is known then.
+	waiting []waitingShow
+}
+
+type waitingShow struct {
+	key      core.RatingKey
+	pop      float64
+	airDate  int64
+	unshared bool
 }
 
 type drawnTitle struct {
@@ -66,27 +76,16 @@ func (sv *catalogueSieve) moves(e *entry) bool {
 	return sv.coming() && e.released > sv.now.Unix()
 }
 
-// awaits reports whether r is about dates of e that are looked up after the catalogue is
-// read.
-func (sv *catalogueSieve) awaits(e *entry, r *rule) bool {
-	return e.typ == core.TypeShow && ruleHas(r, (*rule).airDateRule)
-}
-
 func (sv *catalogueSieve) coming() bool {
 	return sv.sp.ReleaseMode == "upcoming" || sv.sp.ReleaseMode == "mixed"
 }
 
 func (sv *catalogueSieve) airRules() bool {
-	air := func(r *rule) bool { return ruleHas(r, (*rule).airDateRule) }
-	return slices.ContainsFunc(sv.rules, air) || slices.ContainsFunc(sv.excludes, air)
+	return slices.ContainsFunc(sv.rules, (*rule).airDateRule) || slices.ContainsFunc(sv.excludes, (*rule).airDateRule)
 }
 
-func (sv *catalogueSieve) airSort() bool {
-	return sv.sp.Sort == "latestEpisode" || sv.sp.Sort == "latestSeasonPremiere"
-}
-
-func ruleHas(r *rule, is func(*rule) bool) bool {
-	return is(r) || slices.ContainsFunc(r.children, func(c *rule) bool { return ruleHas(c, is) })
+func airSort(sp core.CollectionSpec) bool {
+	return sp.Sort == "latestEpisode" || sp.Sort == "latestSeasonPremiere"
 }
 
 // factsOf is what the rules look at beside a title's own row.
@@ -123,7 +122,7 @@ func (sv *catalogueSieve) filter(d store.Dialect) catalogueFilter {
 	if !sv.anyPersonal {
 		f = catalogueRulesFilter(d, sv.rules, sv.excludes, sv.sp.Match, sv.ec)
 		// A title that is judged later is judged by all rules.
-		if !sv.coming() && !sv.airRules() {
+		if !sv.coming() {
 			exact := 0
 			for _, r := range sv.rules {
 				if catalogueRuleFilter(d, r, sv.ec).exact {
@@ -173,6 +172,13 @@ const largeRead = 20_000
 // sieveCatalogue judges the catalogue's titles and adds those it holds to snap.
 func (s *Service) sieveCatalogue(ctx context.Context, sv *catalogueSieve, snap *snapshot) error {
 	f := sv.filter(store.DialectOf(s.db))
+	if sv.airRules() {
+		// Which series have such a date is known without the titles. A title that a source
+		// names can still get its date from TMDB; those are judged after this.
+		if err := s.evalAirRules(ctx, &sv.sp, nil, nil, sv.rules, sv.excludes, sv.ec); err != nil {
+			return err
+		}
+	}
 	keys, err := s.mirror.KeysWhere(ctx, f.where, f.args, false)
 	if err != nil {
 		return err
@@ -249,20 +255,12 @@ func (sv *catalogueSieve) failsByRow(e *entry) bool {
 	if !sv.fits(e) || slices.ContainsFunc(sv.rowExcludes, func(x *rule) bool { return x.match(e, sv.ec) }) {
 		return true
 	}
-	return sv.sp.Match != MatchAny && slices.ContainsFunc(sv.rowRules, func(r *rule) bool { return !sv.awaits(e, r) && !r.match(e, sv.ec) })
+	return sv.sp.Match != MatchAny && slices.ContainsFunc(sv.rowRules, func(r *rule) bool { return !r.match(e, sv.ec) })
 }
 
 func (sv *catalogueSieve) judge(e *entry) {
 	if sv.moves(e) {
 		sv.open = append(sv.open, e)
-		return
-	}
-	if e.typ == core.TypeShow && sv.airRules() {
-		// All rules are applied again when the dates are known.
-		if !slices.ContainsFunc(sv.excludes, func(x *rule) bool { return !sv.awaits(e, x) && x.match(e, sv.ec) }) &&
-			(sv.sp.Match == MatchAny || !slices.ContainsFunc(sv.rules, func(r *rule) bool { return !sv.awaits(e, r) && !r.match(e, sv.ec) })) {
-			sv.open = append(sv.open, e)
-		}
 		return
 	}
 	shared := sv.matchesRules(e)
@@ -281,8 +279,8 @@ func (sv *catalogueSieve) judge(e *entry) {
 		sv.out.drawn = append(sv.out.drawn, drawnTitle{e.key, !shared})
 		return
 	}
-	if sv.airSort() && e.typ == core.TypeShow {
-		sv.open = append(sv.open, e) // its place is known when its dates are
+	if airSort(sv.sp) && e.typ == core.TypeShow {
+		sv.out.waiting = append(sv.out.waiting, waitingShow{key: e.key, pop: e.pop, unshared: !shared})
 		return
 	}
 	if sv.held[group].add(sv, e) && shared {
@@ -355,6 +353,33 @@ func draw(titles []drawnTitle, seed uint64) []drawnTitle {
 		}
 	}
 	return out
+}
+
+// firstByAirDate returns the series among waiting that can be among the kept ones, now that
+// their dates are known, and how many others meet a shared rule.
+func firstByAirDate(waiting []waitingShow, desc bool) (first []*cand, more int) {
+	slices.SortFunc(waiting, func(a, b waitingShow) int {
+		if airDateBefore(a.airDate, b.airDate, a.pop, b.pop, a.key, b.key, desc) {
+			return -1
+		}
+		return 1
+	})
+	var held [2]int
+	for _, w := range waiting {
+		group, judged := 0, matches
+		if w.unshared {
+			group, judged = 1, matchesNoShared
+		}
+		if held[group] == keepMost {
+			if !w.unshared {
+				more++
+			}
+			continue
+		}
+		held[group]++
+		first = append(first, &cand{e: &entry{key: w.key, typ: core.TypeShow, pop: w.pop, judged: judged}, airDate: w.airDate})
+	}
+	return first, more
 }
 
 // largeTurn waits for a place for a large evaluation that somebody waits for: a test

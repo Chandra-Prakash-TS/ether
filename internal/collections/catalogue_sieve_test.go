@@ -2,10 +2,13 @@ package collections
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -98,7 +101,7 @@ func byHand(t *testing.T, s *Service, whole *snapshot, sp core.CollectionSpec, n
 		kept = append(kept, c)
 	}
 	if sp.Sort == "latestEpisode" || sp.Sort == "latestSeasonPremiere" {
-		if err := s.loadAirDates(t.Context(), kept, sp.Sort, now); err != nil {
+		if err := s.loadAirDates(t.Context(), airShows(kept), sp.Sort, now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -185,6 +188,8 @@ func TestAnEvaluationReadsAndHoldsLittle(t *testing.T) {
 		facts int64
 	}{
 		{"no rule", nil, 0},
+		{"by latest episode", nil, 0},
+		{"aired since 2020", []core.CollectionRule{pr("latestEpisode", "gte", "2020-01-01")}, 0},
 		{"since 1990", []core.CollectionRule{pr("year", "gte", 1990)}, 0},
 		{"a genre", []core.CollectionRule{pr("genre", "is", []string{"Drama"})}, 0},
 		{"a person", []core.CollectionRule{pr("person", "in", []any{map[string]any{"id": 5}})}, 0},
@@ -193,6 +198,9 @@ func TestAnEvaluationReadsAndHoldsLittle(t *testing.T) {
 		stats.TrackAllStatements()
 		sp := core.CollectionSpec{Name: "Reads", MediaType: MediaMixed, Match: MatchAll, Refresh: RefreshDaily, LocalOnly: true, Sort: "popularity", SortDesc: true,
 			Sources: []core.CollectionSource{{Kind: "catalog"}}, Rules: tc.rules}
+		if tc.name == "by latest episode" {
+			sp.Sort = "latestEpisode"
+		}
 		res, err := s.evaluate(ctx, sp, evalOptions{seed: "seed", persist: true, now: now})
 		if err != nil {
 			t.Fatal(err)
@@ -210,6 +218,51 @@ func TestAnEvaluationReadsAndHoldsLittle(t *testing.T) {
 		}
 		if held := len(res.snap.entries); held > keepMost || res.total <= 0 {
 			t.Errorf("%s: holds %d titles of %d", tc.name, held, res.total)
+		}
+	}
+}
+
+type askedTMDB struct {
+	sync.Mutex
+	shows map[core.RatingKey]bool
+}
+
+func (a *askedTMDB) GetJSON(_ context.Context, path string, _ url.Values, _ any) error {
+	var id int64
+	if n, _ := fmt.Sscanf(path, "/tv/%d", &id); n == 1 {
+		a.Lock()
+		a.shows[core.ShowKey(id)] = true
+		a.Unlock()
+	}
+	return errors.New("no answer")
+}
+
+// Of the series without a date the most popular are asked for first.
+func TestTheMostPopularSeriesAreAskedForFirst(t *testing.T) {
+	smallEvaluations(t, 25, 110)
+	s, whole, now := newSieveService(t, 1200)
+	asked := &askedTMDB{shows: map[core.RatingKey]bool{}}
+	s.api = newTMDBAPI(asked, func() time.Time { return now })
+	dated, err := s.mirror.AirDates(t.Context(), now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []core.RatingKey
+	for _, e := range whole.order {
+		if e.typ == core.TypeShow && e.released != 0 && e.released <= now.Unix() && dated[e.key] == 0 {
+			want = append(want, e.key)
+		}
+	}
+	if len(want) <= airFetchBudget {
+		t.Fatalf("only %d series without a date", len(want))
+	}
+	if _, err := s.evaluate(t.Context(), core.CollectionSpec{Name: "Aired", MediaType: MediaShow, Match: MatchAll, Refresh: RefreshDaily, Sort: "latestEpisode", SortDesc: true,
+		Sources: []core.CollectionSource{{Kind: "catalog"}}}, evalOptions{seed: "seed", persist: true, now: now}); err != nil {
+		t.Fatal(err)
+	}
+	for i, k := range want {
+		if asked.shows[k] != (i < airFetchBudget) {
+			t.Fatalf("number %d by popularity was asked for: %t, %d in all", i+1, asked.shows[k], len(asked.shows))
 		}
 	}
 }

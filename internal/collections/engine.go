@@ -481,8 +481,10 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 		defer cancel()
 		airCtx = context.WithValue(ctx, requestAirBudgetKey{}, &requestAirBudget{ctx: fetchCtx, remaining: airFetchBudget})
 	}
-	if err := s.evalAirRules(airCtx, &sp, cands, externalKeys, rules, excludes, ec); err != nil {
-		return nil, fmt.Errorf("collections: air-date rules: %w", err)
+	if ec.airMatches == nil || len(externalKeys) > 0 {
+		if err := s.evalAirRules(airCtx, &sp, cands, externalKeys, rules, excludes, ec); err != nil {
+			return nil, fmt.Errorf("collections: air-date rules: %w", err)
+		}
 	}
 
 	// Filter.
@@ -525,10 +527,29 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 		}
 	}
 
-	if sp.Sort == "latestEpisode" || sp.Sort == "latestSeasonPremiere" {
-		unknown, stale, err := s.hydrateAirDates(airCtx, kept, sp.Sort, ec.now, !sp.LocalOnly)
+	more := snap.passed.more
+	if airSort(sp) {
+		waiting := snap.passed.waiting
+		// TMDB is asked for a few dates at a time, for the most popular series first.
+		slices.SortFunc(waiting, func(a, b waitingShow) int { return cmp.Or(cmp.Compare(b.pop, a.pop), compareKeys(a.key, b.key)) })
+		shows := airShows(kept)
+		for i := range waiting {
+			shows = append(shows, airShow{waiting[i].key, &waiting[i].airDate})
+		}
+		unknown, stale, err := s.hydrateAirDates(airCtx, shows, sp.Sort, ec.now, !sp.LocalOnly)
 		if err != nil {
 			return nil, fmt.Errorf("collections: air dates: %w", err)
+		}
+		first, others := firstByAirDate(waiting, sp.SortDesc)
+		more += others
+		for _, c := range first {
+			kept = append(kept, c)
+			if c.e.judged == matchesNoShared {
+				if res.unshared == nil {
+					res.unshared = map[core.RatingKey]bool{}
+				}
+				res.unshared[c.e.key] = true
+			}
 		}
 		if stale > 0 {
 			warn("Air dates may be out of date for %d shows; they will refresh as the collection updates", stale)
@@ -537,7 +558,7 @@ func (s *Service) evaluate(ctx context.Context, spIn core.CollectionSpec, opt ev
 			warn("Air dates are still loading or unavailable for %d shows; shows without dates appear last", unknown)
 		}
 	}
-	res.total = len(kept) + snap.passed.more
+	res.total = len(kept) + more
 	if drawn := snap.passed.drawn; len(drawn) > 0 {
 		for _, c := range kept {
 			drawn = append(drawn, drawnTitle{c.e.key, res.unshared[c.e.key]})
@@ -722,14 +743,30 @@ func randomSeed(seed string, sp core.CollectionSpec, now time.Time) uint64 {
 	return h.Sum64()
 }
 
-func (s *Service) loadAirDates(ctx context.Context, cs []*cand, mode string, now time.Time) error {
+// airShow is a series whose date is looked up.
+type airShow struct {
+	key  core.RatingKey
+	date *int64
+}
+
+func airShows(cs []*cand) []airShow {
+	var out []airShow
+	for _, c := range cs {
+		if c.e.typ == core.TypeShow {
+			out = append(out, airShow{c.e.key, &c.airDate})
+		}
+	}
+	return out
+}
+
+func (s *Service) loadAirDates(ctx context.Context, shows []airShow, mode string, now time.Time) error {
 	dates, err := catalog.NewMirror(s.db, nil).AirDates(ctx, now, mode == "latestSeasonPremiere")
 	if err != nil {
 		return err
 	}
-	for _, c := range cs {
-		if !c.e.key.IsPluginKey() && c.e.typ == core.TypeShow {
-			c.airDate = dates[c.e.key]
+	for _, show := range shows {
+		if !show.key.IsPluginKey() {
+			*show.date = dates[show.key]
 		}
 	}
 	return nil
@@ -747,6 +784,9 @@ func sortCands(cs []*cand, mode string, desc bool, seed uint64) {
 
 // candBefore reports whether a comes before b in any order but the random one.
 func candBefore(a, b *cand, mode string, desc bool) bool {
+	if mode == "latestEpisode" || mode == "latestSeasonPremiere" {
+		return airDateBefore(a.airDate, b.airDate, a.e.pop, b.e.pop, a.e.key, b.e.key, desc)
+	}
 	less := func(a, b *cand) (bool, bool) { // (less, equal)
 		switch mode {
 		case "rating":
@@ -754,8 +794,6 @@ func candBefore(a, b *cand, mode string, desc bool) bool {
 				return a.e.rating < b.e.rating, false
 			}
 			return a.e.votes < b.e.votes, a.e.votes == b.e.votes
-		case "latestEpisode", "latestSeasonPremiere":
-			return a.airDate < b.airDate, a.airDate == b.airDate
 		case "released":
 			return a.e.released < b.e.released, a.e.released == b.e.released
 		case "title":
@@ -776,11 +814,6 @@ func candBefore(a, b *cand, mode string, desc bool) bool {
 		// switch, so a spec may carry the default "descending" (#264).
 		desc = false
 	}
-	if mode == "latestEpisode" || mode == "latestSeasonPremiere" {
-		if (a.airDate == 0) != (b.airDate == 0) {
-			return a.airDate != 0
-		}
-	}
 	l, eq := less(a, b)
 	if eq {
 		// Ties: popularity, then key, for a stable result.
@@ -790,6 +823,20 @@ func candBefore(a, b *cand, mode string, desc bool) bool {
 		return a.e.key < b.e.key
 	}
 	return l != desc
+}
+
+// airDateBefore is the order by an air date: those without one last, ties as in every
+// other order.
+func airDateBefore(a, b int64, aPop, bPop float64, aKey, bKey core.RatingKey, desc bool) bool {
+	switch {
+	case a != b && (a == 0 || b == 0):
+		return a != 0
+	case a != b:
+		return (a < b) != desc
+	case aPop != bPop:
+		return aPop > bPop
+	}
+	return aKey < bKey
 }
 
 func buildHash(sp core.CollectionSpec, keys []core.RatingKey, unshared map[core.RatingKey]bool) string {

@@ -85,7 +85,9 @@ type searchFile struct {
 	// opening ends when the file answers, or cannot. It is nil before the first try.
 	opening atomic.Pointer[chan struct{}]
 
-	doubtful  atomic.Bool  // the file may be ahead of the database (readDoubtfulTitles)
+	// doubtful are the titles, ascending, in which the file may be ahead of the database
+	// (readDoubtfulTitles), and nil when there are none.
+	doubtful  atomic.Pointer[[]int64]
 	released  atomic.Int64 // the journal before this position is not needed any more
 	lap       peopleLap    // mu
 	closed    bool         // mu
@@ -413,8 +415,15 @@ func (c *Catalog) resumeSearchFile(ctx context.Context, ix *searchfile.Index) er
 	}
 	c.searchFile.name = reader.name
 	// The database may be older than the last titles written. They are read again
-	// before anything else, but nobody who searches has to wait for that.
-	c.searchFile.doubtful.Store(reader.word == state.Word)
+	// before anything else, but nobody who searches has to wait for that: until then only
+	// what the file says of these is not certain.
+	if reader.word == state.Word {
+		written, err := ix.Written(ctx)
+		if err != nil {
+			return err
+		}
+		c.searchFile.doubtful.Store(&written)
+	}
 	// The saved numbers are older than the names.
 	return ix.Rewind(ctx, min(state.Saved, from))
 }
@@ -423,19 +432,16 @@ func (c *Catalog) resumeSearchFile(ctx context.Context, ix *searchfile.Index) er
 // database may have been put back to a time before.
 func (c *Catalog) readDoubtfulTitles(ctx context.Context, ix *searchfile.Index) error {
 	f := &c.searchFile
-	if !f.doubtful.Load() {
+	written := f.doubtful.Load()
+	if written == nil {
 		return nil
 	}
-	written, err := ix.Written(ctx)
-	if err != nil {
-		return err
-	}
-	for chunk := range slices.Chunk(written, searchFollowBatch) {
+	for chunk := range slices.Chunk(*written, searchFollowBatch) {
 		if err := c.applySearchChanges(ctx, ix, chunk, ix.State().Applied); err != nil {
 			return err
 		}
 	}
-	f.doubtful.Store(false)
+	f.doubtful.Store(nil)
 	return nil
 }
 
@@ -591,6 +597,19 @@ func (c *Catalog) applySearchChanges(ctx context.Context, ix *searchfile.Index, 
 	// Before a search can see them. Once too often costs nothing.
 	c.searchFile.changed.add(keys)
 	return ix.Apply(ctx, batch)
+}
+
+// inDoubt tells of which titles the file may know something that the database does not.
+// It is asked before the file.
+func (f *searchFile) inDoubt() func(core.RatingKey) bool {
+	written := f.doubtful.Load()
+	return func(key core.RatingKey) bool {
+		if written == nil {
+			return false
+		}
+		_, found := slices.BinarySearch(*written, int64(key))
+		return found
+	}
 }
 
 // followSearchChanges brings the file up to the journal, at most limit titles,

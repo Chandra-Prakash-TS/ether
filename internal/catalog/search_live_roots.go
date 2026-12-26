@@ -169,16 +169,17 @@ func (c *Catalog) storedSearchLibraryKeys(ctx context.Context, keys []core.Ratin
 // each, for up to a hundred, before the page.
 func (c *Catalog) surelyInLibrary(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
 	m := titleMatchesFrom(ctx)
-	if m == nil || c.searchFile.doubtful.Load() {
+	if m == nil {
 		return nil, nil
 	}
+	inDoubt := c.searchFile.inDoubt()
 	s := m.ix.Snapshot()
 	if s.Part() {
 		return nil, nil
 	}
 	held := map[core.RatingKey]bool{}
 	for _, key := range keys {
-		if ord, known := s.Find(int64(key)); known && s.Library(ord) && s.Kind(ord)&rootKinds != 0 {
+		if ord, known := s.Find(int64(key)); known && s.Library(ord) && s.Kind(ord)&rootKinds != 0 && !inDoubt(key) {
 			held[key] = true
 		}
 	}
@@ -248,9 +249,10 @@ func (c *Catalog) storedSearchKeys(ctx context.Context, keys []core.RatingKey, h
 func (c *Catalog) notStored(ctx context.Context, keys []core.RatingKey) func(core.RatingKey) bool {
 	never := func(core.RatingKey) bool { return false }
 	m := titleMatchesFrom(ctx)
-	if m == nil || c.searchFile.doubtful.Load() {
+	if m == nil {
 		return never
 	}
+	inDoubt := c.searchFile.inDoubt()
 	s := m.ix.Snapshot()
 	if s.Part() {
 		return never
@@ -262,7 +264,7 @@ func (c *Catalog) notStored(ctx context.Context, keys []core.RatingKey) func(cor
 		if _, told := m.absent[key]; told || key <= 0 || int64(key) >= titleKeyEnd {
 			continue
 		}
-		if _, known := s.Find(int64(key)); !known && !slices.Contains(ask, key) {
+		if _, known := s.Find(int64(key)); !known && !inDoubt(key) && !slices.Contains(ask, key) {
 			ask = append(ask, key)
 		}
 	}

@@ -600,6 +600,11 @@ func (s *Service) preview(ctx context.Context, sp core.CollectionSpec, n int, co
 		return nil, err
 	}
 	keys := res.keys
+	if compareBuild || len(res.personal)+len(res.personalX) > 0 {
+		if err := s.fillEntries(ctx, res.snap, keys); err != nil {
+			return nil, err
+		}
+	}
 	var buildItems []core.Title
 	if compareBuild && !res.incomplete {
 		count := min(len(keys), res.itemCount())
@@ -645,6 +650,9 @@ func (s *Service) preview(ctx context.Context, sp core.CollectionSpec, n int, co
 	}
 	if len(keys) > n {
 		keys = keys[:n]
+	}
+	if err := s.fillEntries(ctx, res.snap, keys); err != nil {
+		return nil, err
 	}
 	items := make([]core.Title, 0, len(keys))
 	for _, k := range keys {

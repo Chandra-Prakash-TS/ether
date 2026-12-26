@@ -138,6 +138,8 @@ type Service struct {
 	// storeTurn lets one large list store its titles at a time.
 	fills     map[int64]*listFill
 	storeTurn chan struct{}
+	// largeWaited are the places of the large evaluations that somebody waits for.
+	largeWaited chan struct{}
 	// readFlights shares a read request's read-only evaluation of a
 	// never-built row; unsaved holds it until the detached save lands.
 	readFlights flight.Group[buildKey, *memberSet]
@@ -233,7 +235,7 @@ func New(db *sql.DB, cat core.Catalog, log *slog.Logger, opts ...Option) (*Servi
 	}
 	s := &Service{db: db, cat: cat, log: log, now: time.Now, kinds: NewKindRegistry(),
 		liveTTL: 2 * time.Minute, tick: time.Minute, buildBudget: 20 * time.Second, maxPluginBuildsPerTick: defaultMaxPluginBuildsPerTick,
-		members: map[int64]*memberSet{}, failed: map[buildKey]time.Time{}, personal: map[string]personalEntry{}, airGate: make(chan struct{}, 1), storeTurn: make(chan struct{}, 1), remoteGate: make(chan struct{}, 2)}
+		members: map[int64]*memberSet{}, failed: map[buildKey]time.Time{}, personal: map[string]personalEntry{}, airGate: make(chan struct{}, 1), storeTurn: make(chan struct{}, 1), largeWaited: make(chan struct{}, 2), remoteGate: make(chan struct{}, 2)}
 	for _, fn := range opts {
 		fn(s)
 	}
@@ -801,6 +803,9 @@ func (s *Service) buildInFull(ctx context.Context, row *specRow, list *listBuild
 			return nil, err
 		}
 		defer done()
+		if list.hasTurn {
+			ctx = context.WithValue(ctx, hasTurnKey{}, true)
+		}
 	}
 	pb, err := s.evaluateBuild(ctx, row, viewerAirBuild, nil)
 	if err != nil {

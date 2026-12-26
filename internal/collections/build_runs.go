@@ -82,6 +82,7 @@ func (s *Service) renamed(ctx context.Context, row *specRow) (*specRow, bool) {
 type listBuild struct {
 	key       buildKey
 	standBack bool // a refresh, which waits for the saves
+	hasTurn   bool // see buildTurns
 	ready     chan struct{}
 	members   *memberSet
 	err       error
@@ -159,12 +160,13 @@ func readsCatalogue(sp core.CollectionSpec) bool {
 func (s *Service) buildTurn(ctx context.Context, b *listBuild) (done func(), err error) {
 	t := &s.turns
 	s.mu.Lock()
+	b.hasTurn = false
 	if t.openers[b.key] > 0 {
 		s.mu.Unlock()
 		return func() {}, nil
 	}
 	if !t.taken {
-		t.taken = true
+		t.taken, b.hasTurn = true, true
 		s.mu.Unlock()
 		return s.nextTurn, nil
 	}
@@ -204,8 +206,12 @@ func (s *Service) nextTurn() {
 	i := max(slices.IndexFunc(t.waiting, func(w *turnWait) bool { return !w.build.standBack }), 0)
 	w := t.waiting[i]
 	t.waiting = slices.Delete(t.waiting, i, i+1)
+	w.build.hasTurn = true
 	close(w.begin)
 }
+
+// hasTurnKey marks the work of a build that has the turn.
+type hasTurnKey struct{}
 
 // opening says that somebody waits for bk's list, until the returned func is called.
 func (s *Service) opening(bk buildKey) (done func()) {

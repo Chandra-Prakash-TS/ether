@@ -203,15 +203,17 @@ type sqliteConns struct {
 // channel is closed when the pool is.
 type connWaiter struct {
 	ready   chan *sqliteConn
-	opening bool  // one is being opened for it, so it needs no leave
-	out     bool  // it left the line. Guarded by sqliteConns.mu, as is err
-	err     error // why that one could not be opened
+	served  atomic.Bool // it left the line, for those who don't hold sqliteConns.mu
+	opening bool        // one is being opened for it, so it needs no leave
+	out     bool        // it left the line. Guarded by sqliteConns.mu, as is err
+	err     error       // why that one could not be opened
 }
 
 // takeWaiter takes entry out of the line.
 func (p *sqliteConns) takeWaiter(entry *list.Element) *connWaiter {
 	w := p.waiting.Remove(entry).(*connWaiter)
 	w.out = true
+	w.served.Store(true)
 	return w
 }
 
@@ -231,7 +233,7 @@ func (p *sqliteConns) take(ctx context.Context, writer bool) (*sqliteConn, error
 		return nil, err
 	}
 	if writer {
-		ctx = withFirstInLine(ctx, true) // everybody waits for it
+		ctx = withFirstInLine(ctx, always(true)) // everybody waits for it
 	}
 	p.mu.Lock()
 	if p.closed {
@@ -326,7 +328,11 @@ func (p *sqliteConns) openBeside(ctx context.Context, writer bool) (*sqliteConn,
 	} else {
 		entry = p.waiting.PushBack(w)
 	}
-	openCtx, cancel := context.WithTimeout(withFirstInLine(context.Background(), firstInLine(ctx)), sqliteOpenLimit)
+	// One that nobody waits for any more goes behind those of the other pools that
+	// somebody does: after a start a page opened a dozen here, and got its first answer
+	// from one that came back, while its next question stood behind them all.
+	first := firstInLine(ctx)
+	openCtx, cancel := context.WithTimeout(withFirstInLine(context.Background(), func() bool { return !w.served.Load() && first() }), sqliteOpenLimit)
 	if p.opening == nil {
 		p.opening = map[*connWaiter]context.CancelFunc{}
 	}

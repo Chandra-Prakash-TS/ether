@@ -34,26 +34,28 @@ const schemaLineLimit = 5 * time.Second
 const schemaFreshIdle = 4
 
 type schemaLine struct {
-	mu    sync.Mutex
-	taken bool
-	// waiting holds those who answer a person, and the others.
-	waiting [2][]chan struct{}
+	mu      sync.Mutex
+	taken   bool
+	waiting []inLine
+}
+
+type inLine struct {
+	turn chan struct{}
+	// first is asked anew for each turn: whoever waited for this connection can have got
+	// another one meanwhile.
+	first func() bool
 }
 
 // enter waits for the turn. leave must be called, also after the limit.
-func (l *schemaLine) enter(ctx context.Context, first bool) (leave func(), err error) {
+func (l *schemaLine) enter(ctx context.Context, first func() bool) (leave func(), err error) {
 	l.mu.Lock()
 	if !l.taken {
 		l.taken = true
 		l.mu.Unlock()
 		return l.leave, nil
 	}
-	line := &l.waiting[1]
-	if first {
-		line = &l.waiting[0]
-	}
 	turn := make(chan struct{})
-	*line = append(*line, turn)
+	l.waiting = append(l.waiting, inLine{turn, first})
 	l.mu.Unlock()
 	limit := time.NewTimer(schemaLineLimit)
 	defer limit.Stop()
@@ -66,8 +68,8 @@ func (l *schemaLine) enter(ctx context.Context, first bool) (leave func(), err e
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if i := slices.Index(*line, turn); i >= 0 {
-		*line = slices.Delete(*line, i, i+1)
+	if i := slices.IndexFunc(l.waiting, func(w inLine) bool { return w.turn == turn }); i >= 0 {
+		l.waiting = slices.Delete(l.waiting, i, i+1)
 		return func() {}, err
 	}
 	// The turn came at the same moment.
@@ -85,32 +87,33 @@ func (l *schemaLine) leave() {
 }
 
 func (l *schemaLine) nextLocked() {
-	for i := range l.waiting {
-		if len(l.waiting[i]) > 0 {
-			close(l.waiting[i][0])
-			l.waiting[i] = slices.Delete(l.waiting[i], 0, 1)
-			return
-		}
+	if len(l.waiting) == 0 {
+		l.taken = false
+		return
 	}
-	l.taken = false
+	next := max(0, slices.IndexFunc(l.waiting, func(w inLine) bool { return w.first() }))
+	close(l.waiting[next].turn)
+	l.waiting = slices.Delete(l.waiting, next, next+1)
 }
 
 type firstInLineKey struct{}
 
 // withFirstInLine is for a context that has lost what firstInLine looks for.
-func withFirstInLine(ctx context.Context, first bool) context.Context {
+func withFirstInLine(ctx context.Context, first func() bool) context.Context {
 	return context.WithValue(ctx, firstInLineKey{}, first)
 }
+
+func always(first bool) func() bool { return func() bool { return first } }
 
 // firstInLine reports whether ctx belongs to a request of an app, whose origin the
 // dispatcher names, or to whoever has the writer's turn, which everybody waits for. Loops
 // have a name of their own; what has none may be a film that somebody watches.
-func firstInLine(ctx context.Context) bool {
-	if first, ok := ctx.Value(firstInLineKey{}).(bool); ok {
+func firstInLine(ctx context.Context) func() bool {
+	if first, ok := ctx.Value(firstInLineKey{}).(func() bool); ok {
 		return first
 	}
 	origin := perftrace.Origin(ctx)
-	return origin == "" || strings.HasPrefix(origin, "http ")
+	return always(origin == "" || strings.HasPrefix(origin, "http "))
 }
 
 // schemaRead reports whether the connection has read the schema since it last changed.
@@ -162,7 +165,7 @@ func (c *stmtConn) changedSchema(ctx context.Context) (done func()) {
 	if ok && conn.gate.schemaVersion.Swap(version) == version {
 		return func() {}
 	}
-	leave, _ := conn.gate.schema.enter(ctx, true)
+	leave, _ := conn.gate.schema.enter(ctx, always(true))
 	conn.schemaSeen = conn.gate.schemaCount.Add(1)
 	return leave
 }
@@ -234,7 +237,7 @@ func (g *writeGate) kickSchema() {
 // freshenIdle takes idle connections out one at a time, has each read the schema and gives
 // it back, until enough have.
 func (p *sqliteConns) freshenIdle() {
-	ctx, done, ok := p.beginOwn(withFirstInLine(context.Background(), false))
+	ctx, done, ok := p.beginOwn(withFirstInLine(context.Background(), always(false)))
 	if !ok {
 		return
 	}

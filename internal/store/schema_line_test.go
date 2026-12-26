@@ -19,7 +19,7 @@ func TestSchemaLine(t *testing.T) {
 		var line schemaLine
 		person := perftrace.WithOrigin(t.Context(), "http plex")
 		loop := perftrace.WithOrigin(t.Context(), "loop")
-		leave, err := line.enter(t.Context(), false)
+		leave, err := line.enter(t.Context(), always(false))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +53,19 @@ func TestSchemaLine(t *testing.T) {
 		if waited := time.Since(began); waited != 0 {
 			t.Fatalf("they waited %s for nobody", waited)
 		}
-		if _, err := line.enter(t.Context(), false); err != nil { // hangs
+		if leave, err = line.enter(t.Context(), always(false)); err != nil {
+			t.Fatal(err)
+		}
+		waitsFor := true
+		stand(withFirstInLine(person, func() bool { return waitsFor }), "nobody waits for it any more")
+		stand(person, "person")
+		waitsFor = false
+		leave()
+		if got := <-came; got != "person" {
+			t.Fatalf("%q came before the person", got)
+		}
+		<-came
+		if _, err := line.enter(t.Context(), always(false)); err != nil { // hangs
 			t.Fatal(err)
 		}
 		stand(person, "after the limit")
@@ -114,7 +126,7 @@ func TestConnectionsReadAChangedSchemaInTurn(t *testing.T) {
 	}
 
 	// Somebody reads it, for long: a question is answered all the same.
-	leave, err := gate.schema.enter(ctx, false)
+	leave, err := gate.schema.enter(ctx, always(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +148,7 @@ func TestConnectionsReadAChangedSchemaInTurn(t *testing.T) {
 	}()
 	for waiting := 0; waiting == 0; runtime.Gosched() {
 		gate.schema.mu.Lock()
-		waiting = len(gate.schema.waiting[0])
+		waiting = len(gate.schema.waiting)
 		gate.schema.mu.Unlock()
 	}
 	select {

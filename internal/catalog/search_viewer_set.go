@@ -8,41 +8,65 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/searchfile"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// A viewer with limits who types "the" finds half a million titles, and the
-// database has to say of each whether they may see it. Asked one by one that
-// takes seconds at every key they press. Read in key order it takes a fraction,
-// and the answer does not depend on the word: so for a common word every title
-// is judged once, by the same policy, and the answer serves the next words too,
-// as long as nothing has been written that could change it.
+// Which of the titles found a viewer may see, the database says, by the rules of
+// the page. Asked by key that takes seconds where a word has half a million
+// titles, and at every key that is pressed. So:
+//
+//   - A viewer without limits sees every dated film and show but the exceptions
+//     (searchExceptions), a few thousand titles.
+//   - Else, for a common word, every title is judged once, in key order, which
+//     takes a fraction for each. The answer does not depend on the word, so it
+//     serves the next words too. Seasons and episodes are put together by their
+//     series, which is judged once for all of the same facts.
 
-// viewerSets holds those answers.
+// viewerSets holds the answers for every title.
 type viewerSets struct {
-	mu    sync.Mutex
-	sets  map[string]*viewerSet
-	order []string
+	mu      sync.Mutex
+	sets    map[string]*viewerSet // by what they depend on
+	reading map[string]*viewerReading
+	begun   int // readings, for tests
 }
 
 type viewerSet struct {
-	done chan struct{}
-	set  titleSet
-	err  error
+	snapshot *searchfile.Snapshot
+	titles   titleSet
+	written  uint64    // the catalogue's write generation
+	read     time.Time // when the reading began
+	used     time.Time
+}
+
+type viewerReading struct {
+	done  chan struct{}
+	set   *viewerSet
+	err   error
+	asked atomic.Int64 // when somebody last asked for it
 }
 
 const (
 	// viewerSetsHeld is how many answers are kept, each a bit for every title.
-	viewerSetsHeld = 16
+	viewerSetsHeld = 32
 	// viewerSetReaders read the titles side by side.
 	viewerSetReaders = 4
 	// viewerSetWait is how long a page waits for its exact total. After that it
 	// says that there are more, and a later page or search has the number.
 	viewerSetWait = 700 * time.Millisecond
+	// A reading ends when nobody has asked for it this long.
+	viewerSetWanted = time.Minute
+	// While titles are written, an answer serves this long with only the titles
+	// that changed judged again.
+	viewerSetServes = 10 * time.Second
 )
 
 // searchJudgeLimits say how the database is asked which titles a viewer may see.
@@ -61,69 +85,149 @@ func (l searchJudgeLimits) exceptions() int { return cmp.Or(l.plain, 200) }
 // errTotalLater: the total is still being counted.
 var errTotalLater = errors.New("the total of this search is still being counted")
 
-// viewerSetStamp is everything that the answer depends on: the policy itself,
-// the clock to the minute, what has been written to the catalogue, and the
-// revisions of what decides for viewers. ok is false where that cannot be told.
-func (c *Catalog) viewerSetStamp(ctx context.Context, m *titleMatches, policy string, policyArgs []any) (string, bool) {
+// mayBeSeen returns which of hits the viewer of filters may see. wait bounds how
+// long the caller waits for a reading of all titles (0: as long as it can).
+func (c *Catalog) mayBeSeen(ctx context.Context, m *titleMatches, hits []titleHit, filters []core.Filter, policy string, policyArgs []any, wait time.Duration) (titleSet, error) {
+	seen := newTitleSet(m.snapshot.Len())
+	for _, kinds := range []searchfile.Kind{rootKinds, childKinds} {
+		var ords []uint32
+		for _, hit := range hits {
+			if m.snapshot.Kind(hit.ord)&kinds != 0 {
+				ords = append(ords, hit.ord)
+			}
+		}
+		if len(ords) == 0 {
+			continue
+		}
+		var of []core.Filter
+		for _, f := range filters {
+			if f.Type == "" && kinds == rootKinds {
+				movie, show := f, f
+				movie.Type, show.Type = core.TypeMovie, core.TypeShow
+				of = append(of, movie, show)
+			} else if searchKinds[string(f.Type)]&kinds != 0 {
+				of = append(of, f)
+			}
+		}
+		if kinds == rootKinds {
+			if plain, err := c.plainMatches(ctx, m, ords, of, policy, policyArgs, seen); err != nil {
+				return nil, err
+			} else if plain {
+				continue
+			}
+		}
+		if len(ords) <= c.searchJudge.keyed() {
+			if err := c.judgeMatches(ctx, m, ords, policy, policyArgs, seen.add); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		all, err := c.viewerTitles(ctx, m, kinds, of, wait)
+		if err != nil {
+			return nil, err
+		}
+		for _, ord := range ords {
+			if all.has(ord) {
+				seen.add(ord)
+			}
+		}
+	}
+	return seen, nil
+}
+
+// aMoment finds the clock in a policy: seconds since 1970, of this century.
+var aMoment = regexp.MustCompile(`\b[12][0-9]{9}\b`)
+
+// viewerSetKey is what an answer depends on beside the titles: the policy, with
+// its clock to some hundred seconds, and the revisions of what decides for viewers. ok is
+// false where that cannot be told.
+func (c *Catalog) viewerSetKey(ctx context.Context, kinds searchfile.Kind, policy string, policyArgs []any) (string, bool) {
 	viewer := core.CatalogViewerID(ctx)
 	var generation, watched, listed int64
 	if err := c.db.QueryRowContext(ctx, `SELECT generation,COALESCE((SELECT committed FROM state_watch_listing WHERE user_id=?),0),
 		COALESCE((SELECT generation FROM watchlist_items_revision WHERE user_id=?),0) FROM viewer_policy_generation WHERE id=1`, viewer, viewer).Scan(&generation, &watched, &listed); err != nil {
 		return "", false
 	}
-	now := c.now()
-	args := make([]any, len(policyArgs))
-	for i, arg := range policyArgs {
-		if n, ok := arg.(int64); ok && n == now.Unix() {
-			arg = "now"
-		}
-		args[i] = arg
-	}
-	raw, err := json.Marshal(args)
+	raw, err := json.Marshal(policyArgs)
 	if err != nil {
 		return "", false
 	}
-	sum := sha256.Sum256([]byte(policy + "\x00" + string(raw)))
-	return fmt.Sprintf("%s %d %d %d %d %d %d", hex.EncodeToString(sum[:]), m.snapshot.Names(), c.writeGen.Load(), generation, watched, listed, now.Unix()/60), true
+	text := aMoment.ReplaceAllStringFunc(policy+"\x00"+string(raw), func(moment string) string { return moment[:len(moment)-2] })
+	sum := sha256.Sum256([]byte(text))
+	return fmt.Sprintf("%s %d %d %d %d", hex.EncodeToString(sum[:]), kinds, generation, watched, listed), true
 }
 
-// viewerTitles returns which of all titles policy admits. wait bounds how long
-// the caller waits (0 as long as it can); the reading goes on behind it.
-func (c *Catalog) viewerTitles(ctx context.Context, m *titleMatches, policy string, policyArgs []any, wait time.Duration) (titleSet, error) {
-	stamp, ok := c.viewerSetStamp(ctx, m, policy, policyArgs)
+// viewerTitles returns which of all titles of kinds the viewer of filters may
+// see.
+func (c *Catalog) viewerTitles(ctx context.Context, m *titleMatches, kinds searchfile.Kind, filters []core.Filter, wait time.Duration) (titleSet, error) {
+	policy, policyArgs, err := c.searchRootAdmission(ctx, filters, "t.key")
+	if err != nil {
+		return nil, err
+	}
+	read := func(ctx context.Context, s *searchfile.Snapshot) (titleSet, error) {
+		if kinds == childKinds {
+			return c.judgeEveryChild(ctx, s, filters, policy, policyArgs)
+		}
+		return c.judgeEveryTitle(ctx, s, kinds, policy, policyArgs)
+	}
+	key, ok := c.viewerSetKey(ctx, kinds, policy, policyArgs)
 	if !ok {
-		return c.judgeEveryTitle(ctx, m, policy, policyArgs)
+		return read(ctx, m.snapshot)
 	}
 	sets := &c.viewerSets
 	sets.mu.Lock()
-	set := sets.sets[stamp]
-	if set == nil && c.beginBackground() {
-		set = &viewerSet{done: make(chan struct{})}
-		if sets.sets == nil {
-			sets.sets = map[string]*viewerSet{}
+	written := c.writeGen.Load()
+	if set := sets.sets[key]; set != nil && (set.written == written || time.Since(set.read) < viewerSetServes) {
+		if changed, ok := c.searchFile.changed.since(set.read); ok {
+			set.used = time.Now()
+			sets.mu.Unlock()
+			return c.broughtUp(ctx, m, set, changed, policy, policyArgs)
 		}
-		if len(sets.order) >= viewerSetsHeld {
-			delete(sets.sets, sets.order[0])
-			sets.order = sets.order[1:]
+	}
+	reading := sets.reading[key]
+	if reading == nil && c.beginBackground() {
+		reading = &viewerReading{done: make(chan struct{})}
+		if sets.reading == nil {
+			sets.reading, sets.sets = map[string]*viewerReading{}, map[string]*viewerSet{}
 		}
-		sets.sets[stamp], sets.order = set, append(sets.order, stamp)
+		reading.asked.Store(time.Now().UnixNano())
+		sets.reading[key] = reading
+		sets.begun++
 		go func() {
 			defer c.background.Done()
 			ctx, cancel := c.shutdownContext(ctx)
 			defer cancel()
-			set.set, set.err = c.judgeEveryTitle(ctx, m, policy, policyArgs)
-			if set.err != nil {
-				sets.mu.Lock()
-				delete(sets.sets, stamp)
-				sets.mu.Unlock()
+			go func() {
+				tick := time.NewTicker(viewerSetWanted / 4)
+				defer tick.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-tick.C:
+						if time.Since(time.Unix(0, reading.asked.Load())) > viewerSetWanted {
+							cancel()
+						}
+					}
+				}
+			}()
+			began := time.Now()
+			titles, err := read(ctx, m.snapshot)
+			reading.set, reading.err = &viewerSet{snapshot: m.snapshot, titles: titles, written: written, read: began, used: began}, err
+			sets.mu.Lock()
+			delete(sets.reading, key)
+			if err == nil {
+				sets.keep(key, reading.set)
 			}
-			close(set.done)
+			sets.mu.Unlock()
+			close(reading.done)
 		}()
 	}
 	sets.mu.Unlock()
-	if set == nil {
+	if reading == nil {
 		return nil, context.Canceled
 	}
+	reading.asked.Store(time.Now().UnixNano())
 	var late <-chan time.Time
 	if wait > 0 {
 		timer := time.NewTimer(wait)
@@ -131,8 +235,12 @@ func (c *Catalog) viewerTitles(ctx context.Context, m *titleMatches, policy stri
 		late = timer.C
 	}
 	select {
-	case <-set.done:
-		return set.set, set.err
+	case <-reading.done:
+		if reading.err != nil {
+			return nil, reading.err
+		}
+		changed, _ := c.searchFile.changed.since(reading.set.read)
+		return c.broughtUp(ctx, m, reading.set, changed, policy, policyArgs)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-late:
@@ -140,30 +248,326 @@ func (c *Catalog) viewerTitles(ctx context.Context, m *titleMatches, policy stri
 	}
 }
 
-// judgeEveryTitle reads the titles in key order, a few parts side by side.
-func (c *Catalog) judgeEveryTitle(ctx context.Context, m *titleMatches, policy string, policyArgs []any) (titleSet, error) {
-	db := c.metadataReader(ctx)
-	statement := store.PlanOnce(db, "SELECT t.key FROM catalog_titles t WHERE t.key>=? AND t.key<=? AND ("+policy+")")
-	titles := m.snapshot.Len()
+// keep stores an answer in place of the one used longest ago.
+func (s *viewerSets) keep(key string, set *viewerSet) {
+	if len(s.sets) >= viewerSetsHeld && s.sets[key] == nil {
+		var oldest string
+		for key, set := range s.sets {
+			if oldest == "" || set.used.Before(s.sets[oldest].used) {
+				oldest = key
+			}
+		}
+		delete(s.sets, oldest)
+	}
+	s.sets[key] = set
+}
+
+// broughtUp is set for the titles of m, with those judged again that changed
+// since it was read.
+func (c *Catalog) broughtUp(ctx context.Context, m *titleMatches, set *viewerSet, changed []int64, policy string, policyArgs []any) (titleSet, error) {
+	if set.snapshot == m.snapshot {
+		return set.titles, nil
+	}
+	var again []uint32
+	titles := set.titles
+	if set.snapshot.Names() != m.snapshot.Names() {
+		// Titles came or went: the others have another place now.
+		titles = newTitleSet(m.snapshot.Len())
+		at := uint32(0)
+		for ord := range uint32(m.snapshot.Len()) {
+			key := m.snapshot.Key(ord)
+			for int(at) < set.snapshot.Len() && set.snapshot.Key(at) < key {
+				at++
+			}
+			if int(at) < set.snapshot.Len() && set.snapshot.Key(at) == key {
+				if set.titles.has(at) {
+					titles.add(ord)
+				}
+			} else {
+				again = append(again, ord)
+			}
+		}
+	}
+	for _, key := range changed {
+		if ord, ok := m.snapshot.Find(key); ok {
+			again = append(again, ord)
+		}
+	}
+	if len(again) > 0 {
+		if &titles[0] == &set.titles[0] {
+			titles = slices.Clone(titles)
+		}
+		for _, ord := range again {
+			titles.remove(ord)
+		}
+		if err := c.judgeMatches(ctx, m, again, policy, policyArgs, titles.add); err != nil {
+			return nil, err
+		}
+	}
+	return titles, nil
+}
+
+// readInParts runs read for a few parts of the titles of kinds side by side.
+// from and to are the first and the last key of a part.
+func readInParts(s *searchfile.Snapshot, kinds searchfile.Kind, read func(from, to int64, take func(uint32)) error) (titleSet, error) {
+	var of []uint32
+	for ord := range uint32(s.Len()) {
+		if s.Kind(ord)&kinds != 0 {
+			of = append(of, ord)
+		}
+	}
 	parts := make([]titleSet, viewerSetReaders)
 	errs := make([]error, viewerSetReaders)
 	var all sync.WaitGroup
 	for i := range parts {
-		from, to := i*titles/viewerSetReaders, (i+1)*titles/viewerSetReaders-1
+		from, to := i*len(of)/viewerSetReaders, (i+1)*len(of)/viewerSetReaders-1
 		if to < from {
 			continue
 		}
 		all.Go(func() {
-			parts[i] = newTitleSet(titles)
-			errs[i] = c.readMatchKeys(ctx, m, statement, append([]any{m.snapshot.Key(uint32(from)), m.snapshot.Key(uint32(to))}, policyArgs...), parts[i].add)
+			parts[i] = newTitleSet(s.Len())
+			errs[i] = read(s.Key(of[from]), s.Key(of[to]), parts[i].add)
 		})
 	}
 	all.Wait()
-	set := newTitleSet(titles)
+	set := newTitleSet(s.Len())
 	for _, part := range parts {
 		for i, word := range part {
 			set[i] |= word
 		}
 	}
 	return set, errors.Join(errs...)
+}
+
+// judgeEveryTitle reads the titles of kinds in key order.
+func (c *Catalog) judgeEveryTitle(ctx context.Context, s *searchfile.Snapshot, kinds searchfile.Kind, policy string, policyArgs []any) (titleSet, error) {
+	db := c.metadataReader(ctx)
+	statement := store.PlanOnce(db, "SELECT t.key FROM catalog_titles t WHERE t.key>=? AND t.key<=? AND ("+c.forManyTitles(policy)+")")
+	return readInParts(s, kinds, func(from, to int64, take func(uint32)) error {
+		return c.readMatchKeys(ctx, s, statement, append([]any{from, to}, policyArgs...), take)
+	})
+}
+
+// forManyTitles is where for a reading of all titles. On PostgreSQL the planner
+// chooses.
+func (c *Catalog) forManyTitles(where string) string {
+	if store.DialectOf(c.db) == store.Postgres {
+		return where
+	}
+	return forManyTitles(where)
+}
+
+// childFacts are the columns of a season or episode that a rule about its series
+// may read.
+var childFacts = []string{"show_key", "content_rating", "content_rating_rank", "enforcement_rating", "collection_name", "key"}
+
+// childKeyRules are the only questions about the key of a season or episode that
+// a group can answer: whether it has a keyword or a tag of its own. Those that
+// have one stand alone in their group.
+func childKeyRules(alias string) []string {
+	return []string{"(" + alias + ".key IN (SELECT ak.key FROM catalog_keywords ak ", "ot.key IN (t.key," + alias + ".key)", "ot.key=" + alias + ".key"}
+}
+
+// groupedBySeries reports whether show can be asked about a group of alias.
+func groupedBySeries(alias, show string) bool {
+	for _, column := range regexp.MustCompile(`\b`+alias+`\.([a-z_]+)`).FindAllStringSubmatch(show, -1) {
+		if !slices.Contains(childFacts, column[1]) {
+			return false
+		}
+	}
+	for _, rule := range childKeyRules(alias) {
+		show = strings.ReplaceAll(show, rule, "")
+	}
+	// Not the key of another table whose name ends like alias ("ce.key").
+	return !regexp.MustCompile(`\b` + alias + `\.key\b`).MatchString(show)
+}
+
+// childGroup is seasons or episodes of one series with the same facts.
+type childGroup struct {
+	Show        int64
+	Rating      string
+	Rank        int64
+	Enforcement string
+	Collection  string
+	Key         int64 // of one that has a keyword or a tag of its own, else 0
+}
+
+// judgeEveryChild judges all seasons and episodes: each by the rules about itself,
+// and their series once for all that have the same facts. Rules that ask for
+// more of an episode are answered by a look at each.
+func (c *Catalog) judgeEveryChild(ctx context.Context, s *searchfile.Snapshot, filters []core.Filter, policy string, policyArgs []any) (titleSet, error) {
+	set := newTitleSet(s.Len())
+	for _, typ := range []core.MediaType{core.TypeSeason, core.TypeEpisode} {
+		alias := map[core.MediaType]string{core.TypeEpisode: "e", core.TypeSeason: "s"}[typ]
+		grouped := true
+		var rules []childRules
+		for _, f := range filters {
+			if f.Type != typ {
+				continue
+			}
+			f = c.viewerPaging(ctx, f)
+			f.SearchVisibility, f.SearchRestricted = true, core.CatalogViewerRestricted(ctx)
+			if f.ChildVisibility == nil {
+				policy := f
+				f.ChildVisibility = &policy
+			}
+			var one childRules
+			var err error
+			if typ == core.TypeEpisode {
+				one, err = c.storedEpisodeRules(ctx, f)
+			} else {
+				one, err = c.storedSeasonRules(ctx, f, true)
+			}
+			if err != nil {
+				return nil, err
+			}
+			one.show = c.forManyTitles(one.show)
+			grouped = grouped && groupedBySeries(alias, one.show)
+			rules = append(rules, one)
+		}
+		if len(rules) == 0 {
+			continue
+		}
+		if !grouped {
+			part, err := c.judgeEveryTitle(ctx, s, searchKinds[string(typ)], policy, policyArgs)
+			if err != nil {
+				return nil, err
+			}
+			set.union(part)
+			continue
+		}
+		for _, rule := range rules {
+			part, err := readInParts(s, searchKinds[string(typ)], func(from, to int64, take func(uint32)) error {
+				return c.judgeChildrenBySeries(ctx, s, alias, rule, from, to, take)
+			})
+			if err != nil {
+				return nil, err
+			}
+			set.union(part)
+		}
+	}
+	return set, nil
+}
+
+func (s titleSet) union(other titleSet) {
+	for i, word := range other {
+		s[i] |= word
+	}
+}
+
+func (c *Catalog) judgeChildrenBySeries(ctx context.Context, s *searchfile.Snapshot, alias string, rule childRules, from, to int64, take func(uint32)) error {
+	db := c.metadataReader(ctx)
+	a := alias + "."
+	rows, err := store.QueryReadWithoutJIT(ctx, db, store.PlanOnce(db, "SELECT "+a+"key,"+a+"show_key,"+a+"content_rating,"+a+"content_rating_rank,"+a+"enforcement_rating,"+a+"collection_name,"+
+		"CASE WHEN "+a+"key IN (SELECT key FROM catalog_keywords WHERE key>="+titleKeyBound+") OR "+a+"key IN (SELECT key FROM catalog_owner_tags WHERE key>="+titleKeyBound+") THEN "+a+"key ELSE 0 END"+
+		" FROM catalog_titles "+alias+" WHERE "+a+"key>=? AND "+a+"key<=? AND "+searchWithoutAlias(a+"key")+" AND "+strings.Join(rule.own, " AND ")),
+		append([]any{from, to}, rule.ownArgs...)...)
+	if err != nil {
+		return err
+	}
+	groups := map[childGroup][]uint32{}
+	for rows.Next() {
+		var key int64
+		var g childGroup
+		if err := rows.Scan(&key, &g.Show, &g.Rating, &g.Rank, &g.Enforcement, &g.Collection, &g.Key); err != nil {
+			rows.Close()
+			return err
+		}
+		if ord, ok := s.Find(key); ok {
+			groups[g] = append(groups[g], ord)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	asked := make([]childGroup, 0, len(groups))
+	for g := range groups {
+		asked = append(asked, g)
+	}
+	// In the order of the series' rows.
+	slices.SortFunc(asked, func(a, b childGroup) int { return cmp.Compare(a.Show, b.Show) })
+	source := `(SELECT key AS place,value->>0 AS show_key,value->>1 AS content_rating,value->>2 AS content_rating_rank,value->>3 AS enforcement_rating,value->>4 AS collection_name,value->>5 AS key FROM json_each(?)) ` + alias
+	if store.DialectOf(c.db) == store.Postgres {
+		source = `(SELECT place-1 AS place,CAST(value->>0 AS BIGINT) AS show_key,value->>1 AS content_rating,CAST(value->>2 AS BIGINT) AS content_rating_rank,value->>3 AS enforcement_rating,value->>4 AS collection_name,CAST(value->>5 AS BIGINT) AS key
+			FROM json_array_elements(CAST(? AS JSON)) WITH ORDINALITY AS r(value,place) OFFSET 0) ` + alias
+	}
+	statement := store.PlanOnce(db, "SELECT "+a+"place FROM "+source+" WHERE EXISTS(SELECT 1 FROM catalog_titles t WHERE t.key="+a+"show_key AND t.adult=0 AND "+rule.show+" LIMIT 1 OFFSET 0)")
+	for chunk := range slices.Chunk(asked, judgedAtOnce) {
+		list := make([][6]any, len(chunk))
+		for i, g := range chunk {
+			list[i] = [6]any{g.Show, g.Rating, g.Rank, g.Enforcement, g.Collection, g.Key}
+		}
+		raw, err := json.Marshal(list)
+		if err != nil {
+			return err
+		}
+		rows, err := store.QueryReadWithoutJIT(ctx, db, statement, append([]any{string(raw)}, rule.showArgs...)...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var place int
+			if err := rows.Scan(&place); err != nil {
+				rows.Close()
+				return err
+			}
+			for _, ord := range groups[chunk[place]] {
+				take(ord)
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// changedKeys remembers which titles the file took in lately, so that they are
+// judged again where an answer about all titles is older.
+type changedKeys struct {
+	mu   sync.Mutex
+	list []changedKey
+	from time.Time // before this it has forgotten some
+}
+
+type changedKey struct {
+	key int64
+	at  time.Time
+}
+
+const (
+	changedKeysFor  = 15 * time.Minute
+	changedKeysMost = 200_000
+)
+
+func (c *changedKeys) add(keys []int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	for _, key := range keys {
+		c.list = append(c.list, changedKey{key, now})
+	}
+	old := max(0, len(c.list)-changedKeysMost)
+	for old < len(c.list) && now.Sub(c.list[old].at) > changedKeysFor {
+		old++
+	}
+	if old > 0 {
+		c.from = c.list[old-1].at
+		c.list = slices.Clone(c.list[old:])
+	}
+}
+
+// since returns the titles taken in since at. ok is false when it no longer
+// knows them all.
+func (c *changedKeys) since(at time.Time) (keys []int64, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	seen := map[int64]bool{}
+	for i := len(c.list) - 1; i >= 0 && !c.list[i].at.Before(at); i-- {
+		if key := c.list[i].key; !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	return keys, at.After(c.from)
 }

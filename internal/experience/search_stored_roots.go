@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/catalog"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -11,6 +12,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/libraryfilter"
 	"github.com/braedonsaunders/ether/internal/perftrace"
 )
+
+// searchTotalPatience is how long the apps that show the number of results wait
+// for the exact one.
+const searchTotalPatience = 3 * time.Second
 
 // All indexed clients use one page/count contract. An adapter needs to
 // declare its indexed rank source and admission policy.
@@ -79,6 +84,10 @@ func (s *Service) searchStoredRoots(ctx context.Context, v *core.User, query str
 		Sort: q.Sort, Desc: q.Desc, SeriesTitleSort: q.SeriesTitleSort, EpisodeTitleTieBreak: q.EpisodeTitleTieBreak,
 		StartAt: q.StartAt, AdjacentTo: q.AdjacentTo,
 		NoTotal: q.NoTotal && !q.CheapTotal && !q.CountOnly,
+	}
+	if s.d.Protocol == "jellyfin" || s.d.Protocol == "emby" || s.d.Protocol == "silo" {
+		// They show the number and do not ask for it again.
+		order.TotalWait = searchTotalPatience
 	}
 	order.MatchEpisodeParents = s.d.Protocol == "vela" && q.CatalogueOnly && slices.Equal(q.Types, []core.MediaType{core.TypeShow}) &&
 		slices.Contains(types, core.TypeShow) && !catalog.IsExternalTitleSearch(query)

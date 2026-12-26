@@ -63,13 +63,8 @@ func (c *Catalog) countMatches(ctx context.Context, m *titleMatches, given []cor
 		n.admitted = newTitleSet(m.snapshot.Len())
 		return n, nil
 	}
-	if n.admitted, err = c.plainMatches(ctx, m, n.hits, filters, policy, policyArgs); err != nil {
+	if n.admitted, err = c.mayBeSeen(ctx, m, n.hits, filters, policy, policyArgs, wait); err != nil {
 		return nil, err
-	}
-	if n.admitted == nil {
-		if n.admitted, err = c.admittedMatches(ctx, m, n.hits, policy, policyArgs, wait); err != nil {
-			return nil, err
-		}
 	}
 	for _, hit := range n.hits {
 		if !n.admitted.has(hit.ord) {
@@ -84,51 +79,37 @@ func (c *Catalog) countMatches(ctx context.Context, m *titleMatches, given []cor
 	return n, nil
 }
 
-// admittedMatches asks the database about every title found. wait is viewerTitles'.
-func (c *Catalog) admittedMatches(ctx context.Context, m *titleMatches, hits []titleHit, policy string, policyArgs []any, wait time.Duration) (titleSet, error) {
-	if len(hits) > c.searchJudge.keyed() {
-		return c.viewerTitles(ctx, m, policy, policyArgs, wait)
-	}
-	set := newTitleSet(m.snapshot.Len())
-	ords := make([]uint32, len(hits))
-	for i, hit := range hits {
-		ords[i] = hit.ord
-	}
-	return set, c.judgeMatches(ctx, m, ords, policy, policyArgs, set.add)
-}
-
-// plainMatches is what a viewer without limits may see of hits: every dated
-// title, but for the exceptions, which the database judges. It returns nil
-// where the exceptions cannot be told.
-func (c *Catalog) plainMatches(ctx context.Context, m *titleMatches, hits []titleHit, filters []core.Filter, policy string, policyArgs []any) (titleSet, error) {
-	if len(hits) < c.searchJudge.exceptions() || policy == "" {
-		return nil, nil
+// plainMatches adds to seen what a viewer without limits may see of the films and
+// shows found: every dated one, but for the exceptions, which the database
+// judges. It reports false where the exceptions cannot be told.
+func (c *Catalog) plainMatches(ctx context.Context, m *titleMatches, ords []uint32, filters []core.Filter, policy string, policyArgs []any, seen titleSet) (bool, error) {
+	if len(ords) < c.searchJudge.exceptions() || policy == "" {
+		return false, nil
 	}
 	types, exceptions, exceptionArgs, ok := c.searchExceptions(ctx, filters)
 	if !ok {
-		return nil, nil
+		return false, nil
 	}
 	var kinds searchfile.Kind
 	for _, typ := range types {
 		kinds |= searchKinds[string(typ)]
 	}
-	set := newTitleSet(m.snapshot.Len())
-	for _, hit := range hits {
-		if m.snapshot.Kind(hit.ord)&kinds != 0 {
-			set.add(hit.ord)
+	for _, ord := range ords {
+		if m.snapshot.Kind(ord)&kinds != 0 {
+			seen.add(ord)
 		}
 	}
 	var ask []uint32
 	db := c.metadataReader(ctx)
-	if err := c.readMatchKeys(ctx, m, store.PlanOnce(db, "SELECT DISTINCT key FROM ("+exceptions+") exceptions"), exceptionArgs, func(ord uint32) {
-		if set.has(ord) {
-			set.remove(ord)
+	if err := c.readMatchKeys(ctx, m.snapshot, store.PlanOnce(db, "SELECT DISTINCT key FROM ("+exceptions+") exceptions"), exceptionArgs, func(ord uint32) {
+		if seen.has(ord) {
+			seen.remove(ord)
 			ask = append(ask, ord)
 		}
 	}); err != nil {
-		return nil, err
+		return false, err
 	}
-	return set, c.judgeMatches(ctx, m, ask, policy, policyArgs, set.add)
+	return true, c.judgeMatches(ctx, m, ask, policy, policyArgs, seen.add)
 }
 
 // searchExceptions is U: the films and shows, of the types in filters, for

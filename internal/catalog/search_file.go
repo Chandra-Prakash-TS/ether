@@ -87,6 +87,7 @@ type searchFile struct {
 	starting  atomic.Bool
 	restUntil atomic.Int64
 	round     searchRound
+	changed   changedKeys
 	gen       uint64 // the catalogue's write generation at the last look
 	looked    time.Time
 	ranked    time.Time // the last look found only popularities
@@ -511,7 +512,11 @@ func (c *Catalog) applySearchChanges(ctx context.Context, ix *searchfile.Index, 
 			return err
 		}
 	}
-	return ix.Apply(ctx, batch)
+	if err := ix.Apply(ctx, batch); err != nil {
+		return err
+	}
+	c.searchFile.changed.add(keys)
+	return nil
 }
 
 // followSearchChanges brings the file up to the journal, at most limit titles,
@@ -849,7 +854,7 @@ func (c *Catalog) searchFileFailed(ctx context.Context, ix *searchfile.Index, no
 	}
 	c.log.Warn("search: the file of names is of no use any more and is made again", "err", err)
 	f.index.Store(nil)
-	f.failing = time.Time{}
+	f.failing, f.round = time.Time{}, searchRound{}
 	if removed := errors.Join(ix.Close(), searchfile.Remove(f.path)); removed != nil {
 		c.log.Warn("search: could not delete the old file of names", "err", removed)
 	}

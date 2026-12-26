@@ -837,24 +837,26 @@ func compareMatches(a, b titleHit) int {
 // firstMatches returns the first of hits, in the order of a page, that policy,
 // about title t, admits. It asks about no more titles than that takes: with
 // nothing in memory each is a read of its own from the disk. known says which are
-// admitted where that has been asked already (countMatches).
-func (c *Catalog) firstMatches(ctx context.Context, m *titleMatches, hits []titleHit, known titleSet, policy string, policyArgs []any, prefix int) ([]core.TitleSearchKey, error) {
+// admitted where that has been asked already (countMatches). asked reports that the
+// database was asked about just these titles now; else they come from an answer
+// about all titles, and what is shown has to be asked about again.
+func (c *Catalog) firstMatches(ctx context.Context, m *titleMatches, hits []titleHit, known titleSet, filters []core.Filter, policy string, policyArgs []any, prefix int) (_ []core.TitleSearchKey, asked bool, _ error) {
 	if len(hits) == 0 || prefix <= 0 {
-		return nil, nil
+		return nil, true, nil
 	}
 	if known != nil {
-		return m.searchKeys(following(hits, known, nil, prefix)), nil
+		return m.searchKeys(following(hits, known, nil, prefix)), false, nil
 	}
 	taken := make([]titleHit, 0, min(prefix, len(hits)))
 	var last *titleHit
 	for width := prefix + matchWindowSlack; len(taken) < prefix; width *= matchWindowGrow {
-		if most := c.searchJudge.keyed(); width > most && len(hits) > most {
+		if most := c.searchJudge.keyed(); width > most && len(hits) > most && filters != nil {
 			// A viewer who may see almost none of them.
-			known, err := c.viewerTitles(ctx, m, policy, policyArgs, 0)
+			known, err := c.mayBeSeen(ctx, m, hits, filters, policy, policyArgs, 0)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
-			return m.searchKeys(following(hits, known, nil, prefix)), nil
+			return m.searchKeys(following(hits, known, nil, prefix)), false, nil
 		}
 		next := following(hits, nil, last, width)
 		ask := make([]uint32, len(next))
@@ -863,7 +865,7 @@ func (c *Catalog) firstMatches(ctx context.Context, m *titleMatches, hits []titl
 		}
 		admitted := make(map[uint32]bool, len(next))
 		if err := c.judgeMatches(ctx, m, ask, policy, policyArgs, func(ord uint32) { admitted[ord] = true }); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		for _, hit := range next {
 			if admitted[hit.ord] && len(taken) < prefix {
@@ -875,7 +877,7 @@ func (c *Catalog) firstMatches(ctx context.Context, m *titleMatches, hits []titl
 		}
 		last = &next[len(next)-1]
 	}
-	return m.searchKeys(taken), nil
+	return m.searchKeys(taken), true, nil
 }
 
 // following returns the width first of hits that come after last, of those in
@@ -912,12 +914,12 @@ func (h *hitHeap) Pop() any {
 }
 
 // allMatches returns every title found that policy admits.
-func (c *Catalog) allMatches(ctx context.Context, m *titleMatches, policy string, policyArgs []any) ([]titleHit, error) {
+func (c *Catalog) allMatches(ctx context.Context, m *titleMatches, filters []core.Filter, policy string, policyArgs []any) ([]titleHit, error) {
 	hits, err := m.all(ctx)
 	if err != nil || len(hits) == 0 {
 		return nil, err
 	}
-	admitted, err := c.admittedMatches(ctx, m, hits, policy, policyArgs, 0)
+	admitted, err := c.mayBeSeen(ctx, m, hits, filters, policy, policyArgs, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -968,14 +970,14 @@ func (c *Catalog) judgeMatches(ctx context.Context, m *titleMatches, ords []uint
 		if err != nil {
 			return err
 		}
-		if err := c.readMatchKeys(ctx, m, statement, append([]any{string(raw)}, policyArgs...), admit); err != nil {
+		if err := c.readMatchKeys(ctx, m.snapshot, statement, append([]any{string(raw)}, policyArgs...), admit); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c *Catalog) readMatchKeys(ctx context.Context, m *titleMatches, statement string, args []any, take func(uint32)) error {
+func (c *Catalog) readMatchKeys(ctx context.Context, s *searchfile.Snapshot, statement string, args []any, take func(uint32)) error {
 	rows, err := store.QueryReadWithoutJIT(ctx, c.metadataReader(ctx), statement, args...)
 	if err != nil {
 		return err
@@ -986,7 +988,7 @@ func (c *Catalog) readMatchKeys(ctx context.Context, m *titleMatches, statement 
 		if err := rows.Scan(&key); err != nil {
 			return err
 		}
-		if ord, ok := m.snapshot.Find(key); ok {
+		if ord, ok := s.Find(key); ok {
 			take(ord)
 		}
 	}
@@ -1019,7 +1021,7 @@ func (c *Catalog) nameMatches(ctx context.Context, m *titleMatches, minimum core
 	if err != nil {
 		return nil, err
 	}
-	hits, err := c.firstMatches(ctx, m, found, nil, matchPolicy(), nil, limit)
+	hits, _, err := c.firstMatches(ctx, m, found, nil, nil, matchPolicy(), nil, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1096,6 +1098,10 @@ func (c *Catalog) pageNameRanks(ctx context.Context, query string, keys []core.R
 	return out, nil
 }
 
+// episodeNamesMost: a name that more episodes have than this ("Pilot", "Episode
+// 1") says nothing about their series.
+const episodeNamesMost = 500
+
 // episodeParentMatches returns the shows of the episodes that have exactly the
 // name typed and that the viewer may see. The shows then pass the admission of
 // shows beside those found by their own names.
@@ -1114,11 +1120,14 @@ func (c *Catalog) episodeParentMatches(ctx context.Context, query string, filter
 	if err != nil {
 		return nil, err
 	}
+	if found, err := m.all(ctx); err != nil || len(found) > episodeNamesMost {
+		return nil, err
+	}
 	policy, args, err := c.searchRootAdmission(ctx, episodes, "t.key")
 	if err != nil {
 		return nil, err
 	}
-	hits, err := c.allMatches(ctx, m, policy, args)
+	hits, err := c.allMatches(ctx, m, episodes, policy, args)
 	if err != nil || len(hits) == 0 {
 		return nil, err
 	}

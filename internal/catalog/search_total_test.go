@@ -6,6 +6,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -232,5 +233,81 @@ func TestMisspeltTitleIsFoundBehindHiddenOnes(t *testing.T) {
 	}
 	if seen := find("frozen", child, "PG"); len(seen) != 1 {
 		t.Fatalf("the child finds %v", seen)
+	}
+}
+
+// What a viewer may see is kept for a while, for the total. A page never rests on
+// it alone: a title that another server has just taken from the viewer is not on
+// it, although this server has not heard of it.
+func TestKeptAnswerNeverShowsATitle(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	var titles []core.Title
+	for i := range 60 {
+		titles = append(titles, core.Title{Key: core.MovieKey(int64(i + 1)), Type: core.TypeMovie, Title: fmt.Sprintf("The Pine %d", i), Released: time.Unix(1_000_000_000, 0),
+			Popularity: float64(90 - i), ContentRating: []string{"PG", "R"}[i%2]})
+	}
+	if err := c.upsertMany(ctx, titles, upsertOpts{detail: true, browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE IF NOT EXISTS state_watch_listing(user_id BIGINT PRIMARY KEY, committed BIGINT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS watchlist_items_revision(user_id BIGINT PRIMARY KEY, generation BIGINT NOT NULL)`,
+	} {
+		if _, err := c.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.searchJudge = searchJudgeLimits{oneByOne: 1, plain: math.MaxInt}
+	child := core.WithSearchLocalOnly(core.WithCatalogViewer(ctx, &core.User{ID: 7, MaxContentRating: "PG"}))
+	filters := []core.Filter{{Type: core.TypeMovie, MaxContentRating: "PG"}}
+	read := func(noTotal bool, offset int) core.CanonicalSearchPage {
+		page, _, err := c.StoredRootSearchPage(child, "the pine", []core.MediaType{core.TypeMovie}, filters, core.SearchPageOrder{NoTotal: noTotal}, offset, 10, nil, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	if page := read(false, 0); page.Total != 30 || len(page.Items) != 10 || page.Items[0].Key != core.MovieKey(1) {
+		t.Fatalf("the child finds %d titles, the first page has %d", page.Total, len(page.Items))
+	}
+	if len(c.viewerSets.sets) == 0 {
+		t.Fatal("no answer was kept")
+	}
+	// Many searches while titles are written: one reading serves them.
+	var searches sync.WaitGroup
+	for range 20 {
+		searches.Go(func() {
+			c.writeGen.Add(1)
+			_ = read(false, 0)
+		})
+	}
+	searches.Wait()
+	if idle := c.BackgroundIdle(); idle != nil {
+		<-idle
+	}
+	if c.viewerSets.begun != 1 || len(c.viewerSets.reading) != 0 {
+		t.Fatalf("all titles were read %d times, %d readings go on", c.viewerSets.begun, len(c.viewerSets.reading))
+	}
+	var generation int64
+	if err := c.db.QueryRowContext(ctx, `SELECT generation FROM viewer_policy_epoch WHERE id=1`).Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.ExecContext(ctx, `UPDATE catalog_titles SET content_rating='R',content_rating_rank=(SELECT content_rating_rank FROM catalog_titles WHERE key=?),
+		enforcement_rating=(SELECT enforcement_rating FROM catalog_titles WHERE key=?) WHERE key IN (?,?)`, core.MovieKey(2), core.MovieKey(2), core.MovieKey(1), core.MovieKey(13)); err != nil {
+		t.Fatal(err)
+	}
+	// As if nothing had told of it.
+	if _, err := c.db.ExecContext(ctx, `UPDATE viewer_policy_epoch SET generation=? WHERE id=1`, generation); err != nil {
+		t.Fatal(err)
+	}
+	for _, noTotal := range []bool{true, false} {
+		for offset := range 3 {
+			for _, title := range read(noTotal, 10*offset).Items {
+				if title.Key == core.MovieKey(1) || title.Key == core.MovieKey(13) {
+					t.Errorf("without a total %v, page %d: the child is shown a title that is no longer theirs", noTotal, offset+1)
+				}
+			}
+		}
 	}
 }

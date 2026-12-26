@@ -319,6 +319,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		// arbitrary anchor need all that are admitted, to compare the stored
 		// sort fields.
 		var found []core.TitleSearchKey
+		asked := false
 		window := 0
 		if bounded && order.Sort == "" && anchor == 0 && limit > 0 {
 			window = pagePrefix(offset, min(limit, math.MaxInt-extra)+extra)
@@ -327,7 +328,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 			if err != nil {
 				return err
 			}
-			if found, err = c.firstMatches(ctx, matches, hits, known, matchPolicySQL, matchPolicyArgs, window); err != nil {
+			if found, asked, err = c.firstMatches(ctx, matches, hits, known, filters, matchPolicySQL, matchPolicyArgs, window); err != nil {
 				return err
 			}
 		} else if known != nil {
@@ -337,7 +338,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 			}
 			found = matches.searchKeys(admittedHits(hits, known))
 		} else {
-			hits, err := c.allMatches(ctx, matches, matchPolicySQL, matchPolicyArgs)
+			hits, err := c.allMatches(ctx, matches, filters, matchPolicySQL, matchPolicyArgs)
 			if err != nil {
 				return err
 			}
@@ -358,9 +359,10 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		if err != nil {
 			return err
 		}
-		// The database has said of each of these that the viewer may see it, but
-		// not of the given ones, and not of those that only were no exception.
-		nativeAdmitted = len(given) == 0 && known == nil
+		// The database has said of each of these now that the viewer may see it, but
+		// not of the given ones, and not of those that come from an answer about
+		// all titles.
+		nativeAdmitted = len(given) == 0 && asked
 		prefix, args, err = rankSQL(source)
 		return err
 	}
@@ -531,7 +533,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 					return page, err
 				}
 				hits = slices.DeleteFunc(slices.Clone(hits), func(hit titleHit) bool { return !hit.named })
-				if named, err = c.firstMatches(ctx, matches, hits, nil, matchPolicySQL, matchPolicyArgs, 1); err != nil {
+				if named, _, err = c.firstMatches(ctx, matches, hits, nil, filters, matchPolicySQL, matchPolicyArgs, 1); err != nil {
 					return page, err
 				}
 				for i := range named {
@@ -596,7 +598,7 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 	if matches != nil {
 		var wait time.Duration
 		if anchor == 0 && order.Sort == "" && limit > 0 && len(given) == 0 && leading == nil {
-			wait = viewerSetWait
+			wait = cmp.Or(order.TotalWait, viewerSetWait)
 		}
 		count, err := c.countMatches(ctx, matches, given, credits, filters, matchPolicySQL, matchPolicyArgs, wait, &page)
 		if errors.Is(err, errTotalLater) {

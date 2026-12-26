@@ -147,7 +147,7 @@ func (c *Catalog) searchJoinedRanks(ctx context.Context, query string, types []c
 			matchErr = err
 			return nil
 		}
-		hits, err := c.allMatches(ctx, m, policy, values)
+		hits, err := c.allMatches(ctx, m, filters, policy, values)
 		if err != nil {
 			matchErr = err
 			return nil

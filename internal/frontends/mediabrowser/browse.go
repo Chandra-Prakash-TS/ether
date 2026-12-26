@@ -177,7 +177,7 @@ func (i *instance) itemDTO(r *http.Request, t frontend.Title, state frontend.Wat
 		state.Duration = t.Runtime
 	}
 	m := map[string]any{"Id": ids.RatingKeyGUID(t.Key), "Name": t.Title, "Type": kind, "LocationType": "FileSystem", "IsFolder": mbIsFolder(t), "Overview": summary, "ProductionYear": t.Year, "RunTimeTicks": t.Runtime.Nanoseconds() / 100, "UserData": i.userDataDTO(ids.RatingKeyGUID(t.Key), state)}
-	if added := t.DateAdded(now); !added.IsZero() && !t.CountsLate {
+	if added := t.DateAdded(now); !added.IsZero() && !(t.CountsLate && t.AddedAt.IsZero()) {
 		m["DateCreated"] = wireTime(added)
 	}
 	m["CanDelete"] = false

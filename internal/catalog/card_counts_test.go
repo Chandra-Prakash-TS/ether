@@ -20,7 +20,7 @@ import (
 func TestAListOfSeriesGoesOutWithoutItsLateCounts(t *testing.T) {
 	c := newChunkTestCatalog(t)
 	keepUnionPages(t, c)
-	aired := c.now().Add(-240 * time.Hour)
+	aired := c.now().Add(-240 * time.Hour).Truncate(time.Second)
 	var titles []core.Title
 	for show := range int64(cardCountsAtOnce + 20) {
 		key := core.ShowKey(100 + show)
@@ -59,6 +59,9 @@ func TestAListOfSeriesGoesOutWithoutItsLateCounts(t *testing.T) {
 				t.Fatalf("%d series of %d, %v", len(page.Items), page.Total, err)
 			}
 			for _, title := range page.Items {
+				if released := title.Key != core.ShowKey(100); title.AddedAt.IsZero() || released && !title.AddedAt.Equal(aired.Add(200*time.Hour)) {
+					t.Fatalf("%s goes out with the date %v, want that of its latest episode", title.Title, title.AddedAt)
+				}
 				if !title.CountsLate || title.ChildCount != 0 || title.LeafCount != 0 {
 					t.Fatalf("%s goes out with %d seasons and %d episodes, late %t", title.Title, title.ChildCount, title.LeafCount, title.CountsLate)
 				}
@@ -103,10 +106,36 @@ func TestAListOfSeriesGoesOutWithoutItsLateCounts(t *testing.T) {
 	}
 }
 
+// A database that is still being updated can't keep the counts yet. They aren't read
+// again and again behind the pages then, only to be thrown away.
+func TestCountsThatNobodyKeepsAreNotRead(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	key := core.ShowKey(100)
+	if err := c.UpsertTitle(t.Context(), core.Title{Key: key, Type: core.TypeShow, Title: "Series", Released: c.now().Add(-time.Hour)}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.ExecContext(t.Context(), `DROP TABLE `+showVersionTable); err != nil {
+		t.Skip(err)
+	}
+	ctx, stats := store.WithQueryStats(t.Context())
+	c.countBehind(ctx, []core.RatingKey{key})
+	if idle := c.BackgroundIdle(); idle != nil {
+		<-idle
+	}
+	for _, s := range stats.Statements() {
+		if strings.Contains(s.SQL, "WITH seasons") {
+			t.Error("the seasons are read for nothing")
+		}
+	}
+	if c.lateCounts.running || len(c.lateCounts.shows) != 0 {
+		t.Errorf("%d series are still to be counted", len(c.lateCounts.shows))
+	}
+}
+
 // Where only some series are late, the others have their numbers and dates.
 func TestCountsReadInTimeStay(t *testing.T) {
 	c := newChunkTestCatalog(t)
-	aired := c.now().Add(-240 * time.Hour)
+	aired := c.now().Add(-240 * time.Hour).Truncate(time.Second)
 	var items []core.Title
 	for show := range int64(3) {
 		key := core.ShowKey(100 + show)

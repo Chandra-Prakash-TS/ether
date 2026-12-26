@@ -471,6 +471,7 @@ type unplayedCountKey struct{}
 type unplayedCounts struct {
 	n      map[frontend.RatingKey]int
 	absent map[frontend.RatingKey]bool
+	late   map[frontend.RatingKey]bool                 // of those, the ones that are still being counted
 	states map[frontend.RatingKey]frontend.WatchStatus // of the episodes that wait for a copy
 }
 
@@ -526,11 +527,11 @@ func (i *instance) noteLocalUnplayedCounts(r *http.Request, viewer *frontend.Vie
 		return r
 	}
 	var keys, waiting []frontend.RatingKey
-	counts := unplayedCounts{absent: map[frontend.RatingKey]bool{}}
+	counts := unplayedCounts{absent: map[frontend.RatingKey]bool{}, late: map[frontend.RatingKey]bool{}}
 	for _, title := range titles {
 		if title.CountsLate {
 			// Its episodes are still being counted, and the badge needs them, too.
-			counts.absent[title.Key] = true
+			counts.absent[title.Key], counts.late[title.Key] = true, true
 		} else if title.Type == "show" || title.Type == "season" {
 			keys, waiting = append(keys, title.Key), append(waiting, title.Waiting...)
 		}
@@ -552,6 +553,9 @@ func (i *instance) noteLocalUnplayedCounts(r *http.Request, viewer *frontend.Vie
 			n = found
 		case late:
 			// The list goes out without the badges and is not kept so.
+			for _, key := range keys {
+				counts.late[key] = true
+			}
 			if e := responseexpiry.From(r.Context()); e != nil {
 				e.Limit(responseexpiry.Never)
 			}

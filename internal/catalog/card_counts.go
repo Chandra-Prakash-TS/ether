@@ -48,13 +48,38 @@ func (c *Catalog) loadCardCounts(ctx context.Context, until, now time.Time, keys
 }
 
 // leaveCountsOut takes the counts off the late series. The stored ones contain episodes
-// that nobody can play yet.
-func leaveCountsOut(items []*core.Title, late map[core.RatingKey]bool) {
-	for _, t := range items {
-		if t.Type == core.TypeShow && late[t.Key] {
-			t.ChildCount, t.LeafCount, t.CountsLate = 0, 0, true
+// that nobody can play yet. Their date is the stored one of their latest episode, by which
+// lists sort, or none.
+func (c *Catalog) leaveCountsOut(ctx context.Context, now time.Time, items []*core.Title, late map[core.RatingKey]bool) error {
+	if len(late) == 0 {
+		return nil
+	}
+	dates := make(map[core.RatingKey]time.Time, len(late))
+	keys := slices.Sorted(maps.Keys(late))
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), "SELECT key,show_added_ts FROM catalog_titles WHERE key IN ("+jsonIntegerRows(c.db)+")", ratingKeyJSON(keys))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		var date int64
+		if err := rows.Scan(&key, &date); err != nil {
+			return err
+		}
+		if date != 0 && date <= now.Unix() {
+			dates[key] = time.Unix(date, 0).UTC()
 		}
 	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, t := range items {
+		if t.Type == core.TypeShow && late[t.Key] {
+			t.ChildCount, t.LeafCount, t.AddedAt, t.CountsLate = 0, 0, dates[t.Key], true
+		}
+	}
+	return nil
 }
 
 func lateSet(shows []core.RatingKey) map[core.RatingKey]bool {
@@ -111,12 +136,13 @@ func (c *Catalog) countBehind(ctx context.Context, shows []core.RatingKey) {
 				return
 			}
 			l.mu.Unlock()
-			_, err := c.loadAiredCounts(bg, c.now(), next, false)
+			facts, err := c.showEpisodeFacts(bg, c.now(), next, false)
 			l.mu.Lock()
 			for _, show := range next {
 				delete(l.waiting, show)
 			}
-			if bg.Err() != nil {
+			// Nothing keeps them until the update of an older database has come that far.
+			if bg.Err() != nil || err == nil && facts == nil {
 				l.shows, l.waiting, l.running = nil, nil, false
 				l.mu.Unlock()
 				return

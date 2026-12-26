@@ -353,7 +353,7 @@ func (i *instance) shapeJellyfinItem(r *http.Request, viewer *frontend.Viewer, i
 	}
 	if fields["datecreated"] {
 		if _, ok := item["DateCreated"]; !ok {
-			if added := title.DateAdded(time.Now()); !added.IsZero() && !title.CountsLate {
+			if added := title.DateAdded(time.Now()); !added.IsZero() && !(title.CountsLate && title.AddedAt.IsZero()) {
 				item["DateCreated"] = wireTime(added)
 			}
 		}
@@ -405,6 +405,11 @@ func (i *instance) attachUnplayedCount(r *http.Request, viewer *frontend.Viewer,
 	i.countBegunWaiting(r, viewer, item, title)
 	if counts, ok := unplayedCountsFrom(r); ok {
 		if counts.absent[title.Key] {
+			// Only its episodes can tell that a series has been watched to the end. Until
+			// they are counted the page says nothing of it rather than "not watched".
+			if data, _ := item["UserData"].(map[string]any); counts.late[title.Key] && data["Played"] != true {
+				delete(item, "UserData")
+			}
 			return
 		}
 		if n, found := counts.n[title.Key]; found {

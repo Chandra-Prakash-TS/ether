@@ -162,7 +162,9 @@ func applyAiredCounts(ctx context.Context, db *sql.DB, now time.Time, items []*c
 			memo.shows[k] = sh
 		}
 		applyAiredResult(items, memo.seasons, memo.shows)
-		leaveCountsOut(items, memo.late)
+		if err := c.leaveCountsOut(ctx, memo.now, items, memo.late); err != nil {
+			return err
+		}
 		return leaveOut(memo.now, memo.seasons)
 	}
 
@@ -171,7 +173,9 @@ func applyAiredCounts(ctx context.Context, db *sql.DB, now time.Time, items []*c
 		return err
 	}
 	applyAiredResult(items, res.seasons, res.shows)
-	leaveCountsOut(items, lateSet(late))
+	if err := c.leaveCountsOut(ctx, now, items, lateSet(late)); err != nil {
+		return err
+	}
 	return leaveOut(now, res.seasons)
 }
 

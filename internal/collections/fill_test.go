@@ -95,8 +95,6 @@ func fillList(t *testing.T, s *Service, first, n int) (*specRow, func(context.Co
 // Large lists that begin together are stored one after the other, and waiting for its
 // turn ends none, however long the ones before it take.
 func TestLargeListsAreStoredOneAfterTheOther(t *testing.T) {
-	defer func(d time.Duration) { fillLimit = d }(fillLimit)
-	fillLimit = 3 * time.Second
 	gate := make(chan struct{})
 	cat := &fillCatalog{store: func(ctx context.Context) error {
 		select {
@@ -209,7 +207,8 @@ func TestListThatKeepsFailingIsTriedACountedNumberOfTimes(t *testing.T) {
 // restart nor the refresh pass is needed.
 func TestListThatStoodStillIsFilledByItself(t *testing.T) {
 	defer func(d time.Duration, r []time.Duration) { fillLimit, fillRests = d, r }(fillLimit, fillRests)
-	fillLimit, fillRests = 50*time.Millisecond, []time.Duration{time.Millisecond}
+	limit := fillLimit
+	fillLimit, fillRests = time.Millisecond, []time.Duration{time.Millisecond}
 	s, _, told := newFillService(t, &fillCatalog{}, time.Now)
 	row, _ := fillList(t, s, 1000, 1)
 	bk := buildKey{row.id, row.rawSpec}
@@ -220,6 +219,7 @@ func TestListThatStoodStillIsFilledByItself(t *testing.T) {
 	if !errors.Is(err, core.ErrNoProgress) || !errors.Is(err, context.DeadlineExceeded) || !strings.HasPrefix(err.Error(), "nothing could be stored for ") || strings.Contains(err.Error(), "too long") {
 		t.Fatalf("given up with %v", err)
 	}
+	fillLimit = limit // the next try gets the time it needs
 	s.noteBuild(row, bk, nil, err, false)
 	for {
 		got, err := s.rowByID(t.Context(), idString(row.id))

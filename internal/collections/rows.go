@@ -59,7 +59,7 @@ func rowPageKeys(keys []core.RatingKey, mediaType string) ([]core.RatingKey, boo
 
 // homeRowWait bounds how long a single collection row may block a page's
 // row assembly before its build finishes in the background.
-const homeRowWait = 500 * time.Millisecond
+var homeRowWait = 500 * time.Millisecond
 
 // LayoutRow serves a collection or plugin list a Recommendations page
 // places as a row: a collection by public id, or a plugin list by

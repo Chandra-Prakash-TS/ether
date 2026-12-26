@@ -75,6 +75,10 @@ func TestBeginningsOfCollections(t *testing.T) {
 		{facet("Drama"), true}, {facet("Western"), true}, {facet("Nothing"), true}, {facet("Opera"), true}, {local("Old", "movie", rl("year", "lte", 1990)), true}, {local("Shows", "show", rl("year", "gte", 1950)), true},
 		{local("Both", "mixed", rl("year", "gte", 1950)), true}, {limited, true}, {few, true}, {unseen, true}, {byHand, true}, {personal, false}, {turning, false},
 	}
+	// Both ways to read a row are compared here, however long the rebuild takes that each
+	// of them waits for.
+	defer func(d time.Duration) { homeRowWait = d }(homeRowWait)
+	homeRowWait = time.Hour
 	read, proven := map[int]int64{}, map[int]int64{}
 	for _, size := range []int{1200, 5000} {
 		ctx := context.Background()

@@ -196,7 +196,8 @@ type Service struct {
 	mu       sync.Mutex
 	previous map[string]usenet.ProviderStats
 	// Fold cache for labels first observed after the history dictionary migration.
-	historyLabelFolds atomic.Pointer[map[string]string]
+	historyLabelFolds   atomic.Pointer[map[string]string]
+	historyIndexesThere atomic.Bool // historyIndexed
 	// prevDebrid and prevStream are the last debrid samples (under mu).
 	prevDebrid map[string]DebridSample
 	prevStream StreamSample
@@ -1215,7 +1216,7 @@ func (s *Service) historyRange(ctx context.Context) (historyYearRange, error) {
 	until := time.Date(span.CurrentYear+1, 1, 1, 0, 0, 0, 0, time.UTC)
 	where, args := historyWindow(since, until, 0)
 	recordedTable, refusedTable := "stats_plays", "stats_plays"
-	if store.DialectOf(s.db) == store.SQLite {
+	if store.DialectOf(s.db) == store.SQLite && s.historyIndexed(ctx, s.db) {
 		recordedTable += " INDEXED BY stats_history_totals_by_start"
 		refusedTable += " INDEXED BY stats_history_refused_by_start"
 	}
@@ -1369,7 +1370,7 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 		page.Rows = mergeHistory(page.Rows, visible, limit)
 	}
 	if withTotals {
-		page.Totals, err = readHistoryTotals(ctx, tx, d, since, until, user, filter, daily)
+		page.Totals, err = readHistoryTotals(ctx, tx, d, since, until, user, filter, daily, d == store.SQLite && s.historyIndexed(ctx, tx))
 		if err == nil && len(visible) > 0 {
 			err = addPendingHistoryTotals(ctx, tx, &page.Totals, listWhere, listArgs, visible)
 		}
@@ -1382,16 +1383,16 @@ func (s *Service) readHistory(ctx context.Context, since, until time.Time, user 
 
 // daily says the daily totals hold every play (historyDailyBackfill); until
 // they do, the totals are read from the plays.
-func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, since, until time.Time, user int64, filter historyFilter, daily bool) (historyTotals, error) {
+func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, since, until time.Time, user int64, filter historyFilter, daily, indexed bool) (historyTotals, error) {
 	var totals historyTotals
 	var groups string
 	var groupArgs []any
 	if filter.clause == "" || filter.complementDimension != "" {
-		groups, groupArgs = historyDailyGroups(d, since, until, user, daily)
+		groups, groupArgs = historyDailyGroups(indexed, since, until, user, daily)
 	}
 	if filter.clause != "" {
 		where, args := historyWindow(since, until, user)
-		filtered := historyViewerGroups(d, where+` AND `+filter.clause, filter.complementDimension, false)
+		filtered := historyViewerGroups(indexed, where+` AND `+filter.clause, filter.complementDimension, false)
 		args = append(args, filter.args...)
 		if groups != "" {
 			// Subtract misses per viewer so anyone with no remaining matches
@@ -1416,7 +1417,7 @@ func readHistoryTotals(ctx context.Context, tx *sql.Tx, d store.Dialect, since, 
 	return totals, err
 }
 
-func historyDailyGroups(d store.Dialect, since, until time.Time, user int64, daily bool) (string, []any) {
+func historyDailyGroups(indexed bool, since, until time.Time, user int64, daily bool) (string, []any) {
 	const day = historyDaySeconds * time.Second
 	first := since.UTC().Truncate(day)
 	if first.Unix() < since.Unix() {
@@ -1427,7 +1428,7 @@ func historyDailyGroups(d store.Dialect, since, until time.Time, user int64, dai
 		// No whole UTC day fits, or the daily totals are still being filled.
 		// Read the window once even if both ends fall on the same day.
 		where, args := historyWindow(since, until, user)
-		return historyViewerGroups(d, where, "", true), append(args, args...)
+		return historyViewerGroups(indexed, where, "", true), append(args, args...)
 	}
 
 	groups := `SELECT user_id,plays,watched_ms AS watched,completed FROM stats_history_daily WHERE day>=? AND day<?`
@@ -1439,7 +1440,7 @@ func historyDailyGroups(d store.Dialect, since, until time.Time, user int64, dai
 	for _, edge := range [][2]time.Time{{since, first}, {end, until}} {
 		if edge[0].Unix() < edge[1].Unix() {
 			where, args := historyWindow(edge[0], edge[1], user)
-			groups += ` UNION ALL ` + historyViewerGroups(d, where, "", true)
+			groups += ` UNION ALL ` + historyViewerGroups(indexed, where, "", true)
 			groupArgs = append(groupArgs, args...)
 			groupArgs = append(groupArgs, args...)
 		}
@@ -1447,18 +1448,19 @@ func historyDailyGroups(d store.Dialect, since, until time.Time, user int64, dai
 	return groups, groupArgs
 }
 
-func historyViewerGroups(d store.Dialect, where, complementDimension string, edge bool) string {
+// indexed says that SQLite has the indexes (historyIndexed).
+func historyViewerGroups(indexed bool, where, complementDimension string, edge bool) string {
 	const counts = `SELECT user_id, COUNT(*) AS plays, SUM(watched_ms) AS watched, SUM(completed) AS completed FROM stats_plays`
 	const subtract = `SELECT user_id, -COUNT(*) AS plays, -SUM(watched_ms) AS watched, -SUM(completed) AS completed FROM stats_plays`
 	selectGroup, recordedIndex, refusedIndex := counts, "", ""
 	if complementDimension != "" {
 		selectGroup = subtract
-		if d == store.SQLite {
+		if indexed {
 			// Drive the complement from the selective dimension before grouping.
 			recordedIndex = ` INDEXED BY stats_history_search_` + complementDimension
 			refusedIndex = recordedIndex + `_refused`
 		}
-	} else if d == store.SQLite && edge {
+	} else if indexed && edge {
 		// Bound each raw scan by its started timestamps before grouping.
 		recordedIndex = ` INDEXED BY stats_history_totals_by_start`
 		refusedIndex = ` INDEXED BY stats_history_refused_by_start`

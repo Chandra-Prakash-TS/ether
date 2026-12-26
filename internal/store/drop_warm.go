@@ -57,11 +57,12 @@ type dropTry struct {
 
 // dropRegistry is what the drops of a database share.
 type dropRegistry struct {
-	mu    sync.Mutex
-	tries map[string]dropTry
-	page  time.Duration          // what dropping a page has cost here
-	pause time.Time              // until then nothing more is dropped
-	cold  func(name string) bool // says in tests that something isn't in memory
+	mu       sync.Mutex
+	tries    map[string]dropTry
+	page     time.Duration          // what dropping a page has cost here
+	pause    time.Time              // until then nothing more is dropped
+	cold     func(name string) bool // says in tests that something isn't in memory
+	mostRows int                    // as many as can be read before a turn, in tests
 }
 
 func (o droppedObject) name() string {
@@ -159,6 +160,13 @@ func (r *dropRegistry) went(pages int, took time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.page = max(took/time.Duration(pages), dropPageCost/5, r.page/2)
+}
+
+// reads reports whether so many rows can be read before a turn. Only tests say no.
+func (r *dropRegistry) reads(rows int) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.mostRows == 0 || rows <= r.mostRows
 }
 
 func (r *dropRegistry) tested() bool {

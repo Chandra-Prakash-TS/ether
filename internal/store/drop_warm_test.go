@@ -278,3 +278,36 @@ INSERT INTO of_kinds_by_key SELECT a,id,kind FROM of_kinds`); err != nil {
 		t.Errorf("read ahead of %d indexes, want 2", read)
 	}
 }
+
+// A turn deletes no more rows than have been read before it.
+func TestATurnDeletesOnlyWhatHasBeenRead(t *testing.T) {
+	ctx := t.Context()
+	db, err := OpenPath(ctx, filepath.Join(t.TempDir(), "ether.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE slowly(id INTEGER PRIMARY KEY, a TEXT); CREATE INDEX slowly_a ON slowly(a);
+INSERT INTO slowly WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2000) SELECT i,'name '||i FROM n`); err != nil {
+		t.Fatal(err)
+	}
+	drops := &gateOfDB(ctx, db).drops
+	drops.mostRows = 20
+	left := func() (n int) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM slowly`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	paced := withChunkPace(ctx, &chunkPace{rows: map[string]int{"": 900}})
+	for range 3 {
+		before := left()
+		if few, err := (emptiedTable{name: "slowly"}).turn(paced, db, 1); err != nil || few {
+			t.Fatalf("few %t, %v", few, err)
+		}
+		if gone := before - left(); gone < 1 || gone > 20 {
+			t.Errorf("a turn deleted %d rows, and 20 could be read", gone)
+		}
+	}
+}

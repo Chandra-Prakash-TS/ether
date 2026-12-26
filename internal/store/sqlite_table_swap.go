@@ -1532,14 +1532,30 @@ func (t emptiedTable) turn(ctx context.Context, db *sql.DB, least int) (few bool
 		return few, err
 	}
 	limit := ChunkRows(ctx, 1<<20)
-	t.readAhead(ctx, db, key, limit)
-	return runOnlineStep(ctx, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+	// What isn't read by then the turn would read with the writer held. Fewer rows then: what
+	// has been read is there for them.
+	for !t.readAhead(ctx, db, key, limit) && limit > 1 {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		limit = max(limit/4, 1)
+	}
+	tooLong := false
+	none, err := runOnlineStep(ctx, db, func(ctx context.Context, tx *sql.Tx) (bool, error) {
 		began := time.Now()
-		res, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE (`+key+`)<(SELECT `+key+` FROM `+table+` ORDER BY `+key+` LIMIT 1 OFFSET ?)`, limit)
+		held := ctx
+		if limit > chunkFloorRows { // unlike a drop it can be ended
+			var cancel context.CancelFunc
+			held, cancel = context.WithTimeout(ctx, dropHold)
+			defer cancel()
+		}
+		res, err := tx.ExecContext(held, `DELETE FROM `+table+` WHERE (`+key+`)<(SELECT `+key+` FROM `+table+` ORDER BY `+key+` LIMIT 1 OFFSET ?)`, limit)
 		if pace, _ := ctx.Value(chunkPaceKey{}).(*chunkPace); pace != nil {
+			pace.wrote(limit)
 			pace.observe(time.Since(began))
 		}
 		if err != nil {
+			tooLong = held.Err() != nil && ctx.Err() == nil
 			return false, err
 		}
 		n, err := res.RowsAffected()
@@ -1548,15 +1564,22 @@ func (t emptiedTable) turn(ctx context.Context, db *sql.DB, least int) (few bool
 		}
 		return n == 0, err
 	})
+	if tooLong {
+		return false, nil // the next takes fewer
+	}
+	return none, err
 }
 
 // emptyReadAhead is how long the reading before a turn may take.
 const emptyReadAhead = 2 * time.Second
 
 // readAhead reads the rows of the next turn and what the indexes that are left say of them,
-// so that the turn finds it in memory. What can't be read like that the turn reads itself:
-// it is short whatever a row costs.
-func (t emptiedTable) readAhead(ctx context.Context, db *sql.DB, key string, limit int) {
+// so that the turn finds it in memory. It reports false if it had not the time for that. What
+// can't be read like that at all the turn reads itself, and ends if it takes too long.
+func (t emptiedTable) readAhead(ctx context.Context, db *sql.DB, key string, limit int) (all bool) {
+	if g := gateOfDB(ctx, db); g != nil && !g.drops.reads(limit) {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(ctx, emptyReadAhead)
 	defer cancel()
 	table := `main.` + quoteIdent(t.name)
@@ -1564,12 +1587,12 @@ func (t emptiedTable) readAhead(ctx context.Context, db *sql.DB, key string, lim
 	_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT `+key+` FROM `+table+` NOT INDEXED ORDER BY `+key+` LIMIT ?)`, limit).Scan(&n)
 	indexes, err := ownIndexes(ctx, db, t.name)
 	if err != nil {
-		return
+		return ctx.Err() == nil
 	}
 	for _, index := range indexes {
 		rows, err := db.QueryContext(ctx, `SELECT COALESCE(name,'') FROM pragma_index_xinfo(?) WHERE key=1`, index.name)
 		if err != nil {
-			return
+			return ctx.Err() == nil
 		}
 		var same, own []string
 		for _, column := range strings.Split(key, ",") { // or each row would find all of its kind
@@ -1590,6 +1613,7 @@ func (t emptiedTable) readAhead(ctx context.Context, db *sql.DB, key string, lim
 		_ = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT `+key+`,* FROM `+table+` NOT INDEXED ORDER BY `+key+` LIMIT ?) r CROSS JOIN `+
 			table+` x INDEXED BY `+quoteIdent(index.name)+` ON `+strings.Join(append(same, own...), ` AND `), limit).Scan(&n)
 	}
+	return ctx.Err() == nil
 }
 
 // swapTables lists the tables a swap is under way for or has retired a

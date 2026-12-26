@@ -383,7 +383,11 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 					if total, ok, err := c.tallyTotal(core.WithoutBoundedItemTotals(ctx), q.Filter, where, args); ok || err != nil {
 						return total, err
 					}
-					return countItems(ctx, c.metadataReader(ctx), countFrom, countArgs)
+					every := countFrom // The page reads countFrom while this goes on behind it.
+					if studioSource == "" && store.DialectOf(c.db) == store.SQLite {
+						every = " FROM catalog_titles t" + c.countIndexHint(q.Filter, where) + " WHERE " + where
+					}
+					return countItems(ctx, c.metadataReader(ctx), every, countArgs)
 				})
 				if ok {
 					total, totalKnown, totalExact = exact, true, current

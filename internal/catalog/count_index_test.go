@@ -128,3 +128,44 @@ func TestATotalOfEveryTitleReadsThemInTheOrderOfTheirRows(t *testing.T) {
 	}
 	read(false)
 }
+
+// So does the count behind a list that first says only that it has more than a thousand
+// titles, as the lists of Jellyfin and Emby do.
+func TestTheCountBehindALongListReadsTitlesInTheOrderOfTheirRows(t *testing.T) {
+	c := unionOrderFixture(t, 3200)
+	if store.DialectOf(c.db) != store.SQLite {
+		t.Skip("PostgreSQL takes no hints")
+	}
+	ctx := core.WithBoundedItemTotals(t.Context())
+	share := []string{"NC-17", "R", "TV-MA"}
+	for name, tt := range map[string]struct {
+		filter core.Filter
+		every  bool
+	}{
+		"ratings kept away": {core.Filter{Type: core.TypeMovie, ExcludeContentRatings: share}, true},
+		"with a genre":      {core.Filter{Type: core.TypeMovie, ExcludeContentRatings: []string{"NC-17"}, Genres: []string{"War"}}, false},
+	} {
+		where, args, err := c.browseWhere(t.Context(), tt.filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := c.countTitles(t.Context(), c.db, tt.filter, where, args)
+		if err != nil || want <= itemTotalCap {
+			t.Fatalf("%s: %d titles, %v", name, want, err)
+		}
+		measured, stats := store.WithQueryStats(ctx)
+		page, err := c.Browse(measured, core.BrowseQuery{Sort: core.SortTitle, Limit: 10, Filter: tt.filter})
+		if err != nil || page.Total != want {
+			t.Fatalf("%s: a total of %d, want %d, %v", name, page.Total, want, err)
+		}
+		counted, named := false, false
+		for _, stmt := range stats.Statements() {
+			if strings.HasPrefix(stmt.SQL, "SELECT COUNT(*) FROM catalog_titles t") {
+				counted, named = true, strings.Contains(stmt.SQL, "INDEXED BY "+keysetIndex)
+			}
+		}
+		if !counted || named != tt.every {
+			t.Errorf("%s: counted %t, the index is named %t, want %t", name, counted, named, tt.every)
+		}
+	}
+}

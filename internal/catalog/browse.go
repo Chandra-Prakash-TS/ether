@@ -1658,6 +1658,7 @@ func (c *Catalog) browseConditionsWithPerson(ctx context.Context, f core.Filter,
 		conds = append(conds, "t.fetched_at<=? AND t.fetched_at>0")
 		args = append(args, f.UpdatedBefore)
 	}
+	d := store.DialectOf(c.db)
 	// The series date predicates below sit inside an OR. LIMIT 1 OFFSET 0
 	// keeps each EXISTS a per-row probe on PostgreSQL, which otherwise
 	// hashes it: reads every aired episode of the catalogue per request.
@@ -1667,7 +1668,7 @@ func (c *Catalog) browseConditionsWithPerson(ctx context.Context, f core.Filter,
 			conds = append(conds, "t.released_ts>=?")
 			args = append(args, f.AddedAfter)
 		} else {
-			conds = append(conds, `(t.released_ts>=? OR (t.type='show' AND EXISTS (SELECT 1 FROM catalog_titles ae WHERE ae.show_key=t.key AND ae.type='episode' AND ae.release_known=1 AND ae.adult=0 AND ae.released_ts>=? AND ae.released_ts<=? LIMIT 1 OFFSET 0)))`)
+			conds = append(conds, `(t.released_ts>=? OR (t.type='show' AND EXISTS (SELECT 1 FROM catalog_titles ae WHERE ae.show_key=t.key AND ae.type='episode' AND `+c.knownAfterSQL("ae", f.AddedAfter)+`ae.adult=0 AND ae.released_ts>=? AND ae.released_ts<=? LIMIT 1 OFFSET 0)))`)
 			args = append(args, f.AddedAfter, f.AddedAfter, nowTS)
 		}
 	}
@@ -1676,8 +1677,20 @@ func (c *Catalog) browseConditionsWithPerson(ctx context.Context, f core.Filter,
 			conds = append(conds, "t.released_ts<=?")
 			args = append(args, f.AddedBefore)
 		} else {
-			conds = append(conds, `(t.released_ts<=? AND (t.type<>'show' OR NOT EXISTS (SELECT 1 FROM catalog_titles ae WHERE ae.show_key=t.key AND ae.type='episode' AND ae.release_known=1 AND ae.adult=0 AND ae.released_ts>? AND ae.released_ts<=? LIMIT 1 OFFSET 0)))`)
-			args = append(args, f.AddedBefore, f.AddedBefore, nowTS)
+			own := "t.released_ts<=?"
+			if f.Type == core.TypeShow && d == store.SQLite {
+				// Most series are older than most dates. By release date their rows
+				// lie all over the table; the walk by key reads them in turn.
+				own = "+" + own
+			}
+			args = append(args, f.AddedBefore)
+			if f.AddedBefore >= nowTS && d == store.SQLite {
+				// No episode has aired after a date that is still to come.
+				conds = append(conds, own)
+			} else {
+				conds = append(conds, `(`+own+` AND (t.type<>'show' OR NOT EXISTS (SELECT 1 FROM catalog_titles ae WHERE ae.show_key=t.key AND ae.type='episode' AND `+c.knownAfterSQL("ae", f.AddedBefore)+`ae.adult=0 AND ae.released_ts>? AND ae.released_ts<=? LIMIT 1 OFFSET 0)))`)
+				args = append(args, f.AddedBefore, nowTS)
+			}
 		}
 	}
 	if len(f.Genres) > 0 {
@@ -1690,7 +1703,6 @@ func (c *Catalog) browseConditionsWithPerson(ctx context.Context, f core.Filter,
 			args = append(args, g)
 		}
 	}
-	d := store.DialectOf(c.db)
 	for _, k := range f.Keywords {
 		k = strings.ToLower(strings.TrimSpace(k))
 		if k == "" {

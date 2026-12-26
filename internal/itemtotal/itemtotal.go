@@ -4,6 +4,7 @@ package itemtotal
 import (
 	"cmp"
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -111,6 +112,7 @@ func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count f
 			now := keptTotal{total: total, state: state, counted: time.Now(), took: time.Since(begun)}
 			if err != nil {
 				now.total, now.state, now.failed = kept.total, kept.state, !found || kept.failed
+				slog.Warn("the titles of a list could not be counted", "list", key, "after", now.took.Round(time.Millisecond), "err", err)
 			}
 			k.mu.Lock()
 			k.totals.Add(key, now)
@@ -130,7 +132,7 @@ func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count f
 		}
 	}()
 	// The count outlives the request, so it must not use what the request holds.
-	base := store.WithoutCatalogueRead(context.WithoutCancel(ctx))
+	base := core.WithoutPublicationWaitScope(store.WithoutCatalogueRead(context.WithoutCancel(ctx)))
 	if found {
 		if time.Since(kept.counted) > rests && !k.reads.Has(key) {
 			gone, leave := context.WithCancel(base)
@@ -146,7 +148,12 @@ func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count f
 	defer cancel()
 	stop := context.AfterFunc(ctx, cancel)
 	defer stop()
-	total, err := k.reads.DoDetached(wait, key, read(true))
+	// Meanwhile others may use the page's places. It goes on without them if they are taken.
+	var err error
+	_ = core.DuringPublicationWait(ctx, func() error {
+		total, err = k.reads.DoDetached(wait, key, read(true))
+		return nil
+	})
 	return total, err == nil, err == nil
 }
 

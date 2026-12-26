@@ -33,6 +33,13 @@ func catalogueDeadline(surface string, next http.Handler, admission, sqliteBulkA
 				release := sync.OnceFunc(func() { gate.Release(1) })
 				// Early returns and timed-out handlers still release on exit.
 				defer release()
+				// A page that waits for something made behind it leaves its place to
+				// others. It doesn't take one again: it holds the viewer's own by then,
+				// for which those in the places may be waiting.
+				r = r.WithContext(core.WithPublicationWaitScope(r.Context(), func(wait func() error) error {
+					release()
+					return wait()
+				}))
 				if render != nil {
 					ctx := r.Context()
 					rendering := false

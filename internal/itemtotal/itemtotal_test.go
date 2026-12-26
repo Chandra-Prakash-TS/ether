@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -175,6 +177,9 @@ func TestALaterPageGetsTheNumber(t *testing.T) {
 
 // A count that failed or took long is not begun again with every page.
 func TestASlowCountRests(t *testing.T) {
+	var log strings.Builder
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	k := Kept{Patience: time.Hour}
 	counts := 0
 	fail := func(context.Context) (int, error) { counts++; return 0, errors.New("too slow") }
@@ -185,6 +190,9 @@ func TestASlowCountRests(t *testing.T) {
 	}
 	if counts != 1 {
 		t.Errorf("begun %d times", counts)
+	}
+	if text := log.String(); strings.Count(text, "could not be counted") != 1 || !strings.Contains(text, "list=list") || !strings.Contains(text, "too slow") {
+		t.Errorf("the log doesn't tell once which list: %q", text)
 	}
 	k.mu.Lock()
 	k.totals.Add("slow", keptTotal{total: 7000, state: "one", counted: time.Now().Add(-5 * time.Minute), took: time.Minute})

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -140,24 +139,6 @@ func (c *Catalog) substringFunc() string {
 		return "strpos"
 	}
 	return "instr"
-}
-
-func nextSearchPrefix(prefix string) string {
-	runes := []rune(prefix)
-	for len(runes) > 0 {
-		r := runes[len(runes)-1]
-		switch {
-		case r < 0xD7FF, r >= 0xE000 && r < unicode.MaxRune:
-			runes[len(runes)-1] = r + 1
-			return string(runes)
-		case r == 0xD7FF:
-			runes[len(runes)-1] = 0xE000
-			return string(runes)
-		default:
-			runes = runes[:len(runes)-1]
-		}
-	}
-	return ""
 }
 
 type storedSearchTerm struct {

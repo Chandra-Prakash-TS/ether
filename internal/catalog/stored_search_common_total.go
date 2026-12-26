@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
 )
@@ -15,67 +14,6 @@ import (
 // before its total is worked out from the counters. The exceptions of a
 // library are a few thousand titles; a shorter list is quicker to read.
 const minCommonWordTitles = 5000
-
-// searchExceptions is U: the films and shows, of the types in filters, for
-// which a dated title of the catalogue isn't simply in scope. Every other
-// dated title passes one of the filters. ok is false where that can't be told.
-//
-// It rests on the browse total's own rule (tallyShape, tallyUnsettled). A
-// search differs from a browse in that a title needn't be in the mirror, and
-// that an undated one can be in scope; those are all in U. An adult title and
-// one with another identity are in no word's list.
-func (c *Catalog) searchExceptions(ctx context.Context, filters []core.Filter) (types []core.MediaType, keys string, args []any, ok bool) {
-	if core.CatalogViewerRestricted(ctx) {
-		return nil, "", nil, false
-	}
-	release, _ := c.searchRootReleaseSQL("t")
-	if c.orPlaybackPin(ctx, "t", release) != release {
-		return nil, "", nil, false
-	}
-	var arms []string
-	plain := map[core.MediaType]bool{}
-	for _, f := range filters {
-		if f.Type != core.TypeMovie && f.Type != core.TypeShow {
-			return nil, "", nil, false
-		}
-		if !slices.Contains(types, f.Type) {
-			types = append(types, f.Type)
-		}
-		if plain[f.Type] {
-			// Filters of one type add to each other.
-			continue
-		}
-		if f.Type == core.TypeMovie && c.config().ReleaseMode == config.ModeDigital {
-			continue
-		}
-		f = c.viewerPaging(ctx, f)
-		if !f.CatalogCandidates {
-			if policy := c.libraryViewerPolicy(ctx, f, f.CatalogViewerID, true); policy != nil {
-				if hidden, _ := policy.ForDialect(store.DialectOf(c.db)).SQLHidden(); hidden != "0=1" {
-					continue
-				}
-			}
-			f.CatalogCandidates = true
-		}
-		shape, whole := c.tallyShape(f)
-		if !whole || shape.genre != "" || shape.country != "" || shape.studioNames != "" || shape.years || shape.yearSet != nil ||
-			shape.first != nil || shape.ranked {
-			continue
-		}
-		// The counters of a word know nothing of the tally's own bookkeeping.
-		shape.pending, shape.staged, shape.unaired = false, false, false
-		unsettled, unsettledArgs := c.tallyUnsettled(shape, f)
-		arms, args = append(arms, unsettled), append(args, unsettledArgs...)
-		plain[f.Type] = true
-	}
-	for _, typ := range types {
-		if !plain[typ] {
-			return nil, "", nil, false
-		}
-		arms, args = append(arms, "SELECT key FROM catalog_titles WHERE type=? AND released_ts=0"), append(args, string(typ))
-	}
-	return types, strings.Join(arms, " UNION ALL "), args, len(types) > 0
-}
 
 // readCommonWordTotal is the exact total of a short word that very many films
 // and shows hold ("the"), without reading its list: the word's counters, less

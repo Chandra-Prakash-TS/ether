@@ -97,10 +97,7 @@ func TestSearchArticleDoesNotHideTheFamousTitle(t *testing.T) {
 
 	// Until an update has finished the stored search, and in the console, the
 	// titles kept in memory answer. They say the same.
-	if _, err := c.db.ExecContext(t.Context(), "UPDATE catalog_search_lexicon_progress SET pending=1 WHERE id=1"); err != nil {
-		t.Fatal(err)
-	}
-	c.storedSearchReady.Store(false)
+	c.HoldSearchFile()
 	for query, want := range wants {
 		// Vela reads only what its cards show.
 		cards, err := c.Search(core.WithSearchSummaryFacts(core.WithSearchLocalOnly(core.WithExplicitSearch(t.Context()))), query, []core.MediaType{core.TypeMovie}, 10)

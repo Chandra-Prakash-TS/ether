@@ -82,6 +82,7 @@ type searchFile struct {
 	name  string // of this server's row among the journal's readers
 
 	closed    bool        // mu
+	held      atomic.Bool // HoldSearchFile
 	starting  atomic.Bool
 	restUntil atomic.Int64
 	round     searchRound
@@ -125,6 +126,9 @@ var errSearchFileLost = errors.New("the search file belongs to another state of 
 // memory (tests and tools) it is filled here and now.
 func (c *Catalog) namesIndex(ctx context.Context) (*searchfile.Index, error) {
 	f := &c.searchFile
+	if f.held.Load() {
+		return nil, nil
+	}
 	if ix := f.index.Load(); ix != nil {
 		return ix, nil
 	}
@@ -859,4 +863,37 @@ func (c *Catalog) closeSearchFile() {
 		}
 	}
 	f.closed = true
+}
+
+// StoredSearchReady reports whether the search file answers for the whole
+// catalogue. After an update it is filled behind the server. Until then, and
+// until the rest of the update is through, a search is answered the way the
+// previous release answered it, from the title index and the full-text tables.
+// That search scores a bounded number of candidates (searchMaxCandidates) and
+// counts the window it read, so its total is never marked exact.
+func (c *Catalog) StoredSearchReady(ctx context.Context) (bool, error) {
+	ix, err := c.namesIndex(ctx)
+	if err != nil {
+		return false, err
+	}
+	if ix == nil {
+		c.searchAwaited.Store(true)
+		return false, nil
+	}
+	if c.searchAwaited.CompareAndSwap(true, false) {
+		// Only the search in libraries of own files (localSearchNameKeys)
+		// still uses the title index: without one, give its memory back.
+		var own bool
+		if err := c.metadataReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM libraries_catalogue_members WHERE source_id LIKE 'local:%')`).Scan(&own); err == nil && !own {
+			c.searchIx.ix.Store(nil)
+		}
+	}
+	return true, nil
+}
+
+// HoldSearchFile makes searches answer as they do while the file is being made,
+// until release is called. Only tests call it.
+func (c *Catalog) HoldSearchFile() (release func()) {
+	c.searchFile.held.Store(true)
+	return func() { c.searchFile.held.Store(false) }
 }

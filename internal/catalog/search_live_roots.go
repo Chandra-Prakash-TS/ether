@@ -113,22 +113,19 @@ func (c *Catalog) liveSearchRoots(ctx context.Context, query string, types []cor
 }
 
 // An admitted exact hit already answers the viewer's search. Use the same
-// stored posting grain and admission predicates as the page so a hidden exact
+// names and admission predicates as the page so a hidden exact
 // title cannot prevent discovery of an allowed provider result.
 func (c *Catalog) hasExactStoredRoot(ctx context.Context, query searchQuery, types []core.MediaType, filters []core.Filter) (bool, error) {
-	arms, err := c.storedPostingArms(ctx, query, types, core.ScopedSearch(ctx), true)
-	if err != nil || len(arms) == 0 {
+	m, err := c.matchTitles(ctx, query, types, true, false)
+	if err != nil || len(m.arms) == 0 {
 		return false, err
 	}
 	visible, args, err := c.searchRootAdmission(ctx, filters, "t.key")
 	if err != nil {
 		return false, err
 	}
-	source := c.renderStoredPostingRanks(ctx, arms, visible, args, 1, false)
-	var exists bool
-	db := c.metadataReader(ctx)
-	err = db.QueryRowContext(ctx, store.PlanOnce(db, "SELECT EXISTS (SELECT 1 FROM ("+source.sql+") AS exact_hit)"), source.args...).Scan(&exists)
-	return exists, err
+	found, err := c.firstMatches(ctx, m, m.arms, visible, args, 1)
+	return len(found) > 0, err
 }
 
 // storedSearchLibraryKeys returns those of keys whose titles the library holds.

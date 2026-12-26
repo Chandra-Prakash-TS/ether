@@ -129,6 +129,9 @@ func (a *App) buildCatalogue(ctx context.Context, cfg config.Config) error {
 	}
 	a.closers = append(a.closers, store.CountPeople(a.db, a.somebodyWaits))
 	opts = append(opts, catalog.WithContinueTables(state.ContinueTables), catalog.WithClientBusy(a.somebodyWaits))
+	if !a.opts.searchInMemory {
+		opts = append(opts, catalog.WithSearchFile(a.opts.DataDir, a.clusterNodeID()))
+	}
 	if a.catalog, err = catalog.New(a.db, a.tmdb, cfg.Catalog, log.With("component", "catalog"), opts...); err != nil {
 		return fmt.Errorf("catalog: %w", err)
 	}

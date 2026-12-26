@@ -163,10 +163,6 @@ func searchImpactRank(alias string) string {
 	return "ether_search_rank(CAST(" + alias + ".popularity AS DOUBLE PRECISION)," + alias + ".vote_count)"
 }
 
-func quantizeSearchImpactRank(popularity float64, votes int) int64 {
-	return int64(math.Floor(1000.0*popularityPrior(float64(float32(popularity)), votes) + 1e-9))
-}
-
 type storedPosting struct {
 	Gram string
 	Tier int
@@ -271,36 +267,6 @@ func makeStoredPostings(words string, franchise bool) []storedPosting {
 	slices.SortFunc(out, func(a, b storedPosting) int {
 		return strings.Compare(a.Gram, b.Gram)
 	})
-	return out
-}
-
-// One- and two-deletion signatures locate plausible distinct vocabulary words.
-// Two-deletion signatures apply only to medium-length words (7..16 runes) so
-// long compound tokens stay linear.
-func spellingSignatures(word string, edits int) []string {
-	runes := []rune(word)
-	edits = min(edits, 2)
-	if len(runes) < 7 || len(runes) > 16 {
-		edits = min(edits, 1)
-	}
-	seen := map[string]struct{}{word: {}}
-	for i := range runes {
-		if edits == 0 {
-			break
-		}
-		seen[string(runes[:i])+string(runes[i+1:])] = struct{}{}
-		if edits == 1 {
-			continue
-		}
-		for j := i + 1; j < len(runes); j++ {
-			seen[string(runes[:i])+string(runes[i+1:j])+string(runes[j+1:])] = struct{}{}
-		}
-	}
-	out := make([]string, 0, len(seen))
-	for signature := range seen {
-		out = append(out, signature)
-	}
-	slices.Sort(out)
 	return out
 }
 

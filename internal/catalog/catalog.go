@@ -254,9 +254,7 @@ type Catalog struct {
 	tallySnapshot         tallySnapshot    // guarded by cacheMu
 	localMediaNodeID      string
 	ownerCollectionLabels bool
-	commonWordTitles      int // see minCommonWordTitles
 	searchFile            searchFile
-	searchUpdated         atomic.Bool // the update that the search file waits for is through
 	libraryMembership     libraryMembershipCache
 	networkPresenceMemo   networkPresenceCache
 	playbackPins          atomic.Pointer[func(core.RatingKey) bool]
@@ -344,12 +342,11 @@ type Catalog struct {
 	refreshMiss   map[string]refreshFailure
 
 	// hydrating holds the TMDB refreshes running behind reads (hydrate.go).
-	hydrationHold     hydrationHold // no refresh starts before the server listens (hydration_hold.go)
-	storedSearchReady atomic.Bool   // the stored search index covers the whole catalogue (StoredSearchReady)
-	storedSearchCheck sync.Mutex    // concurrent first StoredSearchReady checks share one read
-	storedRankDone    atomic.Bool   // every stored posting carries its stored rank (storedRankReady)
-
-	storedSearchAwaited bool // storedSearchCheck; an upgrade was still filling the stored search
+	hydrationHold    hydrationHold // no refresh starts before the server listens (hydration_hold.go)
+	storedRankDone   atomic.Bool   // every stored posting carries its stored rank (storedRankReady)
+	commonWordTitles int           // see minCommonWordTitles
+	searchUpdated    atomic.Bool   // the update that the search needs is through (StoredSearchReady)
+	searchAwaited    atomic.Bool   // a search was answered without the file
 
 	hydrateMu          sync.Mutex
 	hydrating          map[string]*hydration

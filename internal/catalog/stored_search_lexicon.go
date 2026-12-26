@@ -106,54 +106,6 @@ func sqliteIndexStatements(script string) []store.SQLiteIndex {
 	return out
 }
 
-// StoredSearchReady reports whether the stored search index answers for the
-// whole catalogue. An upgrade fills it after the server listens. Until the
-// fill and the rest of that upgrade are complete, a search is answered the
-// way the previous release answered it, from the title index and the
-// full-text tables that are still maintained. That search scores a bounded
-// number of candidates (searchMaxCandidates) and counts the window it read,
-// so its total is never marked exact; only the stored index counts every
-// match. The stored index then takes over in one step, and yes is remembered.
-func (c *Catalog) StoredSearchReady(ctx context.Context) (bool, error) {
-	if c.storedSearchReady.Load() {
-		return true, nil
-	}
-	// The searches of one response check at the same time on a fresh
-	// server; the first read decides for those waiting behind it.
-	c.storedSearchCheck.Lock()
-	defer c.storedSearchCheck.Unlock()
-	if c.storedSearchReady.Load() {
-		return true, nil
-	}
-	const query = "SELECT pending FROM catalog_search_lexicon_progress WHERE id=1"
-	reader := c.metadataReader(ctx)
-	var pending int
-	if err := reader.QueryRowContext(ctx, query).Scan(&pending); err != nil {
-		if ctx.Err() != nil {
-			return false, ctx.Err()
-		}
-		if err := reader.QueryRowContext(ctx, query).Scan(&pending); err != nil {
-			return false, fmt.Errorf("check stored search readiness: %w", err)
-		}
-	}
-	// The stored paths also read indexes and repaired rows that the same
-	// upgrade supplies, so they wait for all of it.
-	if pending != 0 || store.OnlineUpgrade(ctx, c.db).Pending() {
-		c.storedSearchAwaited = true
-		return false, nil
-	}
-	c.storedSearchReady.Store(true)
-	if c.storedSearchAwaited {
-		// Only the search in libraries of own files (localSearchNameKeys)
-		// still uses the title index: without one, give its memory back.
-		var own bool
-		if err := reader.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM libraries_catalogue_members WHERE source_id LIKE 'local:%')`).Scan(&own); err == nil && !own {
-			c.searchIx.ix.Store(nil)
-		}
-	}
-	return true, nil
-}
-
 var storedLexiconProjectionTables = []string{
 	"catalog_search_postings",
 	"catalog_search_frequency",

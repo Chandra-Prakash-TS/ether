@@ -137,6 +137,10 @@ type Options struct {
 	// NotificationExecutable enables the independent crash watcher for executable runs.
 	NotificationExecutable string
 	DataDir                string
+	// searchInMemory keeps the names that search asks in memory, where a search
+	// takes in what was just written. Tests that search right after a write
+	// set it; a server's search is seconds behind.
+	searchInMemory bool
 	Version                string
 	// Logger receives everything; the admin log ring is teed onto it.
 	Logger *slog.Logger
@@ -1442,6 +1446,7 @@ func (a *App) Run(ctx context.Context) error {
 		background.run(ctx, "lane", func(ctx context.Context) { lane.Run(ctx, a.log.With("component", "lane")) })
 		background.run(ctx, "debrid claim shadow", func(ctx context.Context) { debrid.RunClaimShadow(ctx, a.log.With("component", "debrid")) })
 	}
+	background.run(ctx, "search file", a.catalog.RunSearchFile)
 	background.run(ctx, "keep", a.keepRunner.Run)
 	background.run(ctx, "recommendations ahead", a.loadHomesAhead)
 	background.run(ctx, "live rows ahead", a.prepareLiveHomes)

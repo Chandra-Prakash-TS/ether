@@ -319,6 +319,8 @@ const (
 	// homeRowsAtOnce is how many rows of a saved screen are checked together after the first,
 	// which is alone. What has been checked can be shown when the time is over.
 	homeRowsAtOnce = 3
+	// homeRightsAgain is how long a check may take before what holds is compared once more.
+	homeRightsAgain = time.Second
 	// homeUnchecked is how long nobody asks whether the titles are still there,
 	// for a viewer who may see them all.
 	homeUnchecked = 6 * time.Hour
@@ -349,6 +351,10 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 	if limited {
 		// Nobody sees more than they may because a disk is slow. The check goes on
 		// beside the build of the new screen, which is always the longer of the two.
+		if told := s.homeTold(e, now); len(told.titles) > 0 {
+			// Some of it is known, and the new screen reads the same titles behind it.
+			whole = min(whole, homeStoredTime)
+		}
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(r.Context(), whole)
 		defer cancel()
@@ -395,9 +401,21 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 	if ended {
 		build(liveCtx, live)
 	}
+	began := time.Now()
 	cut, over, ok := s.cutNow(ctx, pr, e, now, limited, e.saved || changedAny(changed, lossHomeInputs))
 	if !ok {
 		return nil
+	}
+	if limited && time.Since(began) > homeRightsAgain {
+		// What the viewer may see can have changed since it was asked for.
+		fresh := reqmemo.Detach(r.Context())
+		rev, _, err := s.homePageRevision(fresh, pr.User)
+		if err != nil {
+			return nil
+		}
+		if hard := s.homeResponseStamps(fresh, pr, rev, e.route); hard.rights != now.rights || hard.access != now.access {
+			return nil
+		}
 	}
 	if cut.short { // its time is over, and some of that for the answer is left
 		var cancel context.CancelFunc
@@ -514,17 +532,21 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, now home
 	}
 	switch {
 	case limited:
-		var allowed map[frontend.RatingKey]bool
 		var err error
 		var late []string
-		titles.Go(func() { allowed, late, err = s.checkedHomeTitles(ctx, pr, e, now) })
+		told := s.homeTold(e, now)
+		var allowed map[frontend.RatingKey]bool
+		titles.Go(func() { allowed, late, err = s.checkedHomeTitles(ctx, pr, e, told.titles) })
 		var collections errgroup.Group
 		collections.SetLimit(4)
 		theirs := make(map[frontend.RatingKey]*bool, len(e.shows.collections))
 		headers := s.collectionHeaders(ctx, pr.User, e.shows.collections)
 		for key, name := range e.shows.collections {
 			ok := new(bool)
-			theirs[key] = ok
+			if theirs[key] = ok; told.collections[key] {
+				*ok = true
+				continue
+			}
 			collections.Go(func() error {
 				var read *frontend.Collection
 				if c, there := headers[key]; there {
@@ -551,7 +573,10 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, now home
 			if !*ok {
 				leave(key)
 			}
+			told.collections[key] = *ok
 		}
+		told.titles = allowed
+		s.keepHomeTold(e, told)
 		for _, id := range e.shows.unknown {
 			rows[id] = true
 		}
@@ -621,19 +646,44 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, now home
 	return cut, read && len(ended) > 0, !limited || cut.short || ctx.Err() == nil
 }
 
-// homeTold is what a check of a saved screen was told of its titles, with what held then.
-// Not everything that can change it is counted there, so it is good for a minute.
+// homeTold is what a check of a saved screen was told of its titles and collections, with
+// what held then. Not everything that can change it is counted there, so it is good for a
+// minute.
 type homeTold struct {
-	when   string
-	since  time.Time
-	titles map[frontend.RatingKey]bool // whether the viewer may see it
+	when        string
+	since       time.Time
+	titles      map[frontend.RatingKey]bool // whether the viewer may see it
+	collections map[frontend.RatingKey]bool // likewise, or it was not told in time
+}
+
+// homeTold returns what is known of a screen from before the start, to be added to.
+func (s *Server) homeTold(e *homeEntry, now homeStamp) homeTold {
+	told := homeTold{strings.Join([]string{now.rights, now.access, now.titles}, "\x1e"), time.Now(), map[frontend.RatingKey]bool{}, map[frontend.RatingKey]bool{}}
+	c := s.homeCache()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if last := e.told; e.saved && last.when == told.when && told.since.Sub(last.since) < time.Minute {
+		told.since, told.titles, told.collections = last.since, maps.Clone(last.titles), maps.Clone(last.collections)
+	}
+	return told
+}
+
+func (s *Server) keepHomeTold(e *homeEntry, told homeTold) {
+	if !e.saved {
+		return
+	}
+	told.titles, told.collections = maps.Clone(told.titles), maps.Clone(told.collections)
+	c := s.homeCache()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e.told = told
 }
 
 // checkedHomeTitles is allowedHomeTitles for a stored screen. One of before the start is
 // checked from its first row on, because nothing of it is in memory yet. The rows whose
-// titles could not all be asked for in time are late, and the next check begins with them.
-// It is an error when no row could be.
-func (s *Server) checkedHomeTitles(ctx context.Context, pr *Request, e *homeEntry, now homeStamp) (allowed map[frontend.RatingKey]bool, late []string, err error) {
+// titles could not all be asked for in time are late, and the next check begins with them:
+// it adds to told. It is an error when no row could be.
+func (s *Server) checkedHomeTitles(ctx context.Context, pr *Request, e *homeEntry, told map[frontend.RatingKey]bool) (allowed map[frontend.RatingKey]bool, late []string, err error) {
 	if !e.saved {
 		allowed, err = s.allowedHomeTitles(ctx, pr, e.shows.titles)
 		return allowed, nil, err
@@ -642,16 +692,11 @@ func (s *Server) checkedHomeTitles(ctx context.Context, pr *Request, e *homeEntr
 	if err != nil {
 		return nil, nil, err
 	}
-	c := s.homeCache()
-	when := strings.Join([]string{now.rights, now.access, now.titles}, "\x1e")
-	told := map[frontend.RatingKey]bool{}
-	c.mu.Lock()
-	since := time.Now()
-	if e.told.when == when && since.Sub(e.told.since) < time.Minute {
-		since, told = e.told.since, maps.Clone(e.told.titles)
+	atOnce := homeRowsAtOnce
+	if len(told) > 0 {
+		atOnce = 1 // there is only a moment
 	}
-	c.mu.Unlock()
-	for from, to := 0, 1; from < len(rows); from, to = to, to+homeRowsAtOnce {
+	for from, to := 0, 1; from < len(rows); from, to = to, to+atOnce {
 		var keys []frontend.RatingKey
 		for _, row := range rows[from:min(to, len(rows))] {
 			for _, key := range row.titles {
@@ -674,9 +719,6 @@ func (s *Server) checkedHomeTitles(ctx context.Context, pr *Request, e *homeEntr
 			told[key] = theirs[key]
 		}
 	}
-	c.mu.Lock()
-	e.told = homeTold{when, since, maps.Clone(told)}
-	c.mu.Unlock()
 	for _, row := range rows {
 		if slices.ContainsFunc(row.titles, func(key frontend.RatingKey) bool { _, asked := told[key]; return !asked }) {
 			late = append(late, row.id)

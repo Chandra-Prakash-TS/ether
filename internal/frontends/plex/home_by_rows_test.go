@@ -78,6 +78,13 @@ func TestSavedHomeOnASlowDisk(t *testing.T) {
 		{"not all in time, nor what is on a channel", 5 * time.Second, 0, "1 3 4", 13 * time.Second, func(_ *homeBuildFixture, e *homeEntry) {
 			e.shows.live = []homeAiring{{channel: "news", row: "row.2"}}
 		}},
+		{"not all in time, and meanwhile the viewer may see less", 5 * time.Second, 0, "", 15 * time.Second, func(h *homeBuildFixture, _ *homeEntry) {
+			time.AfterFunc(7*time.Second, func() {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				h.fresh.Grants++
+			})
+		}},
 		{"none in time", time.Minute, 0, "", 15 * time.Second, nil},
 	} {
 		for _, format := range []model.Format{model.JSON, model.XML} {
@@ -160,8 +167,13 @@ func TestSavedHomeOnASlowDisk(t *testing.T) {
 					if tc.change != nil {
 						return
 					}
-					// It is still the whole one that is asked for again.
 					later.Store(true)
+					if short { // opened again while it is as slow: what is known comes soon
+						if again, w, took := get(); again != tc.rows || took != homeStoredTime || w.Header().Get("X-Ether-Home-Partial") == "" {
+							t.Errorf("opened again: rows %q after %s", again, took)
+						}
+					}
+					// It is still the whole one that is asked for again.
 					takes, asked = 0, nil
 					want := "1 2 3 4 5 6 7"
 					switch tc.gone {

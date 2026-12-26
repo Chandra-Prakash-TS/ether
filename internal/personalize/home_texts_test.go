@@ -317,6 +317,18 @@ func TestAPageDoesNotWaitForItself(t *testing.T) {
 			_, _, err := e.buildTaste(ctx, core.User{ID: 7})
 			return err
 		},
+		"report": func(ctx context.Context, e *Engine) error {
+			_, err := e.RecommendationReport(ctx, 30, 0)
+			return err
+		},
+		"report on a kind": func(ctx context.Context, e *Engine) error {
+			_, err := e.RecommendationDetail(ctx, 30, KindBecause, 0)
+			return err
+		},
+		"rows": func(ctx context.Context, e *Engine) error {
+			_, err := e.RowInsights(ctx, 7)
+			return err
+		},
 	} {
 		h := newHarness(t, nil)
 		showHomes(t, h.e.store, rand.New(rand.NewPCG(2, 2)), 7, 10, 5)

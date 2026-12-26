@@ -363,9 +363,7 @@ func TestCollectionListIsStoredOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	turns := 0
-	for ; f.srv.sweepShelves() >= shelfClearBatch; turns++ {
-	}
+	turns := clearAllShelves(t, f.srv)
 	if turns != 2 || count(`generation LIKE 'old-%'`) != 1 || count(`generation='old-000'`) != 1 || count(`1=1`) != stored+1 {
 		t.Fatalf("%d full turns left %d old lists of %d rows", turns, count(`generation LIKE 'old-%'`), count(`1=1`))
 	}
@@ -451,11 +449,11 @@ func TestHomeShelfRetention(t *testing.T) {
 	checkGeneration(live, true)
 
 	clock.Store(fixedNow.Add(listedShelfRetention).Unix())
-	f.srv.sweepShelves() // Run the timer's sweep at the exact retention boundary.
+	clearAllShelves(t, f.srv) // The timer's turn at the exact retention boundary.
 	checkGeneration(old, true)
 	checkGeneration(live, true)
 	clock.Add(1)
-	f.srv.sweepShelves()
+	clearAllShelves(t, f.srv)
 	checkGeneration(old, false)
 	checkGeneration(live, true)
 }

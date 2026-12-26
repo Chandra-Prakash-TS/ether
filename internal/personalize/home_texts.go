@@ -27,46 +27,59 @@ const (
 // everyViewer in the place of a viewer means all of them, and comes before the first one.
 const everyViewer = int64(math.MinInt64)
 
+// homeReader is the database, or a transaction in which the Homes of one viewer are read.
+type homeReader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
 // eachHome calls visit with the rows of every Home that was recorded in the window after
-// or a later one, the oldest first, of one viewer or of everyViewer, one after the other. T has
-// those fields of homeObservation that are asked for.
+// or a later one, the oldest first, of one viewer or of everyViewer, one after the other.
+// T has those fields of homeObservation that are asked for.
 func eachHome[T any](ctx context.Context, db *sql.DB, viewer, after int64, visit func(viewer, window int64, rows []T) error) error {
 	left := homesPauseAtAll
-	for next := everyViewer; ; {
-		one := viewer
-		if viewer == everyViewer {
-			var err error
-			if one, err = nextHomeViewer(ctx, db, next); err != nil || one == next {
-				return err
-			}
-			next = one
+	piece := func(viewer, after int64) ([]homeText, bool, error) {
+		began := time.Now()
+		if err := store.GiveWay(ctx, db, left); err != nil {
+			return nil, false, err
 		}
-		for from, more := after-1, true; more; {
-			began := time.Now()
-			if err := store.GiveWay(ctx, db, left); err != nil {
-				return err
-			}
-			left -= time.Since(began)
-			texts, some, err := homeTexts(ctx, db, one, from, left > 0)
-			if err != nil {
-				return err
-			}
-			for _, text := range texts {
-				var rows []T
-				if err := json.Unmarshal(text.payload, &rows); err != nil {
-					return err
-				}
-				if err := visit(one, text.window, rows); err != nil {
-					return err
-				}
-				from = text.window
-			}
-			more = some
+		left -= time.Since(began)
+		return homeTexts(ctx, store.WorkDB(ctx, db), viewer, after, func() bool { return left > 0 && store.SomebodyWaits(ctx, db) })
+	}
+	if viewer != everyViewer {
+		return eachHomeOf(viewer, after, piece, visit)
+	}
+	for {
+		next, err := nextHomeViewer(ctx, db, viewer)
+		if err != nil || next == viewer {
+			return err
 		}
-		if viewer != everyViewer {
-			return nil
+		viewer = next
+		if err := eachHomeOf(viewer, after, piece, visit); err != nil {
+			return err
 		}
 	}
+}
+
+// eachHomeOf is eachHome for one viewer, whose texts come from piece.
+func eachHomeOf[T any](viewer, after int64, piece func(viewer, after int64) ([]homeText, bool, error), visit func(viewer, window int64, rows []T) error) error {
+	for from, more := after-1, true; more; {
+		texts, some, err := piece(viewer, from)
+		if err != nil {
+			return err
+		}
+		for _, text := range texts {
+			var rows []T
+			if err := json.Unmarshal(text.payload, &rows); err != nil {
+				return err
+			}
+			if err := visit(viewer, text.window, rows); err != nil {
+				return err
+			}
+			from = text.window
+		}
+		more = some
+	}
+	return nil
 }
 
 // nextHomeViewer is the next viewer that has a Home, or after when none follows.
@@ -87,10 +100,10 @@ type homeText struct {
 	payload []byte
 }
 
-// homeTexts is one short read. more tells that it ended before the last Home. With giveWay
-// it also ends when somebody waits.
-func homeTexts(ctx context.Context, db *sql.DB, viewer, after int64, giveWay bool) (texts []homeText, more bool, err error) {
-	rows, err := store.WorkDB(ctx, db).QueryContext(ctx, homeTextsSQL, viewer, after, homesAtOnce)
+// homeTexts is one short read. more tells that it ended before the last Home: it also does
+// so when stop says that somebody waits.
+func homeTexts(ctx context.Context, q homeReader, viewer, after int64, stop func() bool) (texts []homeText, more bool, err error) {
+	rows, err := q.QueryContext(ctx, homeTextsSQL, viewer, after, homesAtOnce)
 	if err != nil {
 		return nil, false, err
 	}
@@ -101,7 +114,7 @@ func homeTexts(ctx context.Context, db *sql.DB, viewer, after int64, giveWay boo
 			return nil, false, err
 		}
 		texts = append(texts, text)
-		if size += len(text.payload); size >= homeTextAtOnce || giveWay && store.SomebodyWaits(ctx, db) {
+		if size += len(text.payload); size >= homeTextAtOnce || stop() {
 			return texts, true, nil
 		}
 	}

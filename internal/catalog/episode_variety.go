@@ -32,17 +32,14 @@ func (c *Catalog) EpisodeVarieties(ctx context.Context, shows []core.RatingKey, 
 	// were given out all stand above the others and few of them have own rows.
 	const first, width = "2000000000000000", "10000000"
 	var given, own []string
-	for _, source := range []struct {
-		table, value string
-		asked        bool
-	}{{"catalog_keywords", "keyword", true}, {"catalog_genres", "genre", genres}, {"catalog_owner_tags", "", true}} {
-		table, differs := source.table, ""
-		if !source.asked {
+	for _, fact := range []ownFact{ownFacts.keywords, ownFacts.genres, ownFacts.tags} {
+		table, differs := fact.table, ""
+		if fact == ownFacts.genres && !genres {
 			own = append(own, "0")
 			continue
 		}
-		if source.value != "" {
-			differs = " AND NOT EXISTS (SELECT 1 FROM " + table + " s WHERE s.key=w.key AND s." + source.value + "=o." + source.value + " LIMIT 1 OFFSET 0)"
+		if fact != ownFacts.tags {
+			differs = " AND NOT EXISTS (SELECT 1 FROM " + table + " s WHERE s.key=w.key AND s." + fact.column + "=o." + fact.column + " LIMIT 1 OFFSET 0)"
 		}
 		// A show with a given-out key has another order anyway.
 		given = append(given, "given_"+table+" AS (SELECT (SELECT e.show_key FROM catalog_titles e WHERE e.key=o.key) AS show_key FROM (SELECT DISTINCT key FROM "+

@@ -532,6 +532,8 @@ func WithOnMetadataError(fn func(MetadataErrorEvent)) Option {
 // SaferRatingSQL is the optional Plex overlay predicate for viewer limits.
 type SaferRatingSQL interface {
 	HideExceeding(keyColumn string, maxRank int) (string, []any)
+	// ExceedingKeys selects the keys from first on that HideExceeding can hide.
+	ExceedingKeys(first string, maxRank int) (string, []any)
 }
 
 func WithSaferRatingSQL(f SaferRatingSQL) Option {

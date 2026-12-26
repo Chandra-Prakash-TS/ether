@@ -3,6 +3,7 @@ package catalog
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -68,10 +69,34 @@ func (m *popularityMemory) close() {
 	}
 }
 
+// The page of a person has 4 seconds for everything (experience.peopleReadBudget), and
+// from a cold slow disk the reading alone takes two. So a page waits popularityWait for
+// it, goes on without, and gives its own reading of the titles the same time.
+const popularityWait = time.Second
+
+// popularityInTime is popularity for a page. When the reading takes too long it returns
+// the order before it, or an empty one, and whole is false.
+func (c *Catalog) popularityInTime(ctx context.Context, wait <-chan time.Time) (order *popularityOrder, whole bool, err error) {
+	order, err = c.popularity(ctx, 0, wait)
+	if !errors.Is(err, errPopularityLate) {
+		return order, true, err
+	}
+	m := &c.personPopularity
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.order != nil {
+		return m.order, false, nil
+	}
+	return &popularityOrder{}, false, nil
+}
+
+var errPopularityLate = errors.New("catalog: the popularity is still being read")
+
 // popularity returns the daily popularity, read from the database when it is not in
 // memory, when a new one has been built, or, with stale, when it is an older one. The
-// reading belongs to the server: who leaves neither ends it nor waits for it.
-func (c *Catalog) popularity(ctx context.Context, stale time.Duration) (*popularityOrder, error) {
+// reading belongs to the server: who leaves neither ends it nor waits for it. When wait
+// fires first the error is errPopularityLate; nil waits for as long as ctx lets it.
+func (c *Catalog) popularity(ctx context.Context, stale time.Duration, wait <-chan time.Time) (*popularityOrder, error) {
 	m := &c.personPopularity
 	for {
 		version, err := c.popularityVersion(ctx)
@@ -98,6 +123,8 @@ func (c *Catalog) popularity(ctx context.Context, stale time.Duration) (*popular
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
+		case <-wait:
+			return nil, errPopularityLate
 		case <-reading.done:
 		}
 		if reading.err != nil {
@@ -206,7 +233,9 @@ func (c *Catalog) personTopTitles(ctx context.Context, persons []int64, types []
 	if err != nil || len(credited) == 0 {
 		return nil, err
 	}
-	order, err := c.popularity(ctx, 0)
+	wait := time.NewTimer(popularityWait)
+	defer wait.Stop()
+	order, whole, err := c.popularityInTime(ctx, wait.C)
 	if err != nil {
 		return nil, err
 	}
@@ -233,11 +262,15 @@ func (c *Catalog) personTopTitles(ctx context.Context, persons []int64, types []
 				}
 			}
 		}
-		if !retried && len(unknown) > popularityUnknown {
-			if order, err = c.popularity(ctx, popularityStale); err != nil {
+		if whole && !retried && len(unknown) > popularityUnknown {
+			newer, err := c.popularity(ctx, popularityStale, wait.C)
+			if err != nil && !errors.Is(err, errPopularityLate) {
 				return nil, err
 			}
-			continue
+			if err == nil {
+				order = newer
+				continue
+			}
 		}
 		found, err := c.titlePopularity(ctx, unknown, types)
 		if err != nil {
@@ -306,7 +339,12 @@ func (c *Catalog) personCreditedKeys(ctx context.Context, persons []int64) (map[
 	return out, rows.Err()
 }
 
-// titlePopularity reads titles that the daily popularity doesn't have.
+// popularityPart is how many titles titlePopularity reads at once.
+const popularityPart = 64
+
+// titlePopularity reads titles that the daily popularity doesn't have, films and series
+// first. It stops after popularityWait: without the daily popularity these are all of a
+// person's titles, and each can lie on a page of its own.
 func (c *Catalog) titlePopularity(ctx context.Context, keys map[core.RatingKey]bool, types []core.MediaType) (map[core.RatingKey]float32, error) {
 	out := map[core.RatingKey]float32{}
 	if len(keys) == 0 {
@@ -317,6 +355,17 @@ func (c *Catalog) titlePopularity(ctx context.Context, keys map[core.RatingKey]b
 		list = append(list, key)
 	}
 	slices.Sort(list)
+	for began := time.Now(); len(list) > 0 && (len(out) == 0 || time.Since(began) < popularityWait); {
+		part := list[:min(len(list), popularityPart)]
+		if err := c.readTitlePopularity(ctx, part, types, out); err != nil {
+			return nil, err
+		}
+		list = list[len(part):]
+	}
+	return out, nil
+}
+
+func (c *Catalog) readTitlePopularity(ctx context.Context, list []core.RatingKey, types []core.MediaType, out map[core.RatingKey]float32) error {
 	wanted, arg := store.IntegerKeyRows(store.DialectOf(c.db), list)
 	query := `WITH wanted(id) AS (` + wanted + `) SELECT t.key,t.type,t.popularity FROM wanted w CROSS JOIN catalog_titles t WHERE t.key=w.id AND t.adult=0`
 	if store.DialectOf(c.db) == store.Postgres {
@@ -325,7 +374,7 @@ func (c *Catalog) titlePopularity(ctx context.Context, keys map[core.RatingKey]b
 	}
 	rows, err := store.QueryRead(ctx, c.db, query, arg)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -333,11 +382,11 @@ func (c *Catalog) titlePopularity(ctx context.Context, keys map[core.RatingKey]b
 		var typ string
 		var popularity float64
 		if err := rows.Scan(&key, &typ, &popularity); err != nil {
-			return nil, err
+			return err
 		}
 		if slices.Contains(types, core.MediaType(typ)) {
 			out[core.RatingKey(key)] = float32(popularity)
 		}
 	}
-	return out, rows.Err()
+	return rows.Err()
 }

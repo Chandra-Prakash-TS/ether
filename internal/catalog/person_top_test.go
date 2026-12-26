@@ -155,7 +155,7 @@ func TestPersonTitlesReadNoUnwantedEpisodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, stats := store.WithQueryStats(t.Context())
-	if _, err := c.popularity(ctx, 0); err != nil {
+	if _, err := c.popularity(ctx, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	loaded, before := c.personPopularity.order, stats.Reads()
@@ -187,8 +187,8 @@ func TestPopularityIsReadOnceForEverybody(t *testing.T) {
 	c.personPopularity.reading = reading
 	leaves, leave := context.WithCancel(t.Context())
 	left, stayed := make(chan error), make(chan *popularityOrder)
-	go func() { _, err := c.popularity(leaves, 0); left <- err }()
-	go func() { order, _ := c.popularity(t.Context(), 0); stayed <- order }()
+	go func() { _, err := c.popularity(leaves, 0, nil); left <- err }()
+	go func() { order, _ := c.popularity(t.Context(), 0, nil); stayed <- order }()
 	leave()
 	if err := <-left; err == nil {
 		t.Fatal("who left has an answer that is not read yet")
@@ -203,4 +203,39 @@ func TestPopularityIsReadOnceForEverybody(t *testing.T) {
 	if _, _, ok := c.personPopularity.order.of(core.MovieKey(1)); !ok {
 		t.Error("the title is missing")
 	}
+}
+
+// The page of a person has little time. While the popularity is still being read it
+// goes out by what is known of these titles alone, or by the order of the day before.
+func TestPersonTitlesDoNotWaitForAPopularityBeingRead(t *testing.T) {
+	c, _, exec := openTopCatalog(t)
+	want := make([]core.RatingKey, 0, 100)
+	for i := range 100 {
+		key := core.MovieKey(int64(1 + i))
+		exec(`INSERT INTO catalog_titles(key,type,title,popularity,browsable) VALUES(?,'movie','T',?,1)`, key, 1+i)
+		exec(`INSERT INTO catalog_credits(key,kind,ord,name,person_tmdb) VALUES(?,'cast',1,'Somebody',7)`, key)
+		want = append(want, key)
+	}
+	slices.Reverse(want)
+	if _, err := c.RebuildRank(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	types := []core.MediaType{core.TypeMovie}
+	begun := &popularityReading{done: make(chan struct{})} // nobody ends it
+	c.personPopularity.reading = begun
+	if got, err := c.PersonCreditKeys(t.Context(), 7, types, 100); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("after a start: %v, %v", got, err)
+	}
+	c.personPopularity.reading = nil
+	if _, err := c.popularity(t.Context(), 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	// The next daily order, still being read.
+	exec(`UPDATE catalog_titles SET popularity=1000 WHERE key=?`, core.MovieKey(1))
+	exec(`UPDATE catalog_meta SET v='later' WHERE k='rank_built'`)
+	c.personPopularity.reading = begun
+	if got, err := c.PersonCreditKeys(t.Context(), 7, types, 100); err != nil || !slices.Equal(got, want) {
+		t.Fatalf("with the order of the day before: %v, %v", got, err)
+	}
+	c.personPopularity.reading = nil
 }

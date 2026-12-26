@@ -129,7 +129,8 @@ func keyIndexes(ctx context.Context, q queryer, table string) ([]string, error) 
 }
 
 // DropSQLiteTablesTurn takes a turn toward taking tables out that nobody uses any more
-// (retireBatch) and reports whether none is left.
+// (retireBatch) and reports whether none is left. With ErrOnlinePutOff the turn did nothing,
+// and is to be taken again later. A start must not wait for that: see RetireSQLiteTables.
 func DropSQLiteTablesTurn(ctx context.Context, db *sql.DB, tables ...string) (bool, error) {
 	for _, table := range tables {
 		exists, err := sqliteTableExists(ctx, db, table)

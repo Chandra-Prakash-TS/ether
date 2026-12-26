@@ -1748,8 +1748,8 @@ func resumeSwaps(ctx context.Context, db *sql.DB) error {
 	for _, table := range tables {
 		w := newTableSwap(table)
 		submitOnlineTurn(db, swapLeftovers+" "+table, func(ctx context.Context, db *sql.DB) (bool, error) {
-			if gate == nil {
-				return true, nil
+			if gate == nil { // in memory: nothing is rebuilt there
+				return w.retireUnit(ctx, db)
 			}
 			done, err := gate.swapTurn(ctx, db, w.table, nil)
 			if err != nil || !done {

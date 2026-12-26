@@ -210,6 +210,42 @@ func (r Retired) takeAway(ctx context.Context, tx *sql.Tx) error {
 	return err
 }
 
+// RetireSQLiteTables gives tables that nobody uses any more, and their indexes, the names of
+// tables on their way out, in the caller's transaction: that takes a moment whatever their
+// size. They go behind the pages like every other, or stay if they are large
+// (QueueRetiredSQLiteTables), and at once where no server waits.
+func RetireSQLiteTables(ctx context.Context, tx *sql.Tx, tables ...string) error {
+	restore, err := legacyAlterTable(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, table := range tables {
+		var triggers []string
+		if triggers, err = sqliteStrings(ctx, tx, `SELECT name FROM main.sqlite_schema WHERE type='trigger' AND tbl_name=? COLLATE NOCASE`, table); err != nil {
+			break
+		}
+		for _, trigger := range triggers {
+			if _, err = tx.ExecContext(ctx, `DROP TRIGGER main.`+quoteIdent(trigger)); err != nil {
+				break
+			}
+		}
+		if err == nil {
+			err = retireSQLiteTable(ctx, tx, table)
+		}
+		if err != nil {
+			break
+		}
+	}
+	if rerr := restore(); err == nil {
+		err = rerr
+	}
+	return err
+}
+
+// QueueRetiredSQLiteTables has the online work look for what RetireSQLiteTables left. Every
+// start does so by itself.
+func QueueRetiredSQLiteTables(ctx context.Context, db *sql.DB) error { return resumeSwaps(ctx, db) }
+
 // retireSQLiteTable gives table and its indexes names that nobody asks for. What is left of
 // the last time may still have the first of them: somebody went back and came again while
 // the old rows were being deleted.

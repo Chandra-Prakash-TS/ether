@@ -314,6 +314,10 @@ func ServeOnlineWork(ctx context.Context, db *sql.DB, report func(key string, er
 // It is no failure: the unit is tried again after viewersPoll.
 var errOnlinePutOff = errors.New("store: online work waits for a better moment")
 
+// ErrOnlinePutOff is that end for who takes turns outside the queue (DropSQLiteTablesTurn):
+// no failure, and the same turn can be taken again later.
+var ErrOnlinePutOff = errOnlinePutOff
+
 // Every source must answer before the queue runs, so a restart cannot leave
 // half-built work waiting for an unrelated trigger.
 func resumeOnlineSources(ctx context.Context, db *sql.DB, report func(string, error)) bool {

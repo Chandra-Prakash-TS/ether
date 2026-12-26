@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1794,10 +1795,52 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		}()
 	}
 
-	if len(q.SortTerms) != 0 {
+	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && q.Sort == core.SortKey
+	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
+	var items []core.Title
+	var found bool
+	if !q.NoTotal && !boundedTotal && !q.SortLastViewed && q.Filter.Group == nil && store.DialectOf(c.db) == store.SQLite {
+		// Orders with an index find a page near either end at once by walking it. By
+		// date changed only the front: many seasons can have the oldest date.
+		var order, index string
+		front, back := true, true
+		switch {
+		case len(q.SortTerms) != 0:
+			sort := c.indexedBrowseSort(ctx, q, "s")
+			order, index = sort.order, sort.index
+		case ratingKeyOrder && q.Desc:
+			order = "s.key DESC"
+		case keyOrder && storedShowScoped(q.Filter):
+			order, back = "s.show_key ASC, s.key ASC", false
+		case ratingKeyOrder || keyOrder:
+			order = "s.key ASC"
+		default:
+			order, index = storedChildOrder("s", q)+browseKeyOrder("s", q), "catalog_season_title_page_asc"
+			indexed := len(q.SecondarySorts) == 0 && !storedShowScoped(q.Filter)
+			back = indexed && q.Sort == core.SortTitle
+			front = back || indexed && q.Sort == core.SortUpdated && q.Desc
+		}
+		back = back && offset > total/2 && foundByWalking(total-offset, total) && core.ExactListingTotal(ctx)
+		if back && order != "" {
+			items, found, err = c.lastSeasons(ctx, q.Filter, index, order, offset, limit, total)
+		} else if order != "" && !(front && (afterKey != 0 || foundByWalking(offset+limit, total))) {
+			items, found, err = c.seasonPageBySeries(ctx, q.Filter, order, offset, limit, total, total <= fewChildren)
+		}
+		if err != nil {
+			return core.Page{}, err
+		}
+	}
+
+	if len(q.SortTerms) != 0 && !found {
 		where, args, err := c.storedSeasonsWhere(ctx, q.Filter, false)
 		if err != nil {
 			return core.Page{}, err
+		}
+		if rules, ok, err := c.seasonsBySeries(ctx, q.Filter); err != nil {
+			return core.Page{}, err
+		} else if ok && sortsWholeList(q) && c.indexedBrowseSort(ctx, q, "s").index == "" {
+			where = strings.Join(rules.own, " AND ") + " AND s.show_key IN (SELECT t.key FROM catalog_titles t WHERE " + rules.show + ")"
+			args = slices.Concat(rules.ownArgs, rules.showArgs)
 		}
 		items, err := c.browseSortTermPage(ctx, q, "s", "catalog_titles s"+c.arrIndexHint(q.Filter)+" JOIN catalog_titles t ON t.key=s.show_key", where, args, offset, limit)
 		if q.NoTotal {
@@ -1820,10 +1863,8 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 		return core.Page{Items: items, Total: total}, nil
 	}
 
-	ratingKeyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && q.Sort == core.SortKey
-	keyOrder := !q.SortLastViewed && len(q.SecondarySorts) == 0 && (q.Sort == "" || (q.Sort == core.SortPopularity && !q.Desc))
-	var items []core.Title
 	switch {
+	case found:
 	case ratingKeyOrder:
 		where, args, werr := c.storedSeasonsWhere(ctx, q.Filter, true)
 		if werr != nil {
@@ -1892,6 +1933,11 @@ func (c *Catalog) BrowseStoredSeasons(ctx context.Context, q core.BrowseQuery) (
 			}
 		}
 		index := c.indexedBy(indexName)
+		if q.Sort == core.SortUpdated && index != "" {
+			query, args := c.newestSeasonsSQL(where, args, offset, limit)
+			items, err = c.queryPagedTitles(ctx, query, args...)
+			break
+		}
 		order := storedChildOrder("s", q) + browseKeyOrder("s", q)
 		query := "SELECT " + prefixedCols("s") + " FROM catalog_titles s" + index + " WHERE " + where + " ORDER BY " + order + " LIMIT ? OFFSET ?"
 		items, err = c.queryPagedTitles(ctx, query, append(args, limit, offset)...)

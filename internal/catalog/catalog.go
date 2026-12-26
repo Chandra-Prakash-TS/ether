@@ -255,6 +255,9 @@ type Catalog struct {
 	localMediaNodeID      string
 	ownerCollectionLabels bool
 	searchFile            searchFile
+	viewerSets            viewerSets
+	searchJudge           searchJudgeLimits
+	personCounts          personCreditCache
 	libraryMembership     libraryMembershipCache
 	networkPresenceMemo   networkPresenceCache
 	playbackPins          atomic.Pointer[func(core.RatingKey) bool]

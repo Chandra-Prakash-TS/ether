@@ -63,10 +63,23 @@ func init() {
 
 // matchKeys returns the keys that have a document for the expression, in order.
 func (ix *Index) matchKeys(ctx context.Context, expression, where string) ([]int64, error) {
+	conn, err := ix.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
 	var raw []byte
-	if err := ix.db.QueryRowContext(ctx, "SELECT search_keys(rowid) FROM names WHERE names MATCH ?"+where, expression).Scan(&raw); err != nil {
+	if err := conn.QueryRowContext(ctx, "SELECT search_keys(rowid) FROM names WHERE names MATCH ?"+where, expression).Scan(&raw); err != nil {
 		return nil, fmt.Errorf("searchfile: match %s: %w", expression, err)
 	}
+	_ = conn.Raw(func(c any) error {
+		if status, ok := c.(sqlite.DBStatus); ok {
+			if pages, _, err := status.Status(sqlite.DBStatusCacheMiss, true); err == nil {
+				ix.pages.Add(int64(pages))
+			}
+		}
+		return nil
+	})
 	keys := make([]int64, len(raw)/8)
 	for i := range keys {
 		keys[i] = int64(binary.LittleEndian.Uint64(raw[8*i:]))
@@ -76,6 +89,10 @@ func (ix *Index) matchKeys(ctx context.Context, expression, where string) ([]int
 	}
 	return slices.Compact(keys), nil
 }
+
+// Pages is how many pages (8 KB) of the file searches have read since it was
+// opened, from the system's memory or from the disk.
+func (ix *Index) Pages() int64 { return ix.pages.Load() }
 
 // Snapshot returns what is in memory now.
 func (ix *Index) Snapshot() *Snapshot { return ix.snap.Load() }

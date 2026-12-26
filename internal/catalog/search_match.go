@@ -84,6 +84,31 @@ type titleMatches struct {
 	snapshot *searchfile.Snapshot
 	arms     []matchArm
 	found    map[string][]uint32 // what each expression found
+	hits     []titleHit          // all arms together (all)
+	joined   bool
+	cost     searchCost
+}
+
+// searchCost is where the time of a search went, for the log of a slow one.
+type searchCost struct {
+	file   time.Duration // asking the file of names
+	pages  int64
+	people time.Duration // finding people and their titles
+	judge  time.Duration // asking which titles the viewer may see
+	asked  int           // titles asked about one by one
+}
+
+// slowSearch is from when on a search is worth a line in the log.
+const slowSearch = 700 * time.Millisecond
+
+func (c *Catalog) noteSlowSearch(m *titleMatches, began time.Time, total int) {
+	took := time.Since(began)
+	if m == nil || took < slowSearch {
+		return
+	}
+	ms := func(d time.Duration) int64 { return d.Milliseconds() }
+	c.log.Info("search: slow", "took_ms", ms(took), "names_file_ms", ms(m.cost.file), "names_file_pages", m.cost.pages,
+		"people_ms", ms(m.cost.people), "may_see_ms", ms(m.cost.judge), "titles_asked", m.cost.asked, "found", len(m.hits), "total", total)
 }
 
 type titleMatchesKey struct{}
@@ -93,12 +118,16 @@ func titleMatchesFrom(ctx context.Context) *titleMatches {
 	return m
 }
 
-// titleHit is a title an arm found, by ordinal.
+// titleHit is a title that was found, by ordinal. Half a million titles have a
+// word like "the", so it is small.
 type titleHit struct {
 	ord   uint32
-	score int
-	name  core.TitleNameRank
+	score int16
+	name  uint8 // core.TitleNameRank
+	named bool  // the name answers the query, or begins with it
 }
+
+func (h titleHit) nameRank() core.TitleNameRank { return core.TitleNameRank(h.name) }
 
 // errSearchNotReady: the file is being made. Callers ask StoredSearchReady
 // first; a file lost in between ends the one search that ran into it.
@@ -108,6 +137,10 @@ var errSearchNotReady = errors.New("the search file is being made")
 // of exactly that name. With several words one name must hold them all, but for
 // the picker (anyName), which scores the names of what it finds itself.
 func (c *Catalog) matchTitles(ctx context.Context, query searchQuery, types []core.MediaType, exactOnly, anyName bool) (*titleMatches, error) {
+	return c.matchTitlesAs(ctx, query, types, exactOnly, matchBuilder{anyName: anyName})
+}
+
+func (c *Catalog) matchTitlesAs(ctx context.Context, query searchQuery, types []core.MediaType, exactOnly bool, b matchBuilder) (*titleMatches, error) {
 	ix, err := c.namesIndex(ctx)
 	if err != nil {
 		return nil, err
@@ -126,7 +159,7 @@ func (c *Catalog) matchTitles(ctx context.Context, query searchQuery, types []co
 	if kinds == 0 || query.join == "" {
 		return m, nil
 	}
-	b := matchBuilder{titleMatches: m, query: query, kinds: kinds, unspaced: core.ScopedSearch(ctx), anyName: anyName}
+	b.titleMatches, b.query, b.kinds, b.unspaced = m, query, kinds, core.ScopedSearch(ctx)
 	if err := b.build(ctx, exactOnly); err != nil {
 		return nil, c.searchFileError(ctx, ix, err)
 	}
@@ -156,6 +189,8 @@ type matchBuilder struct {
 	kinds    searchfile.Kind
 	unspaced bool // a word of a script without spaces is found inside a name
 	anyName  bool
+	// unseen: what answers the query as typed is nothing this viewer may see.
+	unseen bool
 }
 
 func (b *matchBuilder) add(arm matchArm) {
@@ -250,15 +285,16 @@ func (b *matchBuilder) build(ctx context.Context, exactOnly bool) error {
 	if err != nil {
 		return err
 	}
-	if relaxed := q.relax(); relaxed != nil && (len(words) == 0 || missing) {
+	if relaxed := q.relax(); relaxed != nil && (len(words) == 0 || missing || b.unseen) {
 		found := false
 		for _, arm := range words {
-			if hits, err := b.hits(ctx, arm); err != nil {
+			if err := b.each(ctx, arm, func(uint32, int) bool { found = true; return false }); err != nil {
 				return err
-			} else if found = len(hits) > 0; found {
+			} else if found {
 				break
 			}
 		}
+		found = found && !b.unseen
 		if !found {
 			more, _, err := b.wordArms(ctx, *relaxed)
 			if err != nil {
@@ -319,27 +355,25 @@ func (b *matchBuilder) answers(ctx context.Context) error {
 		if arm.child || arm.tier == matchCorrected {
 			continue
 		}
-		hits, err := b.hits(ctx, arm)
-		if err != nil {
-			return err
-		}
-		for _, hit := range hits {
-			if len(few) >= misspeltFew {
-				break
-			}
-			few[hit.ord] = true
-		}
 		confident := arm.score() >= 1000*searchConfident
-		for _, hit := range hits {
-			rank := b.snapshot.Rank(hit.ord)
+		if err := b.each(ctx, arm, func(ord uint32, rank int) bool {
+			if len(few) < misspeltFew {
+				few[ord] = true
+			}
 			best = max(best, rank)
 			if confident {
 				answered = max(answered, rank)
 			}
 			if confident && arm.own {
-				named, namedScore = max(named, rank), max(namedScore, hit.score)
+				named, namedScore = max(named, rank), max(namedScore, arm.score()+rank)
 			}
+			return true
+		}); err != nil {
+			return err
 		}
+	}
+	if b.unseen {
+		few, answered, best = map[uint32]bool{}, none, 0
 	}
 	content := 0
 	for _, word := range q.words {
@@ -618,6 +652,8 @@ func (m *titleMatches) find(ctx context.Context, name string, own, series bool) 
 	if set, ok := m.found[question]; ok {
 		return set, nil
 	}
+	began, pages := time.Now(), m.ix.Pages()
+	defer func() { m.cost.file, m.cost.pages = m.cost.file+time.Since(began), m.cost.pages+m.ix.Pages()-pages }()
 	var set []uint32
 	var err error
 	if series {
@@ -635,13 +671,14 @@ func (m *titleMatches) find(ctx context.Context, name string, own, series bool) 
 	return set, nil
 }
 
-// hits returns the titles an arm finds, in key order.
-func (m *titleMatches) hits(ctx context.Context, arm matchArm) ([]titleHit, error) {
+// each calls fn with every title an arm finds and its popularity, in key order,
+// until it returns false.
+func (m *titleMatches) each(ctx context.Context, arm matchArm, fn func(ord uint32, rank int) bool) error {
 	var set []uint32
 	for i, name := range arm.names {
 		found, err := m.find(ctx, name, arm.own, arm.series)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if i == 0 {
 			set = found
@@ -655,8 +692,6 @@ func (m *titleMatches) hits(ctx context.Context, arm matchArm) ([]titleHit, erro
 		}
 		set = both
 	}
-	base := arm.score()
-	hits := make([]titleHit, 0, len(set))
 	for _, ord := range set {
 		if m.snapshot.Kind(ord)&arm.kinds == 0 {
 			continue
@@ -664,32 +699,86 @@ func (m *titleMatches) hits(ctx context.Context, arm matchArm) ([]titleHit, erro
 		if year := m.snapshot.Year(ord); arm.year != 0 && year != arm.year || arm.notYear != 0 && year == arm.notYear {
 			continue
 		}
-		rank := m.snapshot.Rank(ord)
-		if rank < arm.minRank {
-			continue
+		if rank := m.snapshot.Rank(ord); rank >= arm.minRank && !fn(ord, rank) {
+			return nil
 		}
-		hits = append(hits, titleHit{ord, base + rank, arm.nameRank})
 	}
-	return hits, nil
+	return nil
+}
+
+// all is every title found, once, with its best score and name, in key order.
+// The page, the total and the exact names of a search share it.
+func (m *titleMatches) all(ctx context.Context) ([]titleHit, error) {
+	if m.joined {
+		return m.hits, nil
+	}
+	total := 0
+	for _, arm := range m.arms {
+		if len(arm.names) > 0 {
+			set, err := m.find(ctx, arm.names[0], arm.own, arm.series)
+			if err != nil {
+				return nil, err
+			}
+			total += len(set)
+		}
+	}
+	best := func(have titleHit, arm matchArm, score int) titleHit {
+		have.score = max(have.score, int16(score))
+		have.name = max(have.name, uint8(arm.nameRank))
+		have.named = have.named || arm.tier <= matchNameStart || arm.nameRank > UnmatchedTitleName
+		return have
+	}
+	if total > m.snapshot.Len()/16 {
+		// A common word: one place for every title there is.
+		places := make([]titleHit, m.snapshot.Len())
+		count := 0
+		for _, arm := range m.arms {
+			base := arm.score()
+			if err := m.each(ctx, arm, func(ord uint32, rank int) bool {
+				if places[ord].score == 0 {
+					count++
+				}
+				places[ord] = best(places[ord], arm, base+rank)
+				return true
+			}); err != nil {
+				return nil, err
+			}
+		}
+		m.hits = make([]titleHit, 0, count)
+		for ord, hit := range places {
+			if hit.score > 0 {
+				hit.ord = uint32(ord)
+				m.hits = append(m.hits, hit)
+			}
+		}
+	} else {
+		at := make(map[uint32]int, total)
+		for _, arm := range m.arms {
+			base := arm.score()
+			if err := m.each(ctx, arm, func(ord uint32, rank int) bool {
+				i, ok := at[ord]
+				if !ok {
+					i = len(m.hits)
+					at[ord] = i
+					m.hits = append(m.hits, titleHit{ord: ord})
+				}
+				m.hits[i] = best(m.hits[i], arm, base+rank)
+				return true
+			}); err != nil {
+				return nil, err
+			}
+		}
+		slices.SortFunc(m.hits, func(a, b titleHit) int { return cmp.Compare(a.ord, b.ord) })
+	}
+	m.joined = true
+	return m.hits, nil
 }
 
 func compareHits(a, b titleHit) int {
 	return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.ord, b.ord))
 }
 
-// union is every title of the arms with its best score and name, in key order.
-func (m *titleMatches) union(ctx context.Context, arms []matchArm) ([]titleHit, error) {
-	var all []titleHit
-	for _, arm := range arms {
-		hits, err := m.hits(ctx, arm)
-		if err != nil {
-			return nil, err
-		}
-		all = mergeHits(all, hits)
-	}
-	return all, nil
-}
-
+// mergeHits joins two lists in key order.
 func mergeHits(a, b []titleHit) []titleHit {
 	if len(a) == 0 {
 		return b
@@ -706,7 +795,7 @@ func mergeHits(a, b []titleHit) []titleHit {
 			out, b = append(out, b[0]), b[1:]
 		default:
 			hit := a[0]
-			hit.score, hit.name = max(hit.score, b[0].score), max(hit.name, b[0].name)
+			hit.score, hit.name, hit.named = max(hit.score, b[0].score), max(hit.name, b[0].name), hit.named || b[0].named
 			out, a, b = append(out, hit), a[1:], b[1:]
 		}
 	}
@@ -721,7 +810,7 @@ func (m *titleMatches) searchKeys(hits []titleHit) []core.TitleSearchKey {
 	out := make([]core.TitleSearchKey, len(hits))
 	for i, hit := range hits {
 		// Divided once: equal sums are equal scores.
-		out[i] = core.TitleSearchKey{Key: m.key(hit), NameRank: hit.name, Score: float64(hit.score) / 1000}
+		out[i] = core.TitleSearchKey{Key: m.key(hit), NameRank: hit.nameRank(), Score: float64(hit.score) / 1000}
 	}
 	return out
 }
@@ -736,7 +825,7 @@ const (
 // compareMatches is the order of a page: the titles whose name answers the
 // query, then the others, each by score and equal ones in key order.
 func compareMatches(a, b titleHit) int {
-	if named := sameNameGroup(a.name); named != sameNameGroup(b.name) {
+	if named := sameNameGroup(a.nameRank()); named != sameNameGroup(b.nameRank()) {
 		if named {
 			return -1
 		}
@@ -745,18 +834,29 @@ func compareMatches(a, b titleHit) int {
 	return compareHits(a, b)
 }
 
-// firstMatches returns the first titles of all arms in the order of a page that
-// policy, about title t, admits. It asks about no more titles than that takes:
-// with nothing in memory each is a read of its own from the disk.
-func (c *Catalog) firstMatches(ctx context.Context, m *titleMatches, arms []matchArm, policy string, policyArgs []any, prefix int) ([]core.TitleSearchKey, error) {
-	hits, err := m.union(ctx, arms)
-	if err != nil || prefix <= 0 {
-		return nil, err
+// firstMatches returns the first of hits, in the order of a page, that policy,
+// about title t, admits. It asks about no more titles than that takes: with
+// nothing in memory each is a read of its own from the disk. known says which are
+// admitted where that has been asked already (countMatches).
+func (c *Catalog) firstMatches(ctx context.Context, m *titleMatches, hits []titleHit, known titleSet, policy string, policyArgs []any, prefix int) ([]core.TitleSearchKey, error) {
+	if len(hits) == 0 || prefix <= 0 {
+		return nil, nil
+	}
+	if known != nil {
+		return m.searchKeys(following(hits, known, nil, prefix)), nil
 	}
 	taken := make([]titleHit, 0, min(prefix, len(hits)))
 	var last *titleHit
 	for width := prefix + matchWindowSlack; len(taken) < prefix; width *= matchWindowGrow {
-		next := following(hits, last, width)
+		if most := c.searchJudge.keyed(); width > most && len(hits) > most {
+			// A viewer who may see almost none of them.
+			known, err := c.viewerTitles(ctx, m, policy, policyArgs, 0)
+			if err != nil {
+				return nil, err
+			}
+			return m.searchKeys(following(hits, known, nil, prefix)), nil
+		}
+		next := following(hits, nil, last, width)
 		ask := make([]uint32, len(next))
 		for i, hit := range next {
 			ask[i] = hit.ord
@@ -778,13 +878,14 @@ func (c *Catalog) firstMatches(ctx context.Context, m *titleMatches, arms []matc
 	return m.searchKeys(taken), nil
 }
 
-// following returns the width first of hits that come after last.
-func following(hits []titleHit, last *titleHit, width int) []titleHit {
+// following returns the width first of hits that come after last, of those in
+// known if that is given.
+func following(hits []titleHit, known titleSet, last *titleHit, width int) []titleHit {
 	// A heap of the best so far, the worst on top: half a million titles have
 	// a word like "the", and a page shows some twenty.
 	kept := make(hitHeap, 0, min(width, len(hits)))
 	for _, hit := range hits {
-		if last != nil && compareMatches(hit, *last) <= 0 {
+		if known != nil && !known.has(hit.ord) || last != nil && compareMatches(hit, *last) <= 0 {
 			continue
 		}
 		if len(kept) < width {
@@ -810,17 +911,27 @@ func (h *hitHeap) Pop() any {
 	return last
 }
 
-// allMatches returns every title of the arms that policy admits.
-func (c *Catalog) allMatches(ctx context.Context, m *titleMatches, arms []matchArm, policy string, policyArgs []any) ([]titleHit, error) {
-	hits, err := m.union(ctx, arms)
+// allMatches returns every title found that policy admits.
+func (c *Catalog) allMatches(ctx context.Context, m *titleMatches, policy string, policyArgs []any) ([]titleHit, error) {
+	hits, err := m.all(ctx)
 	if err != nil || len(hits) == 0 {
 		return nil, err
 	}
-	admitted, err := c.admittedMatches(ctx, m, hits, policy, policyArgs)
+	admitted, err := c.admittedMatches(ctx, m, hits, policy, policyArgs, 0)
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(hits), func(hit titleHit) bool { return !admitted.has(hit.ord) }), nil
+	return admittedHits(hits, admitted), nil
+}
+
+func admittedHits(hits []titleHit, admitted titleSet) []titleHit {
+	out := make([]titleHit, 0, len(hits))
+	for _, hit := range hits {
+		if admitted.has(hit.ord) {
+			out = append(out, hit)
+		}
+	}
+	return out
 }
 
 // titleSet is a set of ordinals.
@@ -840,6 +951,8 @@ const judgedAtOnce = 2000
 // statement, whose text does not depend on the titles, so that a connection
 // keeps it prepared.
 func (c *Catalog) judgeMatches(ctx context.Context, m *titleMatches, ords []uint32, policy string, policyArgs []any, admit func(uint32)) error {
+	began := time.Now()
+	defer func() { m.cost.judge, m.cost.asked = m.cost.judge+time.Since(began), m.cost.asked+len(ords) }()
 	db := c.metadataReader(ctx)
 	statement := "SELECT t.key FROM json_each(?) r CROSS JOIN catalog_titles t WHERE t.key=r.value AND (" + policy + ")"
 	if store.DialectOf(c.db) == store.Postgres {
@@ -902,7 +1015,11 @@ type titleRankSource struct {
 // nameMatches returns up to limit titles by name rank and score, among those a
 // search without a viewer may consider.
 func (c *Catalog) nameMatches(ctx context.Context, m *titleMatches, minimum core.TitleNameRank, limit int) ([]core.TitleSearchKey, error) {
-	hits, err := c.firstMatches(ctx, m, m.arms, matchPolicy(), nil, limit)
+	found, err := m.all(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hits, err := c.firstMatches(ctx, m, found, nil, matchPolicy(), nil, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1001,7 +1118,7 @@ func (c *Catalog) episodeParentMatches(ctx context.Context, query string, filter
 	if err != nil {
 		return nil, err
 	}
-	hits, err := c.allMatches(ctx, m, m.arms, policy, args)
+	hits, err := c.allMatches(ctx, m, policy, args)
 	if err != nil || len(hits) == 0 {
 		return nil, err
 	}

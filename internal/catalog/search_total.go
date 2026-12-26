@@ -2,10 +2,9 @@ package catalog
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -34,50 +33,41 @@ func (n *matchCount) name(key core.RatingKey) (core.TitleNameRank, bool) {
 	if !ok {
 		return 0, false
 	}
-	return n.hits[at].name, true
+	return n.hits[at].nameRank(), true
 }
 
-// namedScore marks a title whose name answers the query (Named).
-const namedScore = 1
-
-// countMatches counts the titles of every arm, and those given beside them, into
-// page.
-func (c *Catalog) countMatches(ctx context.Context, m *titleMatches, given []core.TitleSearchKey, filters []core.Filter, policy string, policyArgs []any, page *core.CanonicalSearchPage) (*matchCount, error) {
+// countMatches counts the titles found by name, those given beside them and those
+// of the people found into page, each once.
+func (c *Catalog) countMatches(ctx context.Context, m *titleMatches, given []core.TitleSearchKey, credits *creditMatches, filters []core.Filter, policy string, policyArgs []any, wait time.Duration, page *core.CanonicalSearchPage) (*matchCount, error) {
 	n := &matchCount{m: m}
-	for _, arm := range m.arms {
-		hits, err := m.hits(ctx, arm)
-		if err != nil {
-			return nil, err
-		}
-		// A name that begins so answers the query; one that has its words
-		// somewhere does not, however popular the title is.
-		score := 0
-		if arm.tier <= matchNameStart {
-			score = namedScore
-		}
-		for i := range hits {
-			hits[i].score = score
-		}
-		n.hits = mergeHits(n.hits, hits)
+	var err error
+	if n.hits, err = m.all(ctx); err != nil {
+		return nil, err
 	}
 	var more []titleHit
 	for _, row := range given {
 		if ord, ok := m.snapshot.Find(int64(row.Key)); ok {
-			more = append(more, titleHit{ord, namedScore, row.NameRank})
+			more = append(more, titleHit{ord: ord, name: uint8(row.NameRank), named: true})
 		}
 	}
 	slices.SortFunc(more, func(a, b titleHit) int { return int(a.ord) - int(b.ord) })
 	n.hits = mergeHits(n.hits, more)
+	if credits != nil {
+		more = more[:0:0]
+		for _, credit := range credits.hits {
+			more = append(more, titleHit{ord: credit.ord, named: credit.tier >= personTierNearExact})
+		}
+		n.hits = mergeHits(n.hits, more)
+	}
 	if len(n.hits) == 0 {
 		n.admitted = newTitleSet(m.snapshot.Len())
 		return n, nil
 	}
-	var err error
 	if n.admitted, err = c.plainMatches(ctx, m, n.hits, filters, policy, policyArgs); err != nil {
 		return nil, err
 	}
 	if n.admitted == nil {
-		if n.admitted, err = c.admittedMatches(ctx, m, n.hits, policy, policyArgs); err != nil {
+		if n.admitted, err = c.admittedMatches(ctx, m, n.hits, policy, policyArgs, wait); err != nil {
 			return nil, err
 		}
 	}
@@ -86,16 +76,19 @@ func (c *Catalog) countMatches(ctx context.Context, m *titleMatches, given []cor
 			continue
 		}
 		page.Total++
-		page.Named = page.Named || hit.name > UnmatchedTitleName || hit.score == namedScore
-		if hit.name == ExactTitleName {
+		page.Named = page.Named || hit.named
+		if hit.nameRank() == ExactTitleName {
 			page.ExactTitlePrefix++
 		}
 	}
 	return n, nil
 }
 
-// admittedMatches asks the database about every title found.
-func (c *Catalog) admittedMatches(ctx context.Context, m *titleMatches, hits []titleHit, policy string, policyArgs []any) (titleSet, error) {
+// admittedMatches asks the database about every title found. wait is viewerTitles'.
+func (c *Catalog) admittedMatches(ctx context.Context, m *titleMatches, hits []titleHit, policy string, policyArgs []any, wait time.Duration) (titleSet, error) {
+	if len(hits) > c.searchJudge.keyed() {
+		return c.viewerTitles(ctx, m, policy, policyArgs, wait)
+	}
 	set := newTitleSet(m.snapshot.Len())
 	ords := make([]uint32, len(hits))
 	for i, hit := range hits {
@@ -104,16 +97,11 @@ func (c *Catalog) admittedMatches(ctx context.Context, m *titleMatches, hits []t
 	return set, c.judgeMatches(ctx, m, ords, policy, policyArgs, set.add)
 }
 
-// minPlainMatches is how many titles a query must find before the exceptions
-// are read instead of every title found. The exceptions of a library are a few
-// thousand titles.
-const minPlainMatches = 200
-
 // plainMatches is what a viewer without limits may see of hits: every dated
 // title, but for the exceptions, which the database judges. It returns nil
 // where the exceptions cannot be told.
 func (c *Catalog) plainMatches(ctx context.Context, m *titleMatches, hits []titleHit, filters []core.Filter, policy string, policyArgs []any) (titleSet, error) {
-	if len(hits) < minPlainMatches || policy == "" {
+	if len(hits) < c.searchJudge.exceptions() || policy == "" {
 		return nil, nil
 	}
 	types, exceptions, exceptionArgs, ok := c.searchExceptions(ctx, filters)
@@ -149,8 +137,8 @@ func (c *Catalog) plainMatches(ctx context.Context, m *titleMatches, hits []titl
 //
 // It rests on the browse total's own rule (tallyShape, tallyUnsettled). A
 // search differs from a browse in that a title needn't be in the mirror, and
-// that an undated one can be in scope; those are all in U. An adult title and
-// one with another identity are in no word's list.
+// that an undated one can be in scope; those are all in U. An adult title is
+// in no list.
 func (c *Catalog) searchExceptions(ctx context.Context, filters []core.Filter) (types []core.MediaType, keys string, args []any, ok bool) {
 	if core.CatalogViewerRestricted(ctx) {
 		return nil, "", nil, false
@@ -201,43 +189,23 @@ func (c *Catalog) searchExceptions(ctx context.Context, filters []core.Filter) (
 		}
 		arms, args = append(arms, "SELECT key FROM catalog_titles WHERE type=? AND released_ts=0"), append(args, string(typ))
 	}
+	// The number that a title had before two were found to be one.
+	arms = append(arms, "SELECT old_key FROM catalog_identity_alias")
 	return types, strings.Join(arms, " UNION ALL "), args, len(types) > 0
 }
 
-// countOthers counts what a search shows beside the titles found by name: films
-// and shows by the people in them, which count once with the titles found by
-// name, and plugin items. sql names the eligible rows ("WITH ... eligible AS").
-func (c *Catalog) countOthers(ctx context.Context, n *matchCount, sql string, args []any, page *core.CanonicalSearchPage) (credited map[core.RatingKey]bool, err error) {
-	keys := "json_group_array(r.key)"
-	if store.DialectOf(c.db) == store.Postgres {
-		keys = "CAST(json_agg(r.key) AS TEXT)"
-	}
-	const isCredit = "r.eligible_credit_score IS NOT NULL"
-	statement := sql + "SELECT COUNT(CASE WHEN NOT (" + isCredit + ") THEN 1 END),COUNT(CASE WHEN r.name_rank=? THEN 1 END)," +
-		"CASE WHEN COUNT(CASE WHEN r.name_rank>0 OR r.native_score>=0.83 OR r.eligible_credit_score>=0.83 THEN 1 END)>0 THEN 1 ELSE 0 END," +
-		"COALESCE(" + keys + " FILTER (WHERE " + isCredit + "),'[]') FROM eligible r"
+// countPluginItems counts the items of plugins that a search shows beside films
+// and shows. sql names the eligible rows ("WITH ... eligible AS").
+func (c *Catalog) countPluginItems(ctx context.Context, sql string, args []any, page *core.CanonicalSearchPage) error {
+	statement := sql + "SELECT COUNT(*),COUNT(CASE WHEN r.name_rank=? THEN 1 END)," +
+		"CASE WHEN COUNT(CASE WHEN r.name_rank>0 OR r.native_score>=0.83 THEN 1 END)>0 THEN 1 ELSE 0 END FROM eligible r"
 	db := c.metadataReader(ctx)
-	var others, exact, named int
-	var raw []byte
-	if err := store.ScanReadWithoutJIT(ctx, db, store.PlanOnce(db, statement), append(args, int(ExactTitleName)), &others, &exact, &named, &raw); err != nil {
-		return nil, err
+	var items, exact, named int
+	if err := store.ScanReadWithoutJIT(ctx, db, store.PlanOnce(db, statement), append(args, int(ExactTitleName)), &items, &exact, &named); err != nil {
+		return err
 	}
-	var found []core.RatingKey
-	if err := json.Unmarshal(raw, &found); err != nil {
-		return nil, fmt.Errorf("titles by their people: %w", err)
-	}
-	credited = make(map[core.RatingKey]bool, len(found))
-	for _, key := range found {
-		if credited[key] {
-			continue
-		}
-		credited[key] = true
-		if _, counted := n.name(key); !counted {
-			others++
-		}
-	}
-	page.Total += others
+	page.Total += items
 	page.ExactTitlePrefix += exact
 	page.Named = page.Named || named != 0
-	return credited, nil
+	return nil
 }

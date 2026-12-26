@@ -365,7 +365,7 @@ func (ix *Index) Fill(ctx context.Context, state State, series map[int64]string,
 	}); err != nil {
 		return err
 	}
-	s := &Snapshot{names: ix.snap.Load().names + 1}
+	s := &Snapshot{names: namesNumber.Add(1)}
 	last := int64(-1) << 62
 	for {
 		titles, err := next(ctx, last)
@@ -563,7 +563,7 @@ func (ix *Index) LoadMemory(ctx context.Context) error {
 		return errors.New("searchfile: the saved numbers do not fit together")
 	}
 	s := &Snapshot{keys: make([]int64, n), kind: make([]Kind, n), year: make([]uint16, n), rank: make([]uint16, n), series: make([]int64, n),
-		names: ix.snap.Load().names + 1}
+		names: namesNumber.Add(1)}
 	offsets, counts := make([]uint32, w+1), make([]uint32, w)
 	for _, part := range []struct {
 		name string

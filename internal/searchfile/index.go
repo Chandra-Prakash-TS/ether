@@ -94,6 +94,7 @@ type Index struct {
 	state State
 	sets  sets
 	saved map[string][]uint64 // of each saved part, its blocks' sums
+	pages atomic.Int64
 }
 
 // State is what the file says of itself. Positions are those of the database's

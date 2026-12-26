@@ -124,7 +124,11 @@ func (c *Catalog) hasExactStoredRoot(ctx context.Context, query searchQuery, typ
 	if err != nil {
 		return false, err
 	}
-	found, err := c.firstMatches(ctx, m, m.arms, visible, args, 1)
+	hits, err := m.all(ctx)
+	if err != nil {
+		return false, err
+	}
+	found, err := c.firstMatches(ctx, m, hits, nil, visible, args, 1)
 	return len(found) > 0, err
 }
 

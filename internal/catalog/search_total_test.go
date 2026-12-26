@@ -14,10 +14,11 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
-// The total of a word like "the" comes from its counters and the titles that
-// are no plain part of the catalogue. It is the number a count of every title
-// gives, whatever the release rules, the libraries and the clock.
-func TestCommonWordTotalIsTheCountedOne(t *testing.T) {
+// The total of a common word comes from what is in memory and the exceptions, or
+// from one reading of all titles for a viewer with limits. It is the number that
+// asking about each title found gives, whatever the release rules, the libraries
+// and the clock, and it is the number of titles that the pages show.
+func TestTotalIsWhatThePagesShow(t *testing.T) {
 	c := newChunkTestCatalog(t)
 	if store.DialectOf(c.db) != store.SQLite {
 		t.Skip("PostgreSQL counts")
@@ -97,7 +98,7 @@ func TestCommonWordTotalIsTheCountedOne(t *testing.T) {
 			exec(`UPDATE catalog_titles SET last_air_ts=? WHERE key=?`, []int64{0, now.AddDate(0, -9, 0).Unix(), now.Add(30 * time.Minute).Unix()}[rng.IntN(3)], title.Key)
 		}
 	}
-	if credits, _, _, err := c.searchCreditRanks(ctx, "the", []core.MediaType{core.TypeMovie}); err != nil || credits == "" {
+	if people, err := c.peopleSearchMatches(ctx, parseSearchQuery("the"), false); err != nil || len(people) == 0 {
 		t.Fatalf("nobody in the credits answers the word: %v", err)
 	}
 	month := now.AddDate(0, 0, -30).Unix()
@@ -150,18 +151,33 @@ func TestCommonWordTotalIsTheCountedOne(t *testing.T) {
 				}
 				for _, query := range []string{"the", "a", "pin"} {
 					for _, extra := range [][]core.Title{nil, live} {
-						read := func(from int) core.CanonicalSearchPage {
-							c.commonWordTitles = from
-							page, _, err := c.StoredRootSearchPage(core.WithSearchLocalOnly(ctx), query, types, filters, core.SearchPageOrder{}, 0, 5, nil, slices.Clone(extra), nil, nil)
+						read := func(oneByOne, plain, offset int) core.CanonicalSearchPage {
+							c.searchJudge = searchJudgeLimits{oneByOne: oneByOne, plain: plain}
+							page, _, err := c.StoredRootSearchPage(core.WithSearchLocalOnly(ctx), query, types, filters, core.SearchPageOrder{}, offset, 40, nil, slices.Clone(extra), nil, nil)
 							if err != nil {
 								t.Fatal(err)
 							}
 							return page
 						}
-						want, got := read(math.MaxInt), read(1)
-						if got.Total != want.Total || got.ExactTitlePrefix != want.ExactTitlePrefix || got.Named != want.Named {
-							t.Errorf("%q, %s, config %d, %v later, %d live: %d titles, %d exact, named %t; counted %d, %d, %t", query, name, ci, clock, len(extra),
-								got.Total, got.ExactTitlePrefix, got.Named, want.Total, want.ExactTitlePrefix, want.Named)
+						want := read(math.MaxInt, math.MaxInt, 0)
+						for way, limits := range map[string][2]int{"the exceptions": {math.MaxInt, 1}, "every title": {1, math.MaxInt}} {
+							got := read(limits[0], limits[1], 0)
+							if got.Total != want.Total || got.ExactTitlePrefix != want.ExactTitlePrefix || got.Named != want.Named {
+								t.Errorf("%q, %s, config %d, %v later, %d live, by %s: %d titles, %d exact, named %t; counted %d, %d, %t", query, name, ci, clock, len(extra), way,
+									got.Total, got.ExactTitlePrefix, got.Named, want.Total, want.ExactTitlePrefix, want.Named)
+							}
+							shown := map[core.RatingKey]bool{}
+							for offset := 0; offset < got.Total; offset += 40 {
+								for _, title := range read(limits[0], limits[1], offset).Items {
+									if shown[title.Key] {
+										t.Errorf("%q, %s, config %d by %s: %d is shown twice", query, name, ci, way, title.Key)
+									}
+									shown[title.Key] = true
+								}
+							}
+							if len(shown) != got.Total {
+								t.Errorf("%q, %s, config %d, %v later, %d live, by %s: the pages show %d titles, the total is %d", query, name, ci, clock, len(extra), way, len(shown), got.Total)
+							}
 						}
 					}
 				}
@@ -180,5 +196,41 @@ func TestCommonWordTotalIsTheCountedOne(t *testing.T) {
 		if used[name] != 0 {
 			t.Errorf("%s was not counted", name)
 		}
+	}
+}
+
+// A viewer with limits finds the misspelt title they may see, also when what
+// they typed is the name of ten titles that are hidden from them.
+func TestMisspeltTitleIsFoundBehindHiddenOnes(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	ctx := t.Context()
+	titles := []core.Title{{Key: core.MovieKey(1), Type: core.TypeMovie, Title: "Frozen", Released: time.Unix(1_000_000_000, 0), Popularity: 40, VoteCount: 9000, ContentRating: "PG"}}
+	for i := range 12 {
+		titles = append(titles, core.Title{Key: core.MovieKey(int64(i + 2)), Type: core.TypeMovie, Title: "Frozn", Released: time.Unix(1_000_000_000, 0),
+			Popularity: 90, VoteCount: 30_000, ContentRating: "R"})
+	}
+	if err := c.upsertMany(ctx, titles, upsertOpts{detail: true, browsable: true}); err != nil {
+		t.Fatal(err)
+	}
+	find := func(query string, viewer *core.User, rating string) []core.Title {
+		page, _, err := c.StoredRootSearchPage(core.WithSearchLocalOnly(core.WithCatalogViewer(ctx, viewer)), query, []core.MediaType{core.TypeMovie},
+			[]core.Filter{{Type: core.TypeMovie, MaxContentRating: rating}}, core.SearchPageOrder{}, 0, 20, nil, nil, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.Total != len(page.Items) {
+			t.Fatalf("%q: %d titles, the total is %d", query, len(page.Items), page.Total)
+		}
+		return page.Items
+	}
+	if all := find("frozn", &core.User{ID: 1, IsOwner: true}, ""); len(all) != 12 {
+		t.Fatalf("the owner finds %d titles", len(all))
+	}
+	child := &core.User{ID: 7, MaxContentRating: "PG"}
+	if seen := find("frozn", child, "PG"); len(seen) != 1 || seen[0].Key != core.MovieKey(1) {
+		t.Fatalf("the child finds %v", seen)
+	}
+	if seen := find("frozen", child, "PG"); len(seen) != 1 {
+		t.Fatalf("the child finds %v", seen)
 	}
 }

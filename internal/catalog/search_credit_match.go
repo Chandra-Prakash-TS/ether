@@ -1,0 +1,288 @@
+package catalog
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"math"
+	"slices"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/searchfile"
+	"github.com/braedonsaunders/ether/internal/store"
+)
+
+// Titles by the people in them. The people come from the index of names
+// (people_search.go), their credits from the index of credits, and what ranks a
+// title is in memory, so a filmography is ranked without reading its titles.
+// Only the place in the cast list is a read for each title; it is read for the
+// titles that can be on the page.
+
+// creditMatch is a title by one of the people found.
+type creditMatch struct {
+	ord    uint32
+	person int // place among the people found
+	id     int64
+	tier   personMatchTier
+	kinds  []creditRole
+	most   float64 // the score if every place in the cast is the best one
+	score  float64
+	placed bool // score is known
+}
+
+type creditRole struct{ kind, role string }
+
+// creditMatches are the titles of the people that a query names.
+type creditMatches struct {
+	snapshot *searchfile.Snapshot
+	hits     []creditMatch // in key order
+}
+
+func (c *creditMatches) ords() []uint32 {
+	if c == nil {
+		return nil
+	}
+	out := make([]uint32, len(c.hits))
+	for i, hit := range c.hits {
+		out[i] = hit.ord
+	}
+	return out
+}
+
+func (m *creditMatch) scored(s *searchfile.Snapshot, weight float64) float64 {
+	base, scale, penalty, _ := personSearchBand(m.tier)
+	prior := float64(s.Rank(m.ord)) / 1000
+	return base + scale*weight*(0.30+7*prior) - float64(m.person)*penalty
+}
+
+// matchCredits finds the people that query names and their titles. year is set
+// when the people were found without the year the query ends in: then their
+// titles of that year count, if there are any.
+func (c *Catalog) matchCredits(ctx context.Context, m *titleMatches, query string, types []core.MediaType) (_ *creditMatches, year int, err error) {
+	began := time.Now()
+	defer func() { m.cost.people += time.Since(began) }()
+	var kinds searchfile.Kind
+	for _, typ := range types {
+		kinds |= searchKinds[string(typ)] & (searchfile.Movie | searchfile.Show | searchfile.Episode)
+	}
+	if kinds == 0 {
+		return nil, 0, nil
+	}
+	sq := parseSearchQuery(query)
+	people, err := c.peopleSearchMatches(ctx, sq, false)
+	if err == nil && len(people) == 0 && sq.yearless != nil {
+		people, err = c.peopleSearchMatches(ctx, *sq.yearless, false)
+		year = sq.year
+	}
+	if err != nil || len(people) == 0 {
+		return nil, 0, err
+	}
+	out := &creditMatches{snapshot: m.snapshot}
+	found := map[uint32]int{}
+	for i, person := range people {
+		// A partial name ("star" inside "Starr") adds only its best match.
+		if i == maxPeopleForTitles || i != 0 && (!person.exactOrNear() || !people[0].exactOrNear()) {
+			break
+		}
+		most := secondaryPersonCreditCap
+		if i == 0 && person.exactOrNear() {
+			most = primaryPersonCreditCap
+		}
+		credits, err := c.searchPersonCredits(ctx, m.snapshot, person.TMDB, kinds, most)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, credit := range credits {
+			credit.person, credit.id, credit.tier = i, person.TMDB, person.tier
+			if _, had := found[credit.ord]; had {
+				// The people come strongest first.
+				continue
+			}
+			found[credit.ord] = len(out.hits)
+			weight := 0.0
+			for _, role := range credit.kinds {
+				weight = max(weight, creditRoleWeight(role.kind, 0, role.role))
+			}
+			credit.most = credit.scored(m.snapshot, weight)
+			out.hits = append(out.hits, credit)
+		}
+	}
+	slices.SortFunc(out.hits, func(a, b creditMatch) int { return cmp.Compare(a.ord, b.ord) })
+	return out, year, nil
+}
+
+// searchPersonCredits reads a person's credits from their index, which holds all it
+// needs, and keeps the first most titles.
+func (c *Catalog) searchPersonCredits(ctx context.Context, s *searchfile.Snapshot, person int64, kinds searchfile.Kind, most int) ([]creditMatch, error) {
+	db := c.metadataReader(ctx)
+	rows, err := store.QueryRead(ctx, db, store.PlanOnce(db, `SELECT key,kind,role FROM catalog_credits WHERE person_tmdb=?`), person)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	at := map[uint32]int{}
+	var out []creditMatch
+	for rows.Next() {
+		var key int64
+		var role creditRole
+		if err := rows.Scan(&key, &role.kind, &role.role); err != nil {
+			return nil, err
+		}
+		ord, ok := s.Find(key)
+		if !ok || s.Kind(ord)&kinds == 0 {
+			continue
+		}
+		i, had := at[ord]
+		if !had {
+			i = len(out)
+			at[ord] = i
+			out = append(out, creditMatch{ord: ord})
+		}
+		out[i].kinds = append(out[i].kinds, role)
+	}
+	slices.SortFunc(out, func(a, b creditMatch) int { return cmp.Compare(a.ord, b.ord) })
+	return out[:min(len(out), most)], rows.Err()
+}
+
+// placeCredits reads the places in the cast of some titles and gives them their
+// scores.
+func (c *Catalog) placeCredits(ctx context.Context, m *creditMatches, hits []*creditMatch) error {
+	type place struct{ Key, Person int64 }
+	ask := make([]place, 0, len(hits))
+	at := map[place]*creditMatch{}
+	for _, hit := range hits {
+		p := place{m.snapshot.Key(hit.ord), hit.id}
+		at[p] = hit
+		ask = append(ask, p)
+	}
+	if len(ask) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(ask)
+	if err != nil {
+		return err
+	}
+	statement := `SELECT cr.key,cr.person_tmdb,cr.kind,cr.ord,cr.role FROM json_each(?) r CROSS JOIN catalog_credits cr
+		WHERE cr.key=r.value->>'Key' AND cr.person_tmdb=r.value->>'Person'`
+	if store.DialectOf(c.db) == store.Postgres {
+		statement = `SELECT cr.key,cr.person_tmdb,cr.kind,cr.ord,cr.role FROM json_array_elements(CAST(? AS JSON)) r(value)
+			CROSS JOIN LATERAL (SELECT * FROM catalog_credits WHERE key=CAST(r.value->>'Key' AS BIGINT) AND person_tmdb=CAST(r.value->>'Person' AS BIGINT) OFFSET 0) cr`
+	}
+	db := c.metadataReader(ctx)
+	rows, err := store.QueryRead(ctx, db, store.PlanOnce(db, statement), string(raw))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	weights := map[*creditMatch]float64{}
+	for rows.Next() {
+		var p place
+		var ord int64
+		var kind, role string
+		if err := rows.Scan(&p.Key, &p.Person, &kind, &ord, &role); err != nil {
+			return err
+		}
+		if hit := at[p]; hit != nil {
+			weights[hit] = max(weights[hit], creditRoleWeight(kind, ord, role))
+		}
+	}
+	for _, hit := range hits {
+		hit.score, hit.placed = hit.scored(m.snapshot, weights[hit]), true
+	}
+	return rows.Err()
+}
+
+// creditAffinity is the most that a title somebody has watched gains among the
+// credits (storedSearchScored).
+const creditAffinity = 0.0006
+
+// firstCredits returns the titles by people that can be among the first prefix
+// of a page, or all with prefix 0, and whose score can reach floor. admit asks which of some titles the viewer
+// may see.
+func (c *Catalog) firstCredits(ctx context.Context, m *creditMatches, prefix int, floor float64, admit func([]uint32, func(uint32)) error) ([]creditMatch, error) {
+	if m == nil || len(m.hits) == 0 {
+		return nil, nil
+	}
+	waiting := make([]*creditMatch, 0, len(m.hits))
+	for i := range m.hits {
+		if m.hits[i].most+creditAffinity >= floor {
+			waiting = append(waiting, &m.hits[i])
+		}
+	}
+	slices.SortStableFunc(waiting, func(a, b *creditMatch) int { return cmp.Compare(b.most, a.most) })
+	width := len(waiting)
+	if prefix > 0 {
+		width = prefix + matchWindowSlack
+	}
+	var out []creditMatch
+	for len(waiting) > 0 {
+		next := waiting[:min(width, len(waiting))]
+		waiting = waiting[len(next):]
+		admitted := map[uint32]bool{}
+		ords := make([]uint32, len(next))
+		for i, hit := range next {
+			ords[i] = hit.ord
+		}
+		if err := admit(ords, func(ord uint32) { admitted[ord] = true }); err != nil {
+			return nil, err
+		}
+		next = slices.DeleteFunc(slices.Clone(next), func(hit *creditMatch) bool { return !admitted[hit.ord] })
+		if err := c.placeCredits(ctx, m, slices.DeleteFunc(slices.Clone(next), func(hit *creditMatch) bool { return hit.placed })); err != nil {
+			return nil, err
+		}
+		for _, hit := range next {
+			out = append(out, *hit)
+		}
+		if prefix > 0 && len(out) >= prefix && len(waiting) > 0 {
+			slices.SortFunc(out, func(a, b creditMatch) int { return cmp.Compare(b.score, a.score) })
+			if out[prefix-1].score > waiting[0].most+creditAffinity {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// creditSource gives credits to a statement as credit_ranks.
+func (c *Catalog) creditSource(m *creditMatches, hits []creditMatch) (string, []any, error) {
+	rows := make([][4]any, len(hits))
+	for i, hit := range hits {
+		_, _, _, ceiling := personSearchBand(hit.tier)
+		score := hit.score
+		if math.IsNaN(score) {
+			score = 0
+		}
+		rows[i] = [4]any{m.snapshot.Key(hit.ord), score, int(hit.tier), ceiling}
+	}
+	raw, err := json.Marshal(rows)
+	if err != nil {
+		return "", nil, err
+	}
+	source := "SELECT value->>0 AS key,0 AS name_rank,value->>1 AS score,value->>2 AS tier,value->>3 AS ceiling FROM json_each(?)"
+	if store.DialectOf(c.db) == store.Postgres {
+		source = "SELECT CAST(value->>0 AS BIGINT) AS key,0 AS name_rank,CAST(value->>1 AS DOUBLE PRECISION) AS score,CAST(value->>2 AS INTEGER) AS tier,CAST(value->>3 AS DOUBLE PRECISION) AS ceiling FROM json_array_elements(CAST(? AS JSON))"
+	}
+	return "credit_ranks AS (" + source + ")", []any{string(raw)}, nil
+}
+
+// ofYear keeps the credits of year if the viewer may see one of them.
+func (m *creditMatches) ofYear(year int, admit func([]uint32, func(uint32)) error) error {
+	if m == nil || year == 0 {
+		return nil
+	}
+	var of []creditMatch
+	for _, hit := range m.hits {
+		if m.snapshot.Year(hit.ord) == year {
+			of = append(of, hit)
+		}
+	}
+	found := false
+	if err := admit((&creditMatches{hits: of}).ords(), func(uint32) { found = true }); err != nil {
+		return err
+	}
+	if found {
+		m.hits = of
+	}
+	return nil
+}

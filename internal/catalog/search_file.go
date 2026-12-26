@@ -74,10 +74,11 @@ var searchKinds = map[string]searchfile.Kind{
 
 // searchFile is the catalogue's search file and the work of keeping it.
 type searchFile struct {
-	path string // "" keeps it in memory
-	node string
+	onDisk bool // or in memory
+	node   string
 
 	mu    sync.Mutex // one opens, fills or follows at a time
+	path  string     // mu
 	index atomic.Pointer[searchfile.Index]
 	name  string // of this server's row among the journal's readers
 
@@ -115,7 +116,9 @@ const searchSeenMost = 500_000
 // WithSearchFile puts the search file into dir. node tells the servers of one
 // database apart.
 func WithSearchFile(dir, node string) Option {
-	return func(c *Catalog) { c.searchFile.path, c.searchFile.node = filepath.Join(dir, searchFileName), node }
+	return func(c *Catalog) {
+		c.searchFile.onDisk, c.searchFile.path, c.searchFile.node = true, filepath.Join(dir, searchFileName), node
+	}
 }
 
 // errSearchFileLost says that the database is not, or no longer, the one the
@@ -135,7 +138,7 @@ func (c *Catalog) namesIndex(ctx context.Context) (*searchfile.Index, error) {
 	if !c.searchUpdateDone(ctx) {
 		return nil, nil
 	}
-	if f.path != "" {
+	if f.onDisk {
 		c.startSearchFile(ctx)
 		return nil, nil
 	}
@@ -622,7 +625,7 @@ func scanSearchChanges(rows *sql.Rows) (changes []searchChange, err error) {
 // worker is seconds behind.
 func (c *Catalog) catchUpSearch(ctx context.Context, ix *searchfile.Index) error {
 	f := &c.searchFile
-	if f.path != "" {
+	if f.onDisk {
 		return nil
 	}
 	f.mu.Lock()
@@ -668,7 +671,7 @@ func (c *Catalog) compareSearchSeries(ctx context.Context, ix *searchfile.Index)
 
 // RunSearchFile keeps the search file until ctx ends.
 func (c *Catalog) RunSearchFile(ctx context.Context) {
-	if c.searchFile.path == "" {
+	if !c.searchFile.onDisk {
 		return
 	}
 	ctx = store.WithBackgroundDB(ctx)

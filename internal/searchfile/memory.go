@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
@@ -20,12 +21,16 @@ type Snapshot struct {
 	rank   []uint16
 	series []int64
 	words  *vocabulary
-	names  uint64 // moves when a name or an ordinal does
+	names  uint64 // another number for other names or ordinals
 }
+
+// namesNumber counts the states of names that this process has seen, of every
+// file: what is kept for one never fits another.
+var namesNumber atomic.Uint64
 
 func emptySnapshot() *Snapshot {
 	var b vocabularyBuilder
-	return &Snapshot{words: b.done()}
+	return &Snapshot{words: b.done(), names: namesNumber.Add(1)}
 }
 
 // Len is the number of titles.
@@ -76,7 +81,7 @@ func (s *Snapshot) with(changes []Title, words *vocabulary, namesMoved bool) *Sn
 		moved = moved || had != (t.Kind != 0)
 	}
 	if namesMoved || moved {
-		out.names++
+		out.names = namesNumber.Add(1)
 	}
 	if !moved {
 		// Mostly the popularities alone move: the rest is shared.

@@ -168,6 +168,8 @@ type writeGate struct {
 	// swaps is what the online index swaps of this database share
 	// (sqlite_table_swap.go).
 	swaps swapRegistry
+	// drops is what the drops of what is no longer used share (dropTurn).
+	drops dropRegistry
 
 	// schemaChanged is when online work last committed a change of the
 	// schema, and schemaCommits how many it has (schema_group.go).

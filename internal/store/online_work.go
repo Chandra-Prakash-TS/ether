@@ -353,6 +353,7 @@ func DrainOnlineWork(ctx context.Context, db *sql.DB) error {
 	}
 	w := onlineWorkOf(db)
 	w.endRest()
+	alone := context.WithValue(ctx, onlineAloneKey{}, true)
 	for {
 		w.mu.Lock()
 		if len(w.order) == 0 && w.running == "" {
@@ -374,7 +375,7 @@ func DrainOnlineWork(ctx context.Context, db *sql.DB) error {
 		if step == nil {
 			continue
 		}
-		done, err := step(ctx, db)
+		done, err := step(alone, db)
 		w.finish(key, done, err)
 		if err != nil {
 			return err
@@ -386,6 +387,10 @@ func DrainOnlineWork(ctx context.Context, db *sql.DB) error {
 		}
 	}
 }
+
+// onlineAloneKey marks work that DrainOnlineWork runs without a server: nobody waits behind
+// it, and it has to come to its end.
+type onlineAloneKey struct{}
 
 type onlineTurnKey struct{}
 

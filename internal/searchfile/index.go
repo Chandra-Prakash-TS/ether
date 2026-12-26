@@ -42,7 +42,7 @@ const (
 
 // form is the version of the tables. A file of another form, or whose names
 // were folded by other rules (Language.Form), is built anew.
-const form = "2"
+const form = "3"
 
 // Kind is what a title is, as a bit.
 type Kind uint8
@@ -52,6 +52,9 @@ const (
 	Show
 	Season
 	Episode
+	// Hidden is a title that no search finds: it has no names here. The file only
+	// knows that there is one.
+	Hidden
 )
 
 // A name's rowid is its title's key times slots, plus the name's place. The

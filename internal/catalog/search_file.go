@@ -87,6 +87,7 @@ type searchFile struct {
 	opening    chan struct{}
 	openedOnce sync.Once
 
+	doubtful  atomic.Bool // the file may be ahead of the database (readDoubtfulTitles)
 	closed    bool        // mu
 	held      atomic.Bool // HoldSearchFile
 	starting  atomic.Bool
@@ -365,7 +366,7 @@ func (c *Catalog) fillSearchFile(ctx context.Context, ix *searchfile.Index) erro
 			if err != nil || last == 0 || len(titles) > 0 {
 				return titles, err
 			}
-			after = last // nothing but adult titles
+			after = last // nothing of these kinds
 		}
 	})
 }
@@ -396,24 +397,35 @@ func (c *Catalog) resumeSearchFile(ctx context.Context, ix *searchfile.Index) er
 		return err
 	}
 	c.searchFile.name = reader.name
-	if reader.word == state.Word {
-		// The database may be older than the last titles written.
-		written, err := ix.Written(ctx)
-		if err != nil {
-			return err
-		}
-		for chunk := range slices.Chunk(written, searchFollowBatch) {
-			if err := c.applySearchChanges(ctx, ix, chunk, min(state.Saved, state.Since)); err != nil {
-				return err
-			}
-		}
-	}
+	// The database may be older than the last titles written. They are read again
+	// before anything else, but nobody who searches has to wait for that.
+	c.searchFile.doubtful.Store(reader.word == state.Word)
 	// The saved numbers are older than the names.
 	return ix.Rewind(ctx, min(state.Saved, from))
 }
 
-// readSearchTitles reads titles as the file keeps them, and the last key read:
-// adult titles are left out.
+// readDoubtfulTitles reads again what the file wrote since it took its word, where the
+// database may have been put back to a time before.
+func (c *Catalog) readDoubtfulTitles(ctx context.Context, ix *searchfile.Index) error {
+	f := &c.searchFile
+	if !f.doubtful.Load() {
+		return nil
+	}
+	written, err := ix.Written(ctx)
+	if err != nil {
+		return err
+	}
+	for chunk := range slices.Chunk(written, searchFollowBatch) {
+		if err := c.applySearchChanges(ctx, ix, chunk, ix.State().Applied); err != nil {
+			return err
+		}
+	}
+	f.doubtful.Store(false)
+	return nil
+}
+
+// readSearchTitles reads titles as the file keeps them, and the last key read. Of an
+// adult title it keeps only that there is one.
 func (c *Catalog) readSearchTitles(ctx context.Context, where string, args ...any) ([]searchfile.Title, int64, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT t.key,t.type,t.adult,t.year,t.popularity,t.vote_count,t.collection_id,t.content_rating_rank,t.title,t.original_title,t.english_title
 		FROM catalog_titles t WHERE `+where, args...)
@@ -432,7 +444,11 @@ func (c *Catalog) readSearchTitles(ctx context.Context, where string, args ...an
 			return nil, 0, err
 		}
 		last = t.Key
-		if t.Kind = searchKinds[kind]; adult != 0 || t.Kind == 0 {
+		if t.Kind = searchKinds[kind]; t.Kind == 0 {
+			continue
+		}
+		if adult != 0 {
+			titles = append(titles, searchfile.Title{Key: t.Key, Kind: searchfile.Hidden})
 			continue
 		}
 		if t.Kind != searchfile.Movie {
@@ -473,7 +489,7 @@ func (c *Catalog) readSearchTitles(ctx context.Context, where string, args ...an
 		if err := alts.Scan(&key, &name); err != nil {
 			return nil, 0, err
 		}
-		if t := &titles[at[key]]; len(t.Other) < searchfile.MaxNames {
+		if t := &titles[at[key]]; t.Kind != searchfile.Hidden && len(t.Other) < searchfile.MaxNames {
 			t.Other = append(t.Other, foldedSearchName(name))
 		}
 	}
@@ -561,6 +577,9 @@ func (c *Catalog) applySearchChanges(ctx context.Context, ix *searchfile.Index, 
 // followSearchChanges brings the file up to the journal, at most limit titles,
 // and reports whether it has come to its end. The caller holds searchFile.mu.
 func (c *Catalog) followSearchChanges(ctx context.Context, ix *searchfile.Index, limit int) (bool, error) {
+	if err := c.readDoubtfulTitles(ctx, ix); err != nil {
+		return false, err
+	}
 	if store.DialectOf(c.db) == store.Postgres {
 		return c.followPostgresSearchChanges(ctx, ix, limit)
 	}
@@ -831,6 +850,10 @@ func (c *Catalog) lookAtSearchChanges(ctx context.Context, ix *searchfile.Index,
 // the position from which the journal is still needed.
 func (c *Catalog) settleSearchFile(ctx context.Context, ix *searchfile.Index, save bool) error {
 	f := &c.searchFile
+	// With a new word the file forgets which they are.
+	if err := c.readDoubtfulTitles(ctx, ix); err != nil {
+		return err
+	}
 	if save {
 		if err := c.compareSearchSeries(ctx, ix); err != nil {
 			return err

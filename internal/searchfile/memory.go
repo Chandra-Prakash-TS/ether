@@ -23,6 +23,8 @@ type Snapshot struct {
 	rating []uint8
 	words  *vocabulary
 	names  uint64 // another number for other names or ordinals
+
+	applied int64 // every change before this position is in it
 }
 
 // namesNumber counts the states of names that this process has seen, of every
@@ -43,6 +45,16 @@ func (s *Snapshot) Year(ord uint32) int     { return int(s.year[ord]) }
 func (s *Snapshot) Rank(ord uint32) int     { return int(s.rank[ord]) }
 func (s *Snapshot) Series(ord uint32) int64 { return s.series[ord] }
 func (s *Snapshot) Rating(ord uint32) int   { return int(s.rating[ord]) }
+
+// Applied is the position in the database's journal before which every change is in
+// the snapshot.
+func (s *Snapshot) Applied() int64 { return s.applied }
+
+func (s *Snapshot) at(applied int64) *Snapshot {
+	out := *s
+	out.applied = applied
+	return &out
+}
 
 // Find returns the ordinal of key.
 func (s *Snapshot) Find(key int64) (uint32, bool) {

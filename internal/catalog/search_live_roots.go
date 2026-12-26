@@ -145,7 +145,7 @@ func (c *Catalog) hasExactStoredRoot(ctx context.Context, query searchQuery, typ
 // It does when it is browsable, kept, or a member of a library of own files or
 // one that somebody put it into by hand.
 func (c *Catalog) storedSearchLibraryKeys(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]bool, error) {
-	keys = slices.DeleteFunc(slices.Clone(keys), c.notStored)
+	keys = slices.DeleteFunc(slices.Clone(keys), c.notStored(ctx))
 	if len(keys) == 0 {
 		return nil, nil
 	}
@@ -178,17 +178,48 @@ func (c *Catalog) storedSearchKeys(ctx context.Context, keys []core.RatingKey, h
 	return local, rows.Err()
 }
 
-// notStored reports a film or show that the database certainly has no row of: the
-// search file, seconds behind at most, does not know it. To find that out there costs a
-// read from the disk for each, and the titles from outside the library that a common
-// word brings are nearly all of that kind.
-func (c *Catalog) notStored(key core.RatingKey) bool {
-	ix := c.searchFile.index.Load()
-	if ix == nil || !c.searchFile.onDisk || key <= 0 || int64(key) >= titleKeyEnd {
-		return false
+// notStored reports a film or show that the database certainly has no row of. To
+// find that out there costs a read from the disk for each, and the titles from outside
+// the library that a common word brings are nearly all of that kind. The search file
+// knows every title there is, but for those that the journal has noted since. Outside a
+// search nothing is certain.
+func (c *Catalog) notStored(ctx context.Context) func(core.RatingKey) bool {
+	m := titleMatchesFrom(ctx)
+	if m == nil {
+		return func(core.RatingKey) bool { return false }
 	}
-	_, known := ix.Snapshot().Find(int64(key))
-	return !known
+	m.unfollowedOnce.Do(func() { m.unfollowed, m.followed = c.unfollowedTitles(ctx, m.snapshot.Applied()) })
+	return func(key core.RatingKey) bool {
+		if !m.followed || key <= 0 || int64(key) >= titleKeyEnd || m.unfollowed[key] {
+			return false
+		}
+		_, known := m.snapshot.Find(int64(key))
+		return !known
+	}
+}
+
+// unfollowedMost is how many titles the file may be behind.
+const unfollowedMost = 2000
+
+// unfollowedTitles returns the films and shows that the journal has noted since
+// applied. ok is false where there are too many, or they cannot be told.
+func (c *Catalog) unfollowedTitles(ctx context.Context, applied int64) (map[core.RatingKey]bool, bool) {
+	if c.searchFile.doubtful.Load() {
+		return nil, false
+	}
+	rows, err := c.db.QueryContext(ctx, `SELECT key,seq FROM `+titleChangesTable+` WHERE seq>=? ORDER BY seq LIMIT ?`, applied, unfollowedMost)
+	if err != nil {
+		return nil, false
+	}
+	changes, err := scanSearchChanges(rows)
+	if err != nil || len(changes) == unfollowedMost {
+		return nil, false
+	}
+	keys := make(map[core.RatingKey]bool, len(changes))
+	for _, change := range changes {
+		keys[core.RatingKey(change.key)] = true
+	}
+	return keys, true
 }
 
 // Local typeahead advertises providers without starting their lookups.

@@ -179,31 +179,105 @@ func TestPageAsksOnlyForTheMissingTitles(t *testing.T) {
 }
 
 // A title from outside the library that the library has under another number is
-// shown once, as the library's, and one that is not on the page is not looked up.
-func TestTitleFromOutsideIsLookedUpOnlyWhenItIsShown(t *testing.T) {
+// shown once, as the library's, on whichever page: the pages together are the list.
+func TestTitleFromOutsideIsLookedUpBeforeItIsPassed(t *testing.T) {
 	s := startSearchServer(t, t.TempDir())
+	defer s.stop()
 	ctx := core.WithSearchLocalOnly(core.WithCatalogViewer(t.Context(), &core.User{ID: 7}))
 	released := time.Unix(1_000_000_000, 0)
-	own := core.MovieKey(core.AllocatedTitleBase + 5)
-	if err := s.upsertMany(ctx, []core.Title{{Key: own, Type: core.TypeMovie, IDs: core.IDs{TMDB: 77}, Title: "Quiet Harbour", Released: released}}, upsertOpts{detail: true, browsable: true}); err != nil {
+	var titles, outside []core.Title
+	for i := range 9 {
+		titles = append(titles, core.Title{Key: core.MovieKey(core.AllocatedTitleBase + int64(i) + 1), Type: core.TypeMovie, IDs: core.IDs{TMDB: int64(70 + i)}, Title: fmt.Sprintf("Quiet Harbour %d", i),
+			Released: released, Popularity: float64(90 - i)})
+		if i%3 == 0 {
+			outside = append(outside, core.Title{Key: core.MovieKey(70 + int64(i)), Type: core.TypeMovie, IDs: core.IDs{TMDB: int64(70 + i)}, Title: fmt.Sprintf("Quiet Harbour %d", i),
+				Released: released, SearchScore: 0.9 - float64(i)/100})
+		}
+	}
+	if err := s.upsertMany(ctx, titles, upsertOpts{detail: true, browsable: true}); err != nil {
 		t.Fatal(err)
 	}
 	s.follow()
-	outside := core.Title{Key: core.MovieKey(77), Type: core.TypeMovie, IDs: core.IDs{TMDB: 77}, Title: "Quiet Harbour", Released: released, SearchOutside: true, SearchScore: 0.9}
-	if s.notStored(own) || !s.notStored(outside.Key) {
-		t.Fatal("the memory does not say what is stored")
+	read := func(offset, limit int) (keys []core.RatingKey) {
+		m, err := s.matchTitles(ctx, parseSearchQuery("quiet"), []core.MediaType{core.TypeMovie}, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.WithValue(ctx, titleMatchesKey{}, m)
+		if notStored := s.notStored(ctx); notStored(titles[0].Key) || !notStored(outside[0].Key) {
+			t.Fatal("the memory does not say what is stored")
+		}
+		page, err := s.readSearchRootPage(ctx, "quiet", nil, outside, []core.Filter{{Type: core.TypeMovie}}, nil, core.SearchPageOrder{NoTotal: true}, offset, limit, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, title := range page.Items {
+			keys = append(keys, title.Key)
+		}
+		return keys
 	}
-	unchecked := map[core.RatingKey]bool{}
-	if keys, err := s.liveSearchKeys(ctx, []core.Title{outside}, unchecked); err != nil || keys[0] != outside.Key || !unchecked[outside.Key] {
-		t.Fatalf("%v %v %v", keys, unchecked, err)
+	whole := read(0, 20)
+	if len(whole) != len(titles) {
+		t.Fatalf("shown are %d titles, want %d", len(whole), len(titles))
 	}
-	filters := []core.Filter{{Type: core.TypeMovie}}
-	m, err := s.matchTitles(ctx, parseSearchQuery("quiet"), []core.MediaType{core.TypeMovie}, false, false)
-	if err != nil {
+	var pages []core.RatingKey
+	for offset := 0; offset < len(whole); offset += 2 {
+		pages = append(pages, read(offset, 2)...)
+	}
+	if !slices.Equal(pages, whole) {
+		t.Errorf("the pages\n%v are not the list\n%v", pages, whole)
+	}
+}
+
+// What the library knows of a title counts, whatever a list from outside says of it:
+// an adult title is not shown, one over the viewer's limit neither, also where that has
+// been written a moment ago.
+func TestTitleFromOutsideIsJudgedByWhatIsStored(t *testing.T) {
+	s := startSearchServer(t, t.TempDir())
+	defer s.stop()
+	ctx := t.Context()
+	released := time.Unix(1_000_000_000, 0)
+	title := func(id int64, adult bool, rating string) core.Title {
+		return core.Title{Key: core.MovieKey(id), Type: core.TypeMovie, IDs: core.IDs{TMDB: id}, Title: "Quiet Harbour", Released: released, Adult: adult, ContentRating: rating}
+	}
+	write := func(titles ...core.Title) {
+		t.Helper()
+		if err := s.upsertMany(ctx, titles, upsertOpts{detail: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(title(1, true, ""), title(2, false, "PG"), title(3, false, "R"))
+	s.follow()
+	write(title(4, true, ""), title(5, false, "R")) // the file has not heard of these
+	adult := title(2, true, "PG")
+	if _, err := s.db.ExecContext(ctx, `UPDATE catalog_titles SET adult=1 WHERE key=?`, adult.Key); err != nil {
 		t.Fatal(err)
 	}
-	page, err := s.readSearchRootPage(context.WithValue(ctx, titleMatchesKey{}, m), "quiet", nil, []core.Title{outside}, filters, nil, core.SearchPageOrder{NoTotal: true}, 0, 10, nil)
-	if err != nil || len(page.Items) != 1 {
-		t.Fatalf("shown are %d titles, %v", len(page.Items), err)
+	var outside []core.Title
+	for id := range int64(6) {
+		outside = append(outside, title(id+1, false, ""))
+	}
+	for name, viewer := range map[string]*core.User{"an open viewer": {ID: 7}, "a child": {ID: 8, MaxContentRating: "PG-13"}} {
+		m, err := s.matchTitles(ctx, parseSearchQuery("quiet"), []core.MediaType{core.TypeMovie}, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		search := context.WithValue(core.WithSearchLocalOnly(core.WithCatalogViewer(ctx, viewer)), titleMatchesKey{}, m)
+		notStored := s.notStored(search)
+		for _, row := range outside {
+			if notStored(row.Key) != (row.Key == core.MovieKey(6)) {
+				t.Errorf("%d is taken for not stored: %v", row.Key, notStored(row.Key))
+			}
+		}
+		for _, row := range s.reloadSearchRows(search, outside) {
+			want := map[core.RatingKey]core.Title{core.MovieKey(1): title(1, true, ""), core.MovieKey(2): adult, core.MovieKey(3): title(3, false, "R"),
+				core.MovieKey(4): title(4, true, ""), core.MovieKey(5): title(5, false, "R"), core.MovieKey(6): title(6, false, "")}[row.Key]
+			if row.Adult != want.Adult || row.ContentRating != want.ContentRating {
+				t.Errorf("%s: %d is adult %v, %q", name, row.Key, row.Adult, row.ContentRating)
+			}
+		}
+	}
+	if s.notStored(ctx)(core.MovieKey(6)) {
+		t.Error("outside a search nothing is certain")
 	}
 }

@@ -248,7 +248,7 @@ func (ix *Index) Apply(ctx context.Context, b Batch) error {
 	}
 	ix.state = state
 	s := ix.snap.Load()
-	ix.snap.Store(s.with(b.Titles, s.words.with(w.counts), w.moved))
+	ix.snap.Store(s.with(b.Titles, s.words.with(w.counts), w.moved).at(b.Applied))
 	return nil
 }
 
@@ -309,6 +309,8 @@ func (ix *Index) Rewind(ctx context.Context, applied int64) error {
 	}
 	state := ix.state
 	state.Applied, state.Saved = applied, min(state.Saved, applied)
+	s := ix.snap.Load()
+	ix.snap.Store(s.at(min(s.applied, applied)))
 	return ix.commitState(ctx, state, nil)
 }
 
@@ -411,7 +413,7 @@ func (ix *Index) Fill(ctx context.Context, state State, series map[int64]string,
 	}
 	s.words = words
 	state.Ready, state.Since, state.Saved = true, state.Applied, state.Applied
-	ix.snap.Store(s)
+	ix.snap.Store(s.at(state.Applied))
 	if err := ix.saveMemory(ctx, state); err != nil {
 		return err
 	}
@@ -599,7 +601,7 @@ func (ix *Index) LoadMemory(ctx context.Context) error {
 		ix.saved[name] = part{data: data.Bytes()}.sums()
 	}
 	s.words = s.words.with(changes)
-	ix.snap.Store(s)
+	ix.snap.Store(s.at(ix.state.Saved))
 	return nil
 }
 

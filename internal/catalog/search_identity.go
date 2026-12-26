@@ -75,21 +75,28 @@ func (c *Catalog) searchCanonicalKeys(ctx context.Context, titles []core.Title) 
 	return keys, rows.Err()
 }
 
+// unchecked are titles from outside the library that have not been looked up in the
+// database yet: only a title stored under another number can be the same one. asked are
+// those that have been. A nil one looks up every title.
+type unchecked struct {
+	keys, asked map[core.RatingKey]bool
+}
+
 // liveSearchKeys is searchCanonicalKeys, but for titles that have a TMDB id alone and
-// are not stored under it. With unchecked they keep the key of that id and are noted
-// there: only a title stored under another number can be the same one, and whoever
-// shows such a title asks then.
-func (c *Catalog) liveSearchKeys(ctx context.Context, titles []core.Title, unchecked map[core.RatingKey]bool) ([]core.RatingKey, error) {
-	if unchecked == nil {
+// are not stored under it: until they are asked for they keep the key of that id.
+func (c *Catalog) liveSearchKeys(ctx context.Context, titles []core.Title, later *unchecked) ([]core.RatingKey, error) {
+	if later == nil {
 		return c.searchCanonicalKeys(ctx, titles)
 	}
+	later.keys = map[core.RatingKey]bool{}
+	notStored := c.notStored(ctx)
 	keys := make([]core.RatingKey, len(titles))
 	var ask []core.Title
 	var at []int
 	for i, title := range titles {
 		if title.IDs.TMDB > 0 && title.IDs.IMDB == "" && title.IDs.TVDB == 0 && sourceTitleKind(title.Type) != 0 {
-			if keys[i] = packedTitleKey(title.Type, title.IDs.TMDB); c.notStored(keys[i]) {
-				unchecked[keys[i]] = true
+			if keys[i] = packedTitleKey(title.Type, title.IDs.TMDB); !later.asked[keys[i]] && notStored(keys[i]) {
+				later.keys[keys[i]] = true
 				continue
 			}
 		}
@@ -100,6 +107,21 @@ func (c *Catalog) liveSearchKeys(ctx context.Context, titles []core.Title, unche
 		keys[at[i]] = key
 	}
 	return keys, err
+}
+
+// before marks those that stand before last, or all, to be asked for, and reports
+// whether there are any.
+func (u *unchecked) before(live []rootSearchRank, last *rootSearchRank, order core.SearchPageOrder) bool {
+	found := false
+	for _, row := range live {
+		if u != nil && u.keys[row.key] && (last == nil || compareSearchOrder(order, row, *last) <= 0) {
+			if u.asked == nil {
+				u.asked = map[core.RatingKey]bool{}
+			}
+			u.asked[row.key], found = true, true
+		}
+	}
+	return found
 }
 
 // canonicalSearchMatchesSQL resolves external identities from current catalogue

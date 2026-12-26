@@ -487,12 +487,12 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 		pivot, order.Desc = searchShuffleOrder(order, identity)
 	}
 	// Where nobody counts, a title from outside the library is looked up in the
-	// database only once it is on the page.
-	var unchecked map[core.RatingKey]bool
+	// database only once it stands on the page or before it.
+	var later *unchecked
 	if order.NoTotal && anchor == 0 && order.Sort == "" {
-		unchecked = map[core.RatingKey]bool{}
+		later = &unchecked{}
 	}
-	liveRanks, err := c.rankLiveSearchRoots(ctx, query, live, order, now, pivot, 0, mixed, unchecked)
+	liveRanks, err := c.rankLiveSearchRoots(ctx, query, live, order, now, pivot, 0, mixed, later)
 	if err != nil {
 		return page, err
 	}
@@ -571,8 +571,15 @@ func (c *Catalog) readSearchRootPage(ctx context.Context, query string, keys []c
 				return page, err
 			}
 		}
-		if slices.ContainsFunc(ranked, func(row rootSearchRank) bool { return unchecked[row.key] }) {
-			if liveRanks, err = c.rankLiveSearchRoots(ctx, query, live, order, now, pivot, 0, mixed, nil); err != nil {
+		for {
+			var last *rootSearchRank
+			if len(ranked) == more {
+				last = &ranked[more-1]
+			}
+			if !later.before(liveRanks, last, order) {
+				break
+			}
+			if liveRanks, err = c.rankLiveSearchRoots(ctx, query, live, order, now, pivot, 0, mixed, later); err != nil {
 				return page, err
 			}
 			joinLive()
@@ -1070,8 +1077,8 @@ func compareRootSearchRank(a, b rootSearchRank) int {
 	return cmp.Compare(a.key, b.key)
 }
 
-func (c *Catalog) rankLiveSearchRoots(ctx context.Context, query string, live []core.Title, order core.SearchPageOrder, now time.Time, pivot int64, leadingCount int, mixed bool, unchecked map[core.RatingKey]bool) ([]rootSearchRank, error) {
-	keys, err := c.liveSearchKeys(ctx, live, unchecked)
+func (c *Catalog) rankLiveSearchRoots(ctx context.Context, query string, live []core.Title, order core.SearchPageOrder, now time.Time, pivot int64, leadingCount int, mixed bool, later *unchecked) ([]rootSearchRank, error) {
+	keys, err := c.liveSearchKeys(ctx, live, later)
 	if err != nil {
 		return nil, err
 	}

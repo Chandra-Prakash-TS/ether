@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -87,6 +88,10 @@ type titleMatches struct {
 	hits     []titleHit          // all arms together (all)
 	joined   bool
 	cost     searchCost
+
+	unfollowedOnce sync.Once
+	unfollowed     map[core.RatingKey]bool // titles that have changed since
+	followed       bool                    // that could be told
 }
 
 // searchCost is where the time of a search went, for the log of a slow one.

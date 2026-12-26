@@ -32,7 +32,9 @@ func TestHomeIsToldOnceOfSeveralGuides(t *testing.T) {
 				for i, at := range tc.ready {
 					id := fmt.Sprint(i)
 					f := &virtualGuideFlight{done: make(chan struct{}), wanted: make(chan struct{})}
+					s.virtualGuide.mu.Lock() // the timer of an earlier one reads it
 					s.virtualGuide.inflight[id] = f
+					s.virtualGuide.mu.Unlock()
 					failed := at < 0
 					time.AfterFunc(max(at, -at)*time.Millisecond, func() {
 						if !failed {

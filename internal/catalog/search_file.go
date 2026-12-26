@@ -872,7 +872,9 @@ func (c *Catalog) keepSearchFile(ctx context.Context, now time.Time) {
 	if now.UnixNano() < f.restUntil.Load() {
 		return
 	}
-	f.mu.Lock()
+	if !f.mu.TryLock() {
+		return // it is still being filled; the next look comes soon
+	}
 	defer f.mu.Unlock()
 	if f.index.Load() != ix {
 		return

@@ -571,6 +571,7 @@ type feedState struct {
 	anchor                   string
 	polled, checked, lastNew int64
 	gap                      bool
+	onePage                  bool // it loses releases between two looks
 }
 
 func (s *Service) feedState(ctx context.Context, f core.ReleaseFeed) (feedState, error) {
@@ -581,6 +582,7 @@ func (s *Service) feedState(ctx context.Context, f core.ReleaseFeed) (feedState,
 		return feedState{}, nil
 	}
 	st.gap = gap != 0
+	st.onePage = !s.onePageSince(ctx, f).IsZero()
 	return st, err
 }
 

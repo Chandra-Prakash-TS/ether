@@ -49,7 +49,10 @@ while its allowance has room. A first sync starts at the head; **catch-up**
 (optional) also walks recent history. Failed requests do not advance the cursor.
 
 A walk has an end (`feed_sync.go`): two days for a gap, 14 for catch-up, and at once
-when an indexer sends the same page for a later offset. A walk that doesn't find its
+when an indexer sends the same page for a later offset, or nothing. What it gave then
+decides (`feed_one_page.go`): without the last known release, and with nothing as old
+as that, something was missed. Such a feed isn't asked for a second page for a day, and
+its head is read more often. An empty first page is a failure. A walk that doesn't find its
 place begins anew for an hour and then goes on from where it is.
 
 Availability sends its own title searches only on a server without a feed

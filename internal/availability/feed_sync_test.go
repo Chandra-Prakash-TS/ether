@@ -134,8 +134,10 @@ func testFeedWithoutOlderPages(t *testing.T, history bool) {
 	if err != nil || c.target != "" || c.head != "r1000" {
 		t.Errorf("the feed isn't done: %+v, %v", c, err)
 	}
-	// An indexer with older pages fills the same gap.
+	// An indexer with older pages fills the same gap. A day later it is asked for them again.
 	f.newestOnly = false
+	x.now = x.now.Add(24 * time.Hour)
+	hours(1)
 	f.items = append(feedItems(2000, 150), f.items...)
 	hours(1)
 	var n int

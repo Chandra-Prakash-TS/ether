@@ -1,6 +1,7 @@
 package availability
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -195,7 +196,7 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 	ctx, cancel := context.WithTimeout(parent, 90*time.Second)
 	defer cancel()
 	limit := min(20, max(1, s.budgets().MaxPages))
-	if f.SinglePage {
+	if s.hasOnePage(ctx, f) {
 		limit = 1
 	}
 	size := pageSize(f)
@@ -214,8 +215,8 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 	giveUp := func() error {
 		delete(s.feedRepeats, f.ID)
 		var from time.Time
-		if c.started != 0 {
-			from = time.Unix(c.started, 0)
+		if since := cmp.Or(c.synced, c.started); since != 0 {
+			from = time.Unix(since, 0)
 		}
 		s.log.Info("gap in a release feed given up", "source", logredact.IndexerRef(f.ID), "open", c.open(s.now()).Round(time.Minute))
 		if err := s.noteSkipped(parent, f, from); err != nil {
@@ -226,6 +227,18 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 			return save(feedSearched, true)
 		}
 		return save(feedGaveUp, true)
+	}
+	// ended is for a feed that has nothing behind what it gave. Unless that reaches back
+	// to what was there at the last look, something was missed.
+	reached := false
+	ended := func() error {
+		if reached || c.target == "" || c.target == bootstrapTarget && c.bridge == "" {
+			return finish()
+		}
+		if err := s.noteOnePage(parent, f, c); err != nil {
+			return err
+		}
+		return giveUp()
 	}
 	over := c.over(s.now())
 	initial := c.head == "" && c.target == ""
@@ -302,14 +315,30 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 			continue
 		}
 		if !incomplete && len(releases) == 0 {
-			return finish()
+			if atHead && c.head != "" {
+				// It had releases before: a failure that looks like an answer.
+				_ = save(safeReason(core.ErrSourceUnavailable), false)
+				return core.ErrSourceUnavailable
+			}
+			return ended()
 		}
 
 		if offset > 0 && size > 1 && s.sameAgain(f.ID, expected, before, releases) || offset > 0 && size > 1 &&
 			(releases[0].ID == c.head || headPage.tail != "" && feedIndex(releases, c.head) >= 0) {
 			// The newest release again, so many places further back, or the page before:
 			// this indexer has no older ones, and what a gap has lost it can't give any more.
+			if reached {
+				return finish()
+			}
+			if e = s.noteOnePage(parent, f, c); e != nil {
+				return e
+			}
 			return giveUp()
+		}
+		if offset > 0 && !f.SinglePage {
+			if e = s.hasOlderPages(parent, f); e != nil {
+				return e
+			}
 		}
 		before = releases
 		oldPage := true
@@ -330,6 +359,11 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 			}
 		}
 		eligible := feedCategories(f, releases)
+		if last := cmp.Or(c.target, c.head); !reached && last != "" && feedIndex(releases, last) < 0 {
+			if reached, e = s.reachesBack(ctx, f, c, releases, len(releases) >= size); e != nil {
+				return e
+			}
+		}
 		if e = s.retainFeed(ctx, f, eligible); e != nil {
 			return e
 		}
@@ -392,9 +426,11 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 				}
 			}
 		}
-		if feedIndex(releases, c.target) >= 0 || len(releases) < size || oldPage ||
-			(offset > 0 && pastGap) || (initial && c.target == "") || f.SinglePage {
+		if feedIndex(releases, c.target) >= 0 || oldPage || (offset > 0 && pastGap) || (initial && c.target == "") {
 			return finish()
+		}
+		if len(releases) < size || s.hasOnePage(ctx, f) {
+			return ended()
 		}
 		rejoined := false
 		if i := feedIndex(releases, c.bridge); i >= 0 {

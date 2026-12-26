@@ -90,7 +90,7 @@ func (s *Service) feedGap(ctx context.Context, input discoverySnapshot, kind cor
 	if skipped := readStamp(ctx, s.db, feedSkippedKey+string(kind)); input.now.Sub(skipped) < feedGapWindow {
 		gap.skipped, gap.from, ok = skipped, readStamp(ctx, s.db, feedSkippedFromKey+string(kind)), true
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT source_id,generation,catchup_started FROM availability_feeds WHERE gap<>0 AND catchup_started>0 AND catchup_started<=?
+	rows, err := s.db.QueryContext(ctx, `SELECT source_id,generation,CASE WHEN synced_at>0 THEN synced_at ELSE catchup_started END FROM availability_feeds WHERE gap<>0 AND catchup_started>0 AND catchup_started<=?
  AND (catchup_target<>? OR catchup_bridge<>'')`, input.now.Add(-feedGapRest).Unix(), bootstrapTarget)
 	if err != nil {
 		return feedGap{}, false, err

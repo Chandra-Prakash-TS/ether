@@ -29,8 +29,10 @@ type episodeServer struct {
 	// newestOnly answers every page with the newest one.
 	newestOnly bool
 	down       error // what its feed answers instead
-	answer     map[string]error
-	checks     int
+	// nothingBehind gives nothing behind the newest page.
+	nothingBehind bool
+	answer        map[string]error
+	checks        int
 	// unfed servers have a source that can only be searched.
 	unfed    bool
 	limit    int // requests a day; Ether takes a tenth
@@ -48,6 +50,9 @@ func (x *episodeServer) Recent(_ context.Context, _ string, offset, limit int) (
 	}
 	if x.newestOnly {
 		offset = 0
+	}
+	if x.nothingBehind && offset > 0 {
+		return nil, nil
 	}
 	var out []core.Release
 	for i := len(x.posts) - 1 - offset; i >= 0 && len(out) < limit; i-- {

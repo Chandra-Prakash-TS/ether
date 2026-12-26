@@ -215,6 +215,9 @@ func pollInterval(f core.ReleaseFeed, budgets config.Availability) time.Duration
 
 func headPollInterval(f core.ReleaseFeed, budgets config.Availability, st feedState, now time.Time) time.Duration {
 	interval := pollInterval(f, budgets)
+	if st.onePage {
+		interval = onePageInterval(f, budgets)
+	}
 	if f.DailyFeedLimit > 0 && !f.UnlimitedDailyLimit && (st.lastNew == 0 || now.Sub(time.Unix(st.lastNew, 0)) >= 2*time.Hour) {
 		interval = max(interval, time.Hour)
 	}

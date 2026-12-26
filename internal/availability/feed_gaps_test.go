@@ -130,6 +130,8 @@ type postingFeed struct {
 	asked    map[string]int // by day
 	shifts   int            // so many places its older pages move with every request
 	lastPage int            // beyond this offset it gives the same page again
+	// nothingBehind gives nothing behind the newest page.
+	nothingBehind bool
 }
 
 func newPostingFeed(start time.Time, days, perDay int) *postingFeed {
@@ -154,6 +156,9 @@ func (f *postingFeed) Recent(ctx context.Context, id string, offset, limit int) 
 	f.asked[day]++
 	if offset > 0 && f.shifts > 0 {
 		offset = max(0, offset+(f.asked[day]%3-1)*f.shifts)
+	}
+	if f.nothingBehind && offset > 0 {
+		return nil, nil
 	}
 	if f.lastPage > 0 {
 		offset = min(offset, f.lastPage)

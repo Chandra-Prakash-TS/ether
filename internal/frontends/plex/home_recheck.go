@@ -316,6 +316,9 @@ const (
 	// On a slow disk that is hundreds of reads right after a start. What was not told by
 	// then stays as it is this once, and a new screen is built behind it.
 	homeTitlesTime = 500 * time.Millisecond
+	// homeRowsAtOnce is how many rows of a saved screen are checked together. What has been
+	// checked can be shown when the time is over.
+	homeRowsAtOnce = 3
 	// homeUnchecked is how long nobody asks whether the titles are still there,
 	// for a viewer who may see them all.
 	homeUnchecked = 6 * time.Hour
@@ -347,6 +350,10 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 		// Nobody sees more than they may because a disk is slow. The check goes on
 		// beside the build of the new screen, which is always the longer of the two.
 		var cancel context.CancelFunc
+		if e.saved {
+			// It ends before the request does. The rest is for the answer.
+			whole -= min(homeCutBefore, whole/4)
+		}
 		ctx, cancel = context.WithTimeout(r.Context(), whole)
 		defer cancel()
 	}
@@ -396,6 +403,9 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 	if !ok {
 		return nil
 	}
+	if cut.short {
+		ctx = liveCtx // the time of the check is over, and there is a little left
+	}
 	if slices.Contains(changed, "layout") && savesHome(e.route) {
 		// The owner may have taken rows off it, or changed what they show.
 		if off, rows := s.offLayout(ctx, pr, e), cut.rows; len(off) > 0 {
@@ -439,7 +449,7 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 			return rows != nil && rows(id) || slices.ContainsFunc(replaced, func(of func(string) bool) bool { return of(id) })
 		}
 	}
-	shown := &homeEntry{untold: cut.untold, body: e.body, gz: e.gz, offset: e.offset, total: e.total, partial: e.partial || missing,
+	shown := &homeEntry{untold: cut.untold, body: e.body, gz: e.gz, offset: e.offset, total: e.total, partial: e.partial || missing || cut.short,
 		impressions: e.impressions, warm: e.warm, section: e.section}
 	if len(cut.cards) == 0 && cut.rows == nil {
 		return shown
@@ -494,7 +504,10 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 	var ended []homeAiring
 	var read bool
 	airingsCtx := ctx
-	airings.Go(func() { ended, read = s.airingsOver(airingsCtx, pr.User, e.shows.live) })
+	airings.Go(func() {
+		ended, read = s.airingsOver(airingsCtx, pr.User, e.shows.live)
+		read = read && airingsCtx.Err() == nil
+	})
 	defer airings.Wait()
 	if !limited {
 		var cancel context.CancelFunc
@@ -505,7 +518,8 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 	case limited:
 		var allowed map[frontend.RatingKey]bool
 		var err error
-		titles.Go(func() { allowed, err = s.allowedHomeTitles(ctx, pr, e.shows.titles) })
+		var late []string
+		titles.Go(func() { allowed, late, err = s.checkedHomeTitles(ctx, pr, e) })
 		var collections errgroup.Group
 		collections.SetLimit(4)
 		theirs := make(map[frontend.RatingKey]*bool, len(e.shows.collections))
@@ -518,7 +532,7 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 				if c, there := headers[key]; there {
 					read = &c
 				}
-				*ok = s.allowedCollection(ctx, pr.User, key, name, read)
+				*ok = s.allowedCollection(ctx, pr.User, key, name, read) && ctx.Err() == nil
 				return nil
 			})
 		}
@@ -526,6 +540,9 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 		_ = collections.Wait()
 		if err != nil {
 			return unread(err)
+		}
+		for _, id := range late {
+			rows[id] = true
 		}
 		for _, key := range e.shows.titles {
 			if !allowed[key] {
@@ -586,10 +603,14 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 	if !read && (limited || old) {
 		ended = e.shows.live
 	}
+	// What could not be asked in time goes.
+	cut.short = limited && e.saved && errors.Is(ctx.Err(), context.DeadlineExceeded)
 	for _, airing := range ended {
 		switch {
 		case airing.card != "":
 			cards[airing.card] = true
+		case cut.short && airing.row != "":
+			rows[airing.row] = true
 		case limited:
 			return unread(nil)
 		}
@@ -598,8 +619,88 @@ func (s *Server) cutNow(ctx context.Context, pr *Request, e *homeEntry, limited,
 	if len(rows) > 0 {
 		cut.rows = func(id string) bool { return rows[id] }
 	}
-	s.log.DebugContext(ctx, "stored Plex Home was checked", "cards", len(cards), "rows", len(rows), "over", len(ended))
-	return cut, read && len(ended) > 0, !limited || ctx.Err() == nil
+	s.log.DebugContext(ctx, "stored Plex Home was checked", "cards", len(cards), "rows", len(rows), "over", len(ended), "in time", !cut.short)
+	return cut, read && len(ended) > 0, !limited || cut.short || ctx.Err() == nil
+}
+
+// checkedHomeTitles is allowedHomeTitles for a stored screen. One of before the start is
+// checked from its first row on, because nothing of it is in memory yet: the rows whose
+// titles could not all be asked for in time are late, and what is not in allowed was not
+// asked for or is not for this viewer. It is an error when no row was.
+func (s *Server) checkedHomeTitles(ctx context.Context, pr *Request, e *homeEntry) (allowed map[frontend.RatingKey]bool, late []string, err error) {
+	var rows []homeRowTitles
+	if e.saved {
+		if rows, err = e.shows.byRow(e.body, pr.Format); err != nil {
+			return nil, nil, err
+		}
+	}
+	if len(rows) <= homeRowsAtOnce {
+		allowed, err = s.allowedHomeTitles(ctx, pr, e.shows.titles)
+		return allowed, nil, err
+	}
+	allowed = map[frontend.RatingKey]bool{}
+	asked := map[frontend.RatingKey]bool{}
+	for from := 0; from < len(rows); from += homeRowsAtOnce {
+		var keys []frontend.RatingKey
+		for _, row := range rows[from:min(from+homeRowsAtOnce, len(rows))] {
+			for _, key := range row.titles {
+				if !asked[key] {
+					asked[key] = true
+					keys = append(keys, key)
+				}
+			}
+		}
+		if len(keys) == 0 {
+			continue
+		}
+		theirs, err := s.allowedHomeTitles(ctx, pr, keys)
+		if err = errors.Join(err, ctx.Err()); err != nil {
+			if from == 0 || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, nil, err
+			}
+			for _, row := range rows[from:] {
+				late = append(late, row.id)
+			}
+			break
+		}
+		maps.Copy(allowed, theirs)
+	}
+	return allowed, late, nil
+}
+
+// homeRowTitles are the titles that a row shows, or that its name may tell.
+type homeRowTitles struct {
+	id     string
+	titles []frontend.RatingKey
+}
+
+// byRow sorts the titles by the rows of the screen, in their order.
+func (h *homeShows) byRow(body []byte, format model.Format) (rows []homeRowTitles, err error) {
+	of, named := map[string][]frontend.RatingKey{}, map[string][]frontend.RatingKey{}
+	for _, key := range h.titles {
+		for _, card := range h.cards[key] {
+			of[card] = append(of[card], key)
+		}
+		for _, id := range h.named[key] {
+			named[id] = append(named[id], key)
+		}
+	}
+	encoded, err := encodedRows(body, format)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range encoded {
+		cards, err := rowCards(row.raw, format)
+		if err != nil {
+			return nil, err
+		}
+		titles := slices.Clone(named[row.id])
+		for _, card := range cards {
+			titles = append(titles, of[card]...)
+		}
+		rows = append(rows, homeRowTitles{row.id, titles})
+	}
+	return rows, nil
 }
 
 // airingsOver returns the airings that are over, or that the viewer may not see

@@ -81,6 +81,8 @@ const (
 	lockForWorker // the node's worker lease has a pool of its own
 )
 
+// Nothing asks for a second place for work while it holds one: three that did could wait
+// for each other for good.
 const (
 	lockPlacesAll  = 4
 	lockPlacesWork = lockPlacesAll - 1 // for work behind the scenes and Homes

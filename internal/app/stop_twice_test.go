@@ -17,7 +17,8 @@ import (
 
 // A film's last position and its end are stored, and the answer is lost because the
 // database goes away just then: the server does them once more. The film is seen once,
-// and stands in the history once.
+// and stands in the history once. Some apps' row there comes later than this looks: then
+// its key, the play's own number, keeps it single.
 func TestAPositionStoredTwiceCountsOnce(t *testing.T) {
 	for _, app := range []core.Protocol{"plex", "jellyfin", "emby", "silo", "vela"} {
 		t.Run(string(app), func(t *testing.T) {

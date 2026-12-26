@@ -2,8 +2,10 @@ package startup
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -49,9 +51,23 @@ func saves(r *http.Request) bool {
 	return true
 }
 
-// repeatable reports a save that may be done twice: the position of a play.
+// repeatBody is how large the body of a position may be to be kept and sent again. Those
+// of all apps are far smaller.
+const repeatBody = 64 << 10
+
+// repeatable reports a save that may be done twice: the position of a play, and its end.
 func repeatable(r *http.Request) bool {
-	return r.Method == http.MethodGet && (r.URL.Path == "/:/timeline" || r.URL.Path == "/:/progress")
+	path := strings.ToLower(r.URL.Path)
+	switch r.Method {
+	case http.MethodGet: // Plex
+		return path == "/:/timeline" || path == "/:/progress"
+	case http.MethodPost:
+		return r.ContentLength >= 0 && r.ContentLength <= repeatBody &&
+			(strings.HasSuffix(path, "/sessions/playing/progress") || strings.HasSuffix(path, "/sessions/playing/stopped") || // Jellyfin, Emby
+				strings.Contains(path, "/api/v2/playback/") && strings.HasSuffix(path, "/progress") || // Silo
+				strings.Contains(path, "/sessions/") && strings.HasSuffix(path, "/observations")) // Vela
+	}
+	return false
 }
 
 // await keeps a save until the database is back, for saveWait at most, and reports
@@ -123,7 +139,18 @@ func (d *DatabaseOutage) Serve(next http.Handler, w http.ResponseWriter, r *http
 	if save {
 		d.await(r.Context(), saveWait)
 	}
-	for again := repeatable(r); ; again = false {
+	again := repeatable(r)
+	var body []byte
+	if again && r.Method == http.MethodPost {
+		var err error
+		if body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, repeatBody)); err != nil {
+			return // its app has gone
+		}
+	}
+	for ; ; again = false {
+		if body != nil {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
 		online := d.online.Load()
 		if online == nil {
 			writeDatabaseUnavailable(w, consoleAPI)
@@ -131,9 +158,11 @@ func (d *DatabaseOutage) Serve(next http.Handler, w http.ResponseWriter, r *http
 		}
 		ctx, cancel := context.WithCancel(r.Context())
 		lost := cancel
+		var waited atomic.Bool
 		if save {
 			lost = func() {
-				if !d.await(ctx, saveWait) {
+				if !d.await(ctx, saveWait) && ctx.Err() == nil {
+					waited.Store(true)
 					cancel()
 				}
 			}
@@ -143,12 +172,16 @@ func (d *DatabaseOutage) Serve(next http.Handler, w http.ResponseWriter, r *http
 		next.ServeHTTP(response, r.WithContext(ctx))
 		stop()
 		cancel()
-		if response.repeat && r.Context().Err() == nil {
-			d.await(r.Context(), saveWait)
-			continue
-		}
 		if !response.started && online.Err() != nil {
-			response.WriteHeader(http.StatusServiceUnavailable)
+			response.WriteHeader(http.StatusServiceUnavailable) // it ended without a word
+		}
+		if response.repeat && r.Context().Err() == nil {
+			// It can have waited saveWait until it was cancelled. It doesn't wait again then:
+			// an answer takes saveWait at most, and what the handler takes.
+			if !waited.Load() {
+				d.await(r.Context(), saveWait)
+			}
+			continue
 		}
 		return
 	}

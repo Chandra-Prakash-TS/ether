@@ -2,8 +2,10 @@ package startup
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -31,6 +33,11 @@ func TestASaveWaitsForTheDatabase(t *testing.T) {
 		{"a setting that it leaves for good", "PUT", "/ether/api/settings", 0, time.Second, 0, 503, 503, 4 * time.Second, 1},
 		{"a position that it leaves", "GET", "/:/timeline", 0, time.Second, 9 * time.Second, 500, 200, 13 * time.Second, 2},
 		{"a position whose viewer couldn't be read", "GET", "/:/timeline", 0, time.Second, 3 * time.Second, 401, 200, 8 * time.Second, 2},
+		{"a position that it leaves for good", "GET", "/:/timeline", 0, time.Second, 0, 500, 503, 4*time.Second + saveWait, 1},
+		{"a position whose handler ends without a word", "GET", "/:/timeline", 0, time.Second, 3 * time.Second, -1, 200, 8 * time.Second, 2},
+		{"the end of a film in Jellyfin", "POST", "/Sessions/Playing/Stopped", 0, time.Second, 3 * time.Second, 500, 200, 8 * time.Second, 2},
+		{"a position in Emby", "POST", "/emby/Sessions/Playing/Progress", 0, time.Second, 3 * time.Second, 500, 200, 8 * time.Second, 2},
+		{"a position in Silo", "POST", "/silo/api/v2/playback/one/progress", 0, time.Second, 3 * time.Second, 500, 200, 8 * time.Second, 2},
 		{"a title marked as seen isn't done twice", "GET", "/:/scrobble", 0, time.Second, 3 * time.Second, 500, 503, 4 * time.Second, 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -40,10 +47,16 @@ func TestASaveWaitsForTheDatabase(t *testing.T) {
 				gate.Open(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					online := outage.online.Load()
 					runs++
+					if body, _ := io.ReadAll(r.Body); r.Method == "POST" && string(body) != "at 12:00" {
+						t.Errorf("time %d it comes with %q", runs, body)
+					}
 					select {
 					case <-time.After(4 * time.Second):
 					case <-r.Context().Done():
 						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					if online.Err() != nil && tt.fails < 0 {
 						return
 					}
 					if online.Err() != nil && tt.fails != 0 {
@@ -64,7 +77,7 @@ func TestASaveWaitsForTheDatabase(t *testing.T) {
 				})
 				time.Sleep(tt.sent)
 				answer, began := httptest.NewRecorder(), time.Now()
-				gate.ServeHTTP(answer, httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, nil))
+				gate.ServeHTTP(answer, httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, strings.NewReader("at 12:00")))
 				want := tt.took
 				if tt.sent > 0 && tt.code == http.StatusOK {
 					want = tt.back - tt.sent + 4*time.Second

@@ -1876,7 +1876,8 @@ new releases and upcoming titles. Settings apply without a restart.
 off by default. When enabled, a season that has already started can list unaired
 episodes with known air dates.
 They show an **Unaired** label and the scheduled date in their description, with
-no playable media. Unknown dates and wholly future seasons stay hidden. Autoplay,
+no playable media. Aired episodes that no playable copy has been found for are
+listed in the same way then; with the option off they stay hidden until there is one. Unknown dates and wholly future seasons stay hidden. Autoplay,
 Continue Watching and alternate episode-order lists keep their released episodes.
 Turning the option off removes access to these placeholders and their artwork.
 **Show upcoming movies**, also off by default, lists movies before their release date.

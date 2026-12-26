@@ -29,6 +29,78 @@ func (i begunIdentity) GrantScopeCurrent(ctx context.Context, _ string, _ core.D
 	return i.ResolveFunc(ctx, "")
 }
 
+// mountApps serves every app to viewer. What it returns asks one of them.
+func mountApps(t *testing.T, a *App, viewer *core.User) func(app, method, path, body string) (int, string) {
+	t.Helper()
+	ctx := t.Context()
+	signedIn := begunIdentity{frontendtest.Identity{
+		ResolveFunc: func(context.Context, string) (*core.User, error) { return viewer, nil },
+		ResolveDeviceFunc: func(context.Context, string, core.Device) (*core.User, time.Time, error) {
+			return viewer, time.Time{}, nil
+		},
+	}}
+	apps := map[string]http.Handler{"plex": a.Handler()}
+	for app, f := range map[core.Protocol]frontend.Frontend{
+		"jellyfin": mediabrowser.Jellyfin{MachineID: "begun"}, "emby": mediabrowser.Emby{MachineID: "begun"},
+		"silo": silo.Frontend{MachineID: "begun"}, "vela": vela.Frontend{DB: a.db, ReplayKey: make([]byte, 32)},
+	} {
+		exp, err := a.newSurfaceExperience(app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inst, err := f.Mount(ctx, frontend.Host{Identity: signedIn, Sessions: frontendtest.Sessions{}, Experience: exp})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = inst.Close(context.Background()) })
+		apps[string(app)] = inst.Handler()
+	}
+	return func(app, method, path, body string) (int, string) {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
+		for k, v := range map[string]string{"Accept": "application/json", "Content-Type": "application/json", "Idempotency-Key": fmt.Sprint(time.Now().UnixNano()), "X-Plex-Token": "test-owner",
+			"Authorization": "Bearer fixture", "X-Emby-Token": "fixture", "X-Emby-Device-Id": "begun", "X-Vela-Device-Id": "begun", "X-Silo-Device-Id": "begun", "X-Plex-Client-Identifier": "begun"} {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		apps[app].ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+}
+
+// idNamed is the ID of the first item of that name in an answer.
+func idNamed(t *testing.T, body, name string) string {
+	t.Helper()
+	var v any
+	_ = json.Unmarshal([]byte(body), &v)
+	found := ""
+	var walk func(any)
+	walk = func(x any) {
+		switch y := x.(type) {
+		case []any:
+			for _, z := range y {
+				walk(z)
+			}
+		case map[string]any:
+			if y["title"] == name || y["Name"] == name || y["name"] == name {
+				for _, field := range []string{"Id", "id"} {
+					if s, ok := y[field].(string); ok && found == "" {
+						found = s
+					}
+				}
+			}
+			for _, z := range y {
+				walk(z)
+			}
+		}
+	}
+	walk(v)
+	if found == "" {
+		t.Fatalf("%s is not in %.300s", name, body)
+	}
+	return found
+}
+
 // An episode that waits for a copy stays in its place for whoever has begun it, and
 // every page they open still opens: a check that knows less than the list refuses the
 // whole page.
@@ -105,73 +177,16 @@ func testBegunWaitingEpisode(t *testing.T, later bool) {
 		begin()
 	}
 	a.publishLibrarySections()
-	signedIn := begunIdentity{frontendtest.Identity{
-		ResolveFunc: func(context.Context, string) (*core.User, error) { return viewer, nil },
-		ResolveDeviceFunc: func(context.Context, string, core.Device) (*core.User, time.Time, error) {
-			return viewer, time.Time{}, nil
-		},
-	}}
-	apps := map[string]http.Handler{"plex": a.Handler()}
-	for app, f := range map[core.Protocol]frontend.Frontend{
-		"jellyfin": mediabrowser.Jellyfin{MachineID: "begun"}, "emby": mediabrowser.Emby{MachineID: "begun"},
-		"silo": silo.Frontend{MachineID: "begun"}, "vela": vela.Frontend{DB: a.db, ReplayKey: make([]byte, 32)},
-	} {
-		exp, err := a.newSurfaceExperience(app)
-		if err != nil {
-			t.Fatal(err)
-		}
-		inst, err := f.Mount(ctx, frontend.Host{Identity: signedIn, Sessions: frontendtest.Sessions{}, Experience: exp})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = inst.Close(context.Background()) })
-		apps[string(app)] = inst.Handler()
-	}
+	ask := mountApps(t, a, viewer)
 	read := func(app, method, path, body string) string {
 		t.Helper()
-		r := httptest.NewRequest(method, path, strings.NewReader(body)).WithContext(ctx)
-		for k, v := range map[string]string{"Accept": "application/json", "Content-Type": "application/json", "Idempotency-Key": fmt.Sprint(time.Now().UnixNano()), "X-Plex-Token": "test-owner",
-			"Authorization": "Bearer fixture", "X-Emby-Token": "fixture", "X-Emby-Device-Id": "begun", "X-Vela-Device-Id": "begun", "X-Silo-Device-Id": "begun", "X-Plex-Client-Identifier": "begun"} {
-			r.Header.Set(k, v)
+		code, answer := ask(app, method, path, body)
+		if code != 200 {
+			t.Errorf("%s %s: %d %.300s", app, path, code, answer)
 		}
-		w := httptest.NewRecorder()
-		apps[app].ServeHTTP(w, r)
-		if w.Code != 200 {
-			t.Errorf("%s %s: %d %.300s", app, path, w.Code, w.Body)
-		}
-		return w.Body.String()
+		return answer
 	}
-	idOf := func(body, name string) string {
-		t.Helper()
-		var v any
-		_ = json.Unmarshal([]byte(body), &v)
-		found := ""
-		var walk func(any)
-		walk = func(x any) {
-			switch y := x.(type) {
-			case []any:
-				for _, z := range y {
-					walk(z)
-				}
-			case map[string]any:
-				if y["title"] == name || y["Name"] == name || y["name"] == name {
-					for _, field := range []string{"Id", "id"} {
-						if s, ok := y[field].(string); ok && found == "" {
-							found = s
-						}
-					}
-				}
-				for _, z := range y {
-					walk(z)
-				}
-			}
-		}
-		walk(v)
-		if found == "" {
-			t.Fatalf("%s is not in %.300s", name, body)
-		}
-		return found
-	}
+	idOf := func(body, name string) string { t.Helper(); return idNamed(t, body, name) }
 	series := map[string]string{}
 	for _, app := range []string{"jellyfin", "emby"} {
 		series[app] = idOf(read(app, "GET", "/Items?Recursive=true&IncludeItemTypes=Series&Limit=5", ""), show.Title)

@@ -1262,6 +1262,7 @@ func itemQuery(r *http.Request) frontend.ItemQuery {
 			q.Watched = &played
 		}
 	}
+	q.NoPlaceholders = !queryBool(r, "IsMissing", true) || !queryBool(r, "IsVirtualUnaired", true)
 	q.Favorite = favoriteFilter(r)
 	q.ProviderIDs, q.FilterByProviderIDs = parseAnyProviderIDEquals(route.Query(r.URL.Query(), "AnyProviderIdEquals"))
 	return q

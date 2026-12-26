@@ -355,7 +355,8 @@ func (s *Service) indexedParentEpisodes(ctx context.Context, v *core.User, paren
 		parent.EpisodeOrder.Source != "" && (parent.EpisodeOrder.Source != core.MetadataTMDB || parent.EpisodeOrder.Kind != core.OrderAired) {
 		return core.Page{}, false, nil
 	}
-	if parent.Type == core.TypeSeason && s.d.GatedEpisodes != nil && episodePlaceholderQuery(parent, q) {
+	if parent.Type == core.TypeSeason && s.d.GatedEpisodes != nil && episodePlaceholderQuery(parent, q) &&
+		(s.d.UpcomingEpisodesEnabled == nil || s.d.UpcomingEpisodesEnabled()) {
 		// A season view needs its waiting episodes before sorting and paging.
 		return core.Page{}, false, nil
 	}

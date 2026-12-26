@@ -661,6 +661,8 @@ type ItemQuery struct {
 	Recursive           bool
 	Season              *int // Optional presented season number.
 	RegularEpisodesOnly bool // Exclude episodes in the presented Specials season.
+	// NoPlaceholders leaves out the episodes that are only announced or wait for a copy.
+	NoPlaceholders      bool
 	CollectionKey       core.RatingKey
 	CollectionSortTerms []core.BrowseSortTerm
 	Filter              core.Filter

@@ -51,6 +51,11 @@ func (c *Catalog) indexedEpisodeReleaseWindow(ctx context.Context, q core.Browse
 		dated, undated := consoleSeekRange{predicate: " AND e.released_ts<>0"}, consoleSeekRange{predicate: " AND e.released_ts=0"}
 		return c.readEpisodeRanges(ctx, "catalog_titles e", where, args, episodeDateOrder(q.Desc), []consoleSeekRange{dated, undated}, offset, limit, false)
 	}
+	if store.DialectOf(c.db) == store.SQLite && q.Desc && q.Filter.EpisodeShowKey == 0 && q.Filter.EpisodeSeasonKey == 0 {
+		if hint := c.indexedBy("catalog_titles_episode_date_desc"); hint != "" {
+			return c.datedEpisodeWindow(ctx, hint, where, args, order, offset, limit)
+		}
+	}
 	return c.indexedEpisodeWindow(ctx, episodeParentOrderIndex(q.Filter, index), where, args, order, offset, limit)
 }
 
@@ -77,6 +82,22 @@ func (c *Catalog) firstEpisodesByDate(ctx context.Context, q core.BrowseQuery, o
 		" LIMIT " + strconv.Itoa(max(most, 2*(offset+limit))) + ") e"
 	items, err = c.readEpisodeRanges(ctx, from, where, args, order, []consoleSeekRange{{}}, offset, limit, false)
 	return items, len(items) == limit, err
+}
+
+// datedEpisodeWindow is the release order from an index on the date alone, which has the
+// episodes without one between the others: they are read apart. The index of
+// the other direction, read backwards, begins with them.
+func (c *Catalog) datedEpisodeWindow(ctx context.Context, hint, where string, args []any, order string, offset, limit int) ([]core.Title, error) {
+	var parts []string
+	var bind []any
+	for _, dated := range []string{"e.released_ts<>0", "e.released_ts=0"} {
+		_, dates, _ := strings.Cut(order, ", ") // within a part the first term is the same
+		parts = append(parts, "SELECT * FROM (SELECT e.key,e.released_ts FROM catalog_titles e"+hint+" WHERE "+where+" AND "+dated+" ORDER BY "+dates+" LIMIT ?)")
+		bind = append(append(bind, args...), offset+limit)
+	}
+	query := "SELECT " + prefixedCols("e") + " FROM (SELECT e.key FROM (" + strings.Join(parts, " UNION ALL ") + ") e ORDER BY " + order +
+		" LIMIT ? OFFSET ?) keys CROSS JOIN catalog_titles e WHERE e.key=keys.key ORDER BY " + order
+	return c.queryPagedTitles(ctx, query, append(bind, limit, offset)...)
 }
 
 var episodeScopedOrders = []struct{ index, columns string }{

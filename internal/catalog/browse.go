@@ -557,7 +557,9 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 	order := browseOrder(q)
 	indexedRelease := false
 	if indexedClientPage && keysetHint == "" {
-		if index, releaseOrder := plexReleasePageOrder(q); index != "" {
+		// The latest first, without a date last: SQLite's index has the earliest first,
+		// and read backwards those without a date come first. releasePage has another.
+		if index, releaseOrder := plexReleasePageOrder(q); index != "" && (!q.Desc || store.DialectOf(c.db) == store.Postgres) {
 			keysetHint, order = c.indexedBy(index), releaseOrder
 			indexedRelease = true
 		}

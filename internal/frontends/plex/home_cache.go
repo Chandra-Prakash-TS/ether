@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strconv"
@@ -952,14 +953,24 @@ func (s *Server) refreshHome(key string) {
 	defer c.leave(flight)
 	clock := newHomeClock(cancel)
 	defer clock.stop()
+	var work homeResult
+	defer func() {
+		if v := recover(); v != nil { // it would end the server
+			work.err = fmt.Errorf("panic: %v", v)
+			s.log.Error("Plex Home build panicked", "route", entry.route, "panic", v, "stack", string(debug.Stack()))
+		}
+		s.tellHomeFailed(key, &work, clock)
+	}()
 	ctx = context.WithValue(ctx, homeStepsKey{}, &homeSteps{c: c, work: flight, clock: clock})
 	pr := FromContext(ctx)
 	rev, ok, err := s.homePageRevision(ctx, pr.User)
 	if !ok || err != nil {
+		work.err = err
 		return
 	}
 	entry.hard = s.homeResponseStamps(ctx, pr, rev, entry.route)
-	s.homePass(ctx, entry, rev).submitRatings()
+	work = s.homePass(ctx, entry, rev)
+	work.submitRatings()
 }
 
 // storedHomeContext is ctx as a request for this screen by pr has it.

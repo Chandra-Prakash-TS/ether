@@ -1,9 +1,11 @@
 package plex
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -571,6 +573,55 @@ func TestFailedOrClosedHomeBuildEnds(t *testing.T) {
 		h.srv.Close()
 		if waited := time.Since(start); waited != 0 || h.building.Load() != 0 {
 			t.Errorf("Close waited %s for a build, %d still count", waited, h.building.Load())
+		}
+	})
+}
+
+// A Home that can't be built anew is shown as it was, also when what fails is behind the
+// answer. The log says so each time, with the reason and whose it is, but not when nobody
+// wants the new one any more.
+func TestLogTellsOfAHomeThatCannotBeBuiltAnew(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHomeBuildFixture(t)
+		var log bytes.Buffer
+		h.srv.log = slog.New(slog.NewTextHandler(&log, nil))
+		lines := func() int {
+			homeQuiet(h.srv)
+			synctest.Wait()
+			return strings.Count(log.String(), "a new Plex Home could not be built")
+		}
+		h.get(t, 15*time.Second)
+		h.fail = true
+		for opened := 1; opened <= 3; opened++ {
+			time.Sleep(time.Hour)
+			if got, _ := h.get(t, 15*time.Second); got != 1 || lines() != opened {
+				t.Fatalf("opening %d shows build %d, %d lines: %s", opened, got, lines(), log.String())
+			}
+		}
+		for _, want := range []string{"level=ERROR", "broken row", "viewer=1", "age=3h", "route=hubs/promoted"} {
+			if !strings.Contains(log.String(), want) {
+				t.Errorf("the log lacks %q: %s", want, log.String())
+			}
+		}
+		h.fail, h.takes = false, time.Hour
+		time.Sleep(time.Hour)
+		h.getOnce(t, 15*time.Second)
+		if h.srv.Close(); lines() != 3 {
+			t.Errorf("the end of the server is told as a failure: %s", log.String())
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		h := newHomeBuildFixture(t)
+		defer h.srv.Close()
+		var log bytes.Buffer
+		h.srv.log = slog.New(slog.NewTextHandler(&log, nil))
+		h.get(t, 15*time.Second)
+		h.takes = time.Hour
+		time.Sleep(time.Hour)
+		h.getOnce(t, 15*time.Second)
+		homeQuiet(h.srv)
+		if !strings.Contains(log.String(), "it was not done after 5m0s") {
+			t.Errorf("a build that never ends is not told: %s", log.String())
 		}
 	})
 }

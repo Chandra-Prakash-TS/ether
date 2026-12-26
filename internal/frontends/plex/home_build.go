@@ -858,10 +858,12 @@ type homeClock struct {
 	since time.Time
 	timer *time.Timer
 	end   context.CancelFunc
+	ended atomic.Bool
 }
 
 func newHomeClock(end context.CancelFunc) *homeClock {
-	k := &homeClock{left: homeBuildCeiling, end: end}
+	k := &homeClock{left: homeBuildCeiling}
+	k.end = func() { k.ended.Store(true); end() }
 	k.run()
 	return k
 }
@@ -1096,6 +1098,7 @@ func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntr
 	defer release()
 	clock := newHomeClock(work.cancel)
 	defer clock.stop()
+	defer func() { s.tellHomeFailed(entry.key, &work.homeResult, clock) }()
 	begun := time.Now()
 	first := &homeSteps{c: c, work: work, clock: clock, started: begun, end: c.cutAt(work, begun)}
 	result := s.homePass(context.WithValue(ctx, homeStepsKey{}, first), entry, rev)
@@ -1115,6 +1118,31 @@ func (s *Server) runHomeWork(ctx context.Context, work *homeWork, entry homeEntr
 	ctx = context.WithValue(ctx, homeStepsKey{}, &homeSteps{c: c, work: work, clock: clock})
 	homeStep(ctx) // those who got the first rows may be gone
 	work.homeResult = s.homePass(ctx, entry, rev)
+}
+
+// tellHomeFailed logs that a new screen could not be built while an older one is shown in
+// its place. Nobody would see that otherwise, and the older one stays until a build
+// succeeds. An error that comes again and again is among the owner's problems, too.
+func (s *Server) tellHomeFailed(key string, work *homeResult, clock *homeClock) {
+	err := errors.Join(work.err, work.b.err)
+	switch {
+	case err == nil || work.revoked || s.ctx.Err() != nil:
+		return
+	case clock != nil && clock.ended.Load():
+		err = fmt.Errorf("it was not done after %s", homeBuildCeiling)
+	case errors.Is(err, context.Canceled):
+		return // nobody wants it any more
+	}
+	c := s.homeCache()
+	c.mu.Lock()
+	last := c.entries[key]
+	if last == nil || last.outcome != homeComplete {
+		c.mu.Unlock()
+		return
+	}
+	viewer := last.pr.User.ID
+	c.mu.Unlock()
+	s.log.Error("a new Plex Home could not be built, the last one is shown", "route", last.route, "viewer", viewer, "age", time.Since(last.builtAt).Round(time.Second), "err", err)
 }
 
 // homePass builds the screen once, and stores it if it is whole.

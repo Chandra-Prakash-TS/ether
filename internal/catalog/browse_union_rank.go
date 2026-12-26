@@ -49,6 +49,19 @@ func (p titleUnionPlan) walksIndexes() bool {
 	return slices.ContainsFunc(p.nativeRanks, func(rank titleUnionSource) bool { return rank.order != "" })
 }
 
+// onlyType is the type of all titles of the list, or empty when it can hold both.
+func (p titleUnionPlan) onlyType() core.MediaType {
+	var only core.MediaType
+	for i, scope := range p.scopes.scopes {
+		if typ := scope.filter.Type; typ == "" || i > 0 && typ != only {
+			return ""
+		} else {
+			only = typ
+		}
+	}
+	return only
+}
+
 func newTitleUnionPlan(catalogue core.TitleBrowseRank, plugins []core.TitleBrowseRank) titleUnionPlan {
 	p := titleUnionPlan{sources: make([]titleUnionSource, 0, len(plugins)+1), hasPlugins: len(plugins) > 0}
 	if catalogue.SQL != "" {
@@ -387,7 +400,7 @@ func (c *Catalog) readTitleUnionPage(ctx context.Context, q core.BrowseQuery, pl
 			}
 			if !exact {
 				all, current, ok := c.itemTotals.Exact(ctx, plan.totalKey, plan.totalState, q.Offset == 0, func(ctx context.Context) (int, error) {
-					return c.countTitleUnion(ctx, plan)
+					return c.countTitleUnion(core.WithoutBoundedItemTotals(ctx), plan)
 				})
 				if ok {
 					total, known, exact = all, true, current
@@ -410,7 +423,7 @@ func (c *Catalog) readTitleUnionPage(ctx context.Context, q core.BrowseQuery, pl
 			return core.Page{}, err
 		}
 		if !exact {
-			total = c.itemPageTotal(ctx, "", total, known, q.Offset, q.Limit, len(rows))
+			total = c.itemPageTotal(ctx, plan.onlyType(), total, known, q.Offset, q.Limit, len(rows))
 			exact = !q.NoTotal && len(rows) > 0 && len(rows) <= q.Limit
 			rows = rows[:min(q.Limit, len(rows))]
 		}

@@ -137,6 +137,59 @@ func TestACountUpToTheCapTakesNoPage(t *testing.T) {
 	}
 }
 
+// What a viewer hasn't watched is the library less the few that they have. Counted
+// title by title it takes so long on a large library that the first page went out with
+// the number of all films and series together.
+func TestUnwatchedTitlesAreCountedFromTheWatchedOnes(t *testing.T) {
+	c := newChunkTestCatalog(t)
+	keepUnionPages(t, c)
+	manyTitles(t, c, 100, 1500, 1400)
+	const watched = 7
+	for i := range watched {
+		for _, key := range []core.RatingKey{core.MovieKey(int64(100 + i)), core.ShowKey(int64(1600 + i))} {
+			if _, err := c.db.ExecContext(t.Context(), `INSERT INTO state_watch(user_id,rating_key,view_count,last_viewed_at) VALUES(1,?,1,1)`, key); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	yes := true
+	owner := core.WithFirstPageItemTotal(core.WithBoundedItemTotals(core.WithCatalogViewer(t.Context(), &core.User{ID: 1, IsOwner: true})))
+	for typ, all := range map[core.MediaType]int{core.TypeMovie: 1500, core.TypeShow: 1400} {
+		f := core.Filter{Type: typ, Group: &core.FilterGroup{UserID: 1, Unwatched: &yes}}
+		for name, read := range map[string]func(context.Context, core.BrowseQuery) (core.Page, error){
+			"library": func(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+				q.Filter = f
+				return c.Browse(ctx, q)
+			},
+			"all libraries": func(ctx context.Context, q core.BrowseQuery) (core.Page, error) {
+				return c.BrowseCachedTitleUnion(ctx, q, []core.Filter{f})
+			},
+		} {
+			q := core.BrowseQuery{Sort: core.SortTitle, Limit: 50}
+			// Before anybody has counted it the page tells how many there are at most.
+			c.itemTotals = itemtotal.Kept{Patience: time.Nanosecond}
+			free := holdCounts(t, c, name+string(typ))
+			if page, err := read(owner, q); err != nil || page.Total < all-watched || page.Total > all {
+				t.Errorf("%s of %s: %d at first, want no more than the %d there are, %v", typ, name, page.Total, all, err)
+			}
+			free()
+			c.itemTotals = itemtotal.Kept{Patience: time.Hour}
+			measured, stats := store.WithQueryStats(owner)
+			page, err := read(measured, q)
+			if err != nil || page.Total != all-watched {
+				t.Errorf("%s of %s: %d unwatched, want %d, %v", typ, name, page.Total, all-watched, err)
+			}
+			quick := false
+			for _, stmt := range stats.Statements() {
+				quick = quick || strings.HasPrefix(stmt.SQL, "SELECT COUNT(*) FROM catalog_titles t WHERE t.key IN (")
+			}
+			if !quick {
+				t.Errorf("%s of %s: every title was looked at", typ, name)
+			}
+		}
+	}
+}
+
 // All films of the server, with files of one's own among them: a film that is in both
 // libraries counts once.
 func TestAllFilmsWithOwnFilesTellTheirExactTotalAtOnce(t *testing.T) {

@@ -274,6 +274,38 @@ func (ix *Index) commitState(ctx context.Context, state State, more func(*sql.Tx
 	return nil
 }
 
+// Rewind makes the file ask for the changes from an earlier position again.
+// Reading a title twice changes nothing.
+func (ix *Index) Rewind(ctx context.Context, applied int64) error {
+	ix.write.Lock()
+	defer ix.write.Unlock()
+	if applied >= ix.state.Applied {
+		return nil
+	}
+	state := ix.state
+	state.Applied, state.Saved = applied, min(state.Saved, applied)
+	return ix.commitState(ctx, state, nil)
+}
+
+// SeriesNames returns the names of the film series in the file.
+func (ix *Index) SeriesNames(ctx context.Context) (map[int64]string, error) {
+	rows, err := ix.db.QueryContext(ctx, `SELECT -key,names FROM titles WHERE key<0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		names[id] = name
+	}
+	return names, rows.Err()
+}
+
 // Fill fills an empty file from a database that has the word state.Word and
 // whose journal stands at state.Applied. next returns the titles after a key, in key order,
 // and none at the end; a file that is not Ready afterwards is no use.

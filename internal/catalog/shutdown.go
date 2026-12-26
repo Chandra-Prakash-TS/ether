@@ -79,4 +79,5 @@ func (c *Catalog) Close() {
 		<-idle
 	}
 	c.personPopularity.close()
+	c.closeSearchFile()
 }

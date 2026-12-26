@@ -255,6 +255,7 @@ type Catalog struct {
 	localMediaNodeID      string
 	ownerCollectionLabels bool
 	commonWordTitles      int // see minCommonWordTitles
+	searchFile            searchFile
 	libraryMembership     libraryMembershipCache
 	networkPresenceMemo   networkPresenceCache
 	playbackPins          atomic.Pointer[func(core.RatingKey) bool]

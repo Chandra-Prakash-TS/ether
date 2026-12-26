@@ -406,3 +406,116 @@ func (e busyExperience) BatchTitles(ctx context.Context, v *frontend.Viewer, key
 	}
 	return e.batchExperience.BatchTitles(ctx, v, keys)
 }
+
+// Right after a start the titles of a row come from the disk one by one. An app that asks
+// for the first twelve of a long row waits for those and no others.
+func TestARowFromBeforeAStartReadsNoMoreThanItIsAskedFor(t *testing.T) {
+	for _, protocol := range []string{"jellyfin", "emby"} {
+		t.Run(protocol, func(t *testing.T) {
+			var keys []frontend.RatingKey
+			for n := range 45 {
+				keys = append(keys, frontend.RatingKey(100+n))
+			}
+			var read []frontend.RatingKey
+			var stuck, counts atomic.Bool // the disk gives no more than the first few
+			started := make(chan struct{})
+			exp := leftExperience{Experience: frontendtest.Experience{
+				RowsFunc: func(ctx context.Context, _ frontend.RowRequest) ([]frontend.Row, error) {
+					select { // Home is still being made
+					case <-started:
+					case <-ctx.Done():
+					}
+					return nil, context.Canceled
+				},
+				UserDataFunc: func(context.Context, *frontend.Viewer, []frontend.RatingKey) (map[frontend.RatingKey]frontend.WatchStatus, error) {
+					return map[frontend.RatingKey]frontend.WatchStatus{}, nil
+				},
+			}, batch: func(ctx context.Context, asked []frontend.RatingKey) (out []frontend.Title, _ error) {
+				if stuck.Load() && len(read) > 0 {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				read = append(read, asked...)
+				if _, ok := core.CardCountsUntil(ctx); ok {
+					counts.Store(true)
+				}
+				for _, key := range asked {
+					if key != 101 { // they may not see it any more
+						out = append(out, frontend.Title{Key: key, Type: "movie", Title: fmt.Sprint("Film ", key)})
+					}
+				}
+				return out, nil
+			}}
+			number := personalViewNumber(1, "home.trending")
+			parent, err := ids.GUID(ids.View, number)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := encodeShelves([]personalShelf{{number: number, wireID: parent, name: "Trending Now", kind: "movies", count: 45, keys: keys}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			host := frontend.Host{Experience: exp, Sessions: frontendtest.Sessions{}, PersonalHomes: savedLists{saved},
+				Identity: frontendtest.Identity{ResolveFunc: func(context.Context, string) (*frontend.Viewer, error) {
+					return &frontend.Viewer{ID: 1, Username: "ada"}, nil
+				}}}
+			var inst frontend.Instance
+			if protocol == "emby" {
+				inst, err = (Emby{MachineID: "test"}).Mount(t.Context(), host)
+			} else {
+				inst, err = (Jellyfin{MachineID: "test"}).Mount(t.Context(), host)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inst.Close(context.Background())
+			defer close(started)
+			get := func(ctx context.Context, path string) (names []string) {
+				w := httptest.NewRecorder()
+				r := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
+				r.Header.Set("X-Emby-Token", "grant")
+				r.Header.Set("X-Emby-Device-Id", "living-room")
+				inst.Handler().ServeHTTP(w, r)
+				if !strings.HasPrefix(path, "/Items/Latest") {
+					return nil
+				}
+				var page []struct{ Name string }
+				if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+					t.Fatalf("%d %s: %v", w.Code, w.Body.String(), err)
+				}
+				for _, item := range page {
+					names = append(names, item.Name)
+				}
+				return names
+			}
+			get(t.Context(), "/UserViews")
+			read = nil // the list has looked whether the row still has any
+			names := get(t.Context(), "/Items/Latest?ParentId="+parent+"&Limit=12")
+			if len(names) != 12 || names[0] != "Film 100" || names[1] != "Film 102" || names[11] != "Film 112" {
+				t.Errorf("the first twelve: %q", names)
+			}
+			if len(read) > 16 {
+				t.Errorf("read %d titles for a row of twelve", len(read))
+			}
+			read = nil
+			stuck.Store(true)
+			short, stop := context.WithTimeout(t.Context(), leftTitlesSpare+500*time.Millisecond)
+			defer stop()
+			if names := get(short, "/Items/Latest?ParentId="+parent+"&Limit=12"); len(names) != 3 {
+				t.Errorf("what is there when the time is up: %q", names)
+			}
+			if !counts.Load() {
+				t.Error("the row waits for the numbers of its series until it is refused")
+			}
+		})
+	}
+}
+
+type leftExperience struct {
+	frontendtest.Experience
+	batch func(context.Context, []frontend.RatingKey) ([]frontend.Title, error)
+}
+
+func (e leftExperience) BatchTitles(ctx context.Context, _ *frontend.Viewer, keys []frontend.RatingKey) ([]frontend.Title, error) {
+	return e.batch(ctx, keys)
+}

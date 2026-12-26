@@ -260,8 +260,9 @@ func (c *personalIdentityCache) putLoadedLocked(key string, slot personalIdentit
 }
 
 // leftPersonalShelf is a row that Home had a moment ago or has not finished yet, with what
-// the viewer may see of it now. The app that asks for it has its name from there.
-func (i *instance) leftPersonalShelf(ctx context.Context, v *frontend.Viewer, dev frontend.Device, number int64) (personalShelf, bool) {
+// the viewer may see of it now. The app that asks for it has its name from there. It has the
+// first most titles, or all of them when most is 0.
+func (i *instance) leftPersonalShelf(ctx context.Context, v *frontend.Viewer, dev frontend.Device, number int64, most int) (personalShelf, bool) {
 	reader, ok := i.host.Experience.(frontend.TitleBatchReader)
 	if v == nil || !ok {
 		return personalShelf{}, false
@@ -285,18 +286,57 @@ func (i *instance) leftPersonalShelf(ctx context.Context, v *frontend.Viewer, de
 	if len(left.shelf.keys) == 0 {
 		return personalShelf{}, false
 	}
-	titles, err := reader.BatchTitles(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(ctx)), v, left.shelf.keys)
+	titles, err := leftTitles(frontend.WithPublishedAvailability(i.host.Experience.NoProviderWait(ctx)), reader, v, left.shelf.keys, most)
 	if err != nil || len(titles) == 0 {
 		return personalShelf{}, false
 	}
 	shelf := left.shelf
-	for _, wanted := range left.shelf.keys {
-		if n := slices.IndexFunc(titles, func(t frontend.Title) bool { return t.Key == wanted }); n >= 0 {
-			shelf.titles = append(shelf.titles, titles[n])
-		}
+	shelf.titles, shelf.count = titles, len(titles)
+	return shelf, true
+}
+
+const (
+	// leftTitlesAtOnce is how many titles of such a row are read together: few enough that
+	// a slow disk gets through them in a moment.
+	leftTitlesAtOnce = 4
+	// rowCountsPatience is how long an opened row waits for the numbers of its series.
+	rowCountsPatience = 3 * time.Second
+	// leftTitlesSpare is what the rest of the page has of the request's time.
+	leftTitlesSpare = 3 * time.Second
+)
+
+// leftTitles reads the first most titles that the viewer may see. After a start they come
+// from the disk one by one, so nothing is read that the app didn't ask for, and what is
+// there when the time is up goes out: a row is never refused for its last titles.
+func leftTitles(ctx context.Context, reader frontend.TitleBatchReader, v *frontend.Viewer, keys []frontend.RatingKey, most int) ([]frontend.Title, error) {
+	atOnce := leftTitlesAtOnce
+	if most <= 0 {
+		most, atOnce = len(keys), len(keys)
 	}
-	shelf.count = len(shelf.titles)
-	return shelf, shelf.count > 0
+	var titles []frontend.Title
+	for len(keys) > 0 && len(titles) < most {
+		n := min(len(keys), atOnce)
+		read, stop := ctx, context.CancelFunc(func() {})
+		if end, ok := ctx.Deadline(); ok && len(titles) > 0 {
+			read, stop = context.WithDeadline(ctx, end.Add(-leftTitlesSpare))
+		}
+		part, err := reader.BatchTitles(read, v, keys[:n])
+		late := read.Err() != nil && ctx.Err() == nil
+		stop()
+		if err != nil {
+			if late {
+				break
+			}
+			return nil, err
+		}
+		for _, wanted := range keys[:n] {
+			if at := slices.IndexFunc(part, func(t frontend.Title) bool { return t.Key == wanted }); at >= 0 {
+				titles = append(titles, part[at])
+			}
+		}
+		keys = keys[n:]
+	}
+	return titles[:min(len(titles), most)], nil
 }
 
 type personalCredit struct {
@@ -1220,6 +1260,12 @@ func mayReuseStalePersonalFolders(v *frontend.Viewer) bool {
 // answers from the titles of the last one, and a folder without any waits for
 // the build: an empty page would tell the client the folder has nothing in it.
 func (i *instance) personalByNumber(r *http.Request, v *frontend.Viewer, number int64) (personalShelf, bool) {
+	return i.personalByNumberUpTo(r, v, number, 0)
+}
+
+// personalByNumberUpTo is personalByNumber for a page that needs no more than the first most
+// titles, nor how many there are. The folder may have more.
+func (i *instance) personalByNumberUpTo(r *http.Request, v *frontend.Viewer, number int64, most int) (personalShelf, bool) {
 	read := func(ctx context.Context, wait time.Duration) (shelf personalShelf, found, current bool) {
 		shelves := i.loadedPersonalShelvesWithin(ctx, v, device(r), wait)
 		current = shelves != nil
@@ -1231,7 +1277,7 @@ func (i *instance) personalByNumber(r *http.Request, v *frontend.Viewer, number 
 	}
 	shelf, found, current := read(r.Context(), personalConfigurationWait)
 	if !found {
-		if left, ok := i.leftPersonalShelf(r.Context(), v, device(r), number); ok {
+		if left, ok := i.leftPersonalShelf(r.Context(), v, device(r), number, most); ok {
 			return left, true
 		}
 	}
@@ -1255,7 +1301,7 @@ func (i *instance) personalByNumber(r *http.Request, v *frontend.Viewer, number 
 	if end, _ := ctx.Deadline(); err == nil && !found && !current && i.awaitUnfinishedShelves(ctx, v, device(r), end) {
 		// It is in the list from before the start, and the viewer's own rows are on their way.
 		if shelf, found, _ = read(ctx, 0); !found {
-			shelf, found = i.leftPersonalShelf(ctx, v, device(r), number)
+			shelf, found = i.leftPersonalShelf(ctx, v, device(r), number, most)
 		}
 	}
 	return shelf, found && err == nil
@@ -1996,7 +2042,14 @@ func (i *instance) writePersonalItems(w http.ResponseWriter, r *http.Request, v 
 }
 
 func (i *instance) writePersonalActivity(w http.ResponseWriter, r *http.Request, v *frontend.Viewer, number int64, latest bool, offset, limit int) {
-	shelf, ok := i.personalByNumber(r, v, number)
+	most := 0
+	if latest {
+		most = offset + limit // it says nothing of a total, and asks for no kind of title
+	}
+	if !frontend.FullHomeBuild(r.Context()) { // a Home is kept, and has them
+		r = r.WithContext(frontend.WithCardCounts(r.Context(), rowCountsPatience))
+	}
+	shelf, ok := i.personalByNumberUpTo(r, v, number, most)
 	if !ok {
 		// Personal shelves follow this viewer's rows, so a view id from an
 		// earlier /UserViews can be gone by the time a client asks for its

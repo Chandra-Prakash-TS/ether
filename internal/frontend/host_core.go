@@ -629,6 +629,11 @@ func WithBoundedItemTotals(ctx context.Context) context.Context {
 	return core.WithBoundedItemTotals(ctx)
 }
 
+// WithCardCounts marks a list whose series may go out without their numbers of episodes.
+func WithCardCounts(ctx context.Context, patience time.Duration) context.Context {
+	return core.WithCardCounts(ctx, patience)
+}
+
 // UnwatchedCountsUntil tells how long a list waits for its numbers of unwatched episodes.
 func UnwatchedCountsUntil(ctx context.Context) (time.Time, bool) {
 	return core.UnwatchedCountsUntil(ctx)

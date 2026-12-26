@@ -82,6 +82,17 @@ func TestPluginPagesFollowTheSharesLabels(t *testing.T) {
 		if viewer == nil {
 			t.Fatal("no viewer")
 		}
+		var genres []string
+		buckets, err := svc.LibraryFacetBuckets(ctx, viewer, device, view, "genre")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, bucket := range buckets {
+			genres = append(genres, bucket.Label)
+		}
+		if !slices.Equal(genres, tc.shows) {
+			t.Errorf("%s: the genres are %q, want those of %q", tc.filter, genres, tc.shows)
+		}
 		for level, want := range map[string][]string{"show": tc.shows, "season": tc.seasons, "episode": tc.episodes} {
 			names := func(ctx context.Context, limit int) []string {
 				page, err := svc.LibraryItems(ctx, viewer, device, view, frontend.ItemQuery{Level: level, Sort: core.SortTitle, Limit: limit})

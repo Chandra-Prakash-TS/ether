@@ -323,7 +323,10 @@ func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePoli
 	// A plugin projection has no TMDB collection name. Plex labels can
 	// still resolve through owner tags and shared owner collections.
 	if viewer.UseOwnerTags {
-		ownerKey := ""
+		ownerKey, labelled := "", []string{key}
+		if labelKey != key {
+			labelled = append(labelled, labelKey) // a tag counts on the title and on its show
+		}
 		if viewer.UseOwnerCollectionLabels {
 			ownerKey = labelKey
 		}
@@ -336,7 +339,7 @@ func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePoli
 			if len(part.values) == 0 {
 				continue
 			}
-			match, bind := sharefilter.CollectionLabelPredicateSQL(d, "''", ownerKey, part.values, part.deny, key)
+			match, bind := sharefilter.CollectionLabelPredicateSQL(d, "''", ownerKey, part.values, part.deny, labelled...)
 			conds = append(conds, match)
 			args = append(args, bind...)
 		}
@@ -349,7 +352,7 @@ func pluginSharePredicates(d store.Dialect, viewer libraryfilter.PluginTitlePoli
 			if len(part.values) == 0 {
 				continue
 			}
-			match, bind := sharefilter.OwnerTagMatchSQL([]string{key}, part.values)
+			match, bind := sharefilter.OwnerTagMatchSQL(labelled, part.values)
 			if part.deny {
 				match = "NOT " + match
 			}

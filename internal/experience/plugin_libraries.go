@@ -1782,7 +1782,22 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 	sqlCtx := s.pluginProjectedBrowseContext(ctx, v, lib, q)
 	// Fast O(limit) keyset path when the store applies every predicate in
 	// SQL, viewer predicates included (pluginBrowseQuery folded them in).
-	if sqlQ, ok := s.pluginBrowseQuery(sqlCtx, v, lib, q); ok && q.Limit > 0 {
+	sqlQ, inSQL := s.pluginBrowseQuery(sqlCtx, v, lib, q)
+	nearest := 0 // up to this offset the pages before it are read instead of counted
+	if !inSQL && q.Limit > 0 && !q.SeekOnly && q.PluginScanLimit == 0 {
+		// A share limited to a label, or a rule of the viewer's own. The store mostly knows
+		// them all as one condition; without it every item is built and judged below.
+		if scoped, compiled, err := s.pluginViewerPredicate(ctx, v, lib, q); compiled && err == nil {
+			split := q
+			if split.PluginTitleFilter == nil {
+				split.PluginTitleFilter, split.Filter = core.SplitPluginTitleFilter(split.Filter)
+			}
+			if sqlQ, inSQL = s.pluginBrowseQuery(scoped, v, lib, split); inSQL {
+				sqlCtx, nearest = scoped, 5_000
+			}
+		}
+	}
+	if inSQL && q.Limit > 0 {
 		ctx, q = sqlCtx, sqlQ
 		viewerID := int64(0)
 		if v != nil {
@@ -1810,7 +1825,7 @@ func (s *Service) readPluginLibraryIndexedItems(ctx context.Context, v *core.Use
 			stepQ.NoTotal = true
 			stepQ.CheapTotal = false
 			skipper, _ := s.d.PluginLibraries.(PluginBrowseSkipper)
-			if skipper != nil && curOffset < offset {
+			if skipper != nil && offset-curOffset > nearest {
 				next, skipped, ok, err := skipper.SkipBrowse(ctx, lib, stepQ, cursor, offset-curOffset)
 				if err != nil {
 					return core.Page{}, err

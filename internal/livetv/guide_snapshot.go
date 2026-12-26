@@ -313,6 +313,42 @@ func (s *Service) noteVirtualGuideDemand(id string, timeline bool) {
 	}
 }
 
+// noteLineupDemand is noteVirtualGuideDemand for all own channels of cs at once. The
+// guide worker takes away the guides that nobody asked for: if it woke after the first
+// of them, the others' could be gone before this reader came to them. So a reader says
+// what it reads before it looks which guides are there.
+func (s *Service) noteLineupDemand(cs []Channel) {
+	now, wake := s.o.Now(), false
+	s.virtualGuide.mu.Lock()
+	if s.virtualGuide.channelDemand == nil {
+		s.virtualGuide.channelDemand = make(map[string]time.Time)
+	}
+	for _, c := range cs {
+		if c.Kind == "virtual" && c.Enabled {
+			last := s.virtualGuide.channelDemand[c.ID]
+			wake = wake || last.IsZero() || now.Sub(last) >= virtualGuideIdleWindow
+			s.virtualGuide.channelDemand[c.ID], s.virtualGuide.lastDemand = now, now
+		}
+	}
+	s.virtualGuide.mu.Unlock()
+	if wake {
+		s.wakeVirtualGuide()
+		s.wakePersonalLoop()
+	}
+}
+
+// withGuides are those of cs whose guide is there and up to date.
+func (s *Service) withGuides(cs []Channel, epoch int64) (out []Channel) {
+	s.virtualGuide.mu.RLock()
+	defer s.virtualGuide.mu.RUnlock()
+	for _, c := range cs {
+		if e := s.virtualGuide.entries[c.ID]; e != nil && e.epoch == epoch && e.revision == s.virtualGuide.revision {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func (s *Service) evictIdleVirtualGuide(now time.Time) bool {
 	if s.hasLiveActivity() {
 		return false
@@ -894,9 +930,15 @@ func (s *Service) withWarmVirtual(ctx context.Context, cs []Channel) (context.Co
 			return ctx, nil, err
 		}
 	}
-	now := s.o.Now()
+	now, ahead := s.o.Now(), nobodyThere(ctx)
 	if s.serviceContext() != nil {
 		s.evictIdleVirtualGuide(now)
+		if ahead {
+			// Nobody has asked yet: only guides that are there stay.
+			s.noteLineupDemand(s.withGuides(cs, epoch))
+		} else {
+			s.noteLineupDemand(cs)
+		}
 	}
 	s.virtualGuide.mu.RLock()
 	revision := s.virtualGuide.revision
@@ -923,14 +965,8 @@ func (s *Service) withWarmVirtual(ctx context.Context, cs []Channel) (context.Co
 	}
 	if s.serviceContext() != nil {
 		compiled := &guideCompileCache{}
-		ahead := nobodyThere(ctx)
 		for _, c := range missing {
 			s.startChannelPrep(c, epoch, revision, now, compiled, ahead)
-		}
-		for _, c := range cs {
-			if c.Kind == "virtual" && c.Enabled && (ready[c.ID] || !ahead) {
-				s.noteVirtualGuideDemand(c.ID, false)
-			}
 		}
 	} else if len(missing) > 0 {
 		s.wakeVirtualGuide()
@@ -961,6 +997,7 @@ func (s *Service) withVirtualGuide(ctx context.Context, cs []Channel) (context.C
 	now := s.o.Now()
 	if s.serviceContext() != nil {
 		s.evictIdleVirtualGuide(now)
+		s.noteLineupDemand(cs)
 	}
 	s.virtualGuide.mu.RLock()
 	var missing []Channel
@@ -980,11 +1017,6 @@ func (s *Service) withVirtualGuide(ctx context.Context, cs []Channel) (context.C
 	}
 	s.virtualGuide.mu.RUnlock()
 	if s.serviceContext() != nil {
-		for _, c := range cs {
-			if c.Kind == "virtual" && c.Enabled {
-				s.noteVirtualGuideDemand(c.ID, false)
-			}
-		}
 		if !ready && len(missing) > 0 {
 			if err := s.prepareVirtualChannels(ctx, missing, epoch, now); err != nil && (!core.GuideInTime(ctx) || ctx.Err() != nil) {
 				return ctx, err

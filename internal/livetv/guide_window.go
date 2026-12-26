@@ -334,14 +334,10 @@ func (s *Service) GuideWindowForChannels(ctx context.Context, u *core.User, from
 	var virtualPreparing bool
 	var unplanned map[string]bool
 	if len(virtualChannels) > 0 {
-		virtualEntries = s.guideWindowVirtualEntries(virtualChannels, epoch)
 		// The existing demand-driven maintenance loop publishes the shared
 		// guide. Window reads never wait for it or build a multi-day schedule.
-		for _, c := range virtualChannels {
-			if c.Enabled {
-				s.noteVirtualGuideDemand(c.ID, false)
-			}
-		}
+		s.noteLineupDemand(virtualChannels)
+		virtualEntries = s.guideWindowVirtualEntries(virtualChannels, epoch)
 		if len(s.wantPersonal(ctx, u, virtualChannels)) > 0 {
 			unplanned = s.personalMissing(ctx, u, virtualChannels)
 		}

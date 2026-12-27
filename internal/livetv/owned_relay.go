@@ -407,6 +407,7 @@ func (p *relayProducer) adoptRelay(id string, hls core.HLSSession, cancel contex
 	p.openedMedia, p.droppedSkewed = false, 0
 	p.startedAt = time.Now()
 	p.tl.producerStarted(p.startedAt)
+	p.tl.setPicture(info, dec)
 	p.updateOutputDeadline(info, dec, retainCopyInput)
 	origin := &localRelayOrigin{hls: hls, name: id}
 	if p.ingest.origin == nil {

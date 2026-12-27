@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,8 +18,10 @@ import (
 type waitingServer struct {
 	*Service
 	marks *state.State
-	now   time.Time
+	clock atomic.Int64 // Unix seconds; the pushes behind the answer read it too
 }
+
+func (x *waitingServer) now() time.Time { return time.Unix(x.clock.Load(), 0).UTC() }
 
 func newWaitingServer(t *testing.T, trakt Source) *waitingServer {
 	t.Helper()
@@ -27,15 +30,16 @@ func newWaitingServer(t *testing.T, trakt Source) *waitingServer {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	x := &waitingServer{marks: state.New(db, state.Options{PendingSQLite: true}), now: time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)}
+	x := &waitingServer{marks: state.New(db, state.Options{PendingSQLite: true})}
+	x.clock.Store(time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC).Unix())
 	t.Cleanup(func() { _ = x.marks.Close(context.Background()) })
 	titles := fakeCatalog{titles: map[core.RatingKey]core.Title{}}
 	for n := range int64(12) {
-		film := core.Title{Key: core.MovieKey(n + 1), Type: core.TypeMovie, Title: fmt.Sprint("Harbour ", n+1), Year: 2020, Released: x.now.AddDate(-1, 0, 0)}
-		show := core.Title{Key: core.ShowKey(n + 1), Type: core.TypeShow, Title: fmt.Sprint("Quarry ", n+1), Year: 2020, Released: x.now.AddDate(-1, 0, 0)}
+		film := core.Title{Key: core.MovieKey(n + 1), Type: core.TypeMovie, Title: fmt.Sprint("Harbour ", n+1), Year: 2020, Released: x.now().AddDate(-1, 0, 0)}
+		show := core.Title{Key: core.ShowKey(n + 1), Type: core.TypeShow, Title: fmt.Sprint("Quarry ", n+1), Year: 2020, Released: x.now().AddDate(-1, 0, 0)}
 		titles.titles[film.Key], titles.titles[show.Key] = film, show
 	}
-	x.Service = New(db, Options{Waiting: x.marks, Catalog: titles, Trakt: trakt, Now: func() time.Time { return x.now },
+	x.Service = New(db, Options{Waiting: x.marks, Catalog: titles, Trakt: trakt, Now: x.now,
 		Allowed: func(context.Context, *core.User, *core.Title) bool { return true }})
 	if err := x.SaveSettings(t.Context(), Settings{Enabled: true, Trakt: trakt != nil, CheckHours: 6}); err != nil {
 		t.Fatal(err)
@@ -45,7 +49,7 @@ func newWaitingServer(t *testing.T, trakt Source) *waitingServer {
 
 func (x *waitingServer) set(t *testing.T, key core.RatingKey, on bool) MutationResult {
 	t.Helper()
-	x.now = x.now.Add(time.Minute)
+	x.clock.Add(60)
 	result, err := x.Mutate(t.Context(), &core.User{ID: 1}, key, on, MembershipWrite)
 	if err != nil || result.Saved != on {
 		t.Fatalf("%s %t: %+v, %v", key, on, result, err)
@@ -87,7 +91,7 @@ func TestAWatchlistThatWaitsIsShown(t *testing.T) {
 		x.set(t, show(n+1), true)
 	}
 	// Two came from an account elsewhere, and one of them is there to be played.
-	if err := x.replace(ctx, viewer, "trakt", []core.Title{{Key: film(8), Type: core.TypeMovie, Title: "Harbour 8", Released: x.now.AddDate(-1, 0, 0)}, {Key: film(9), Type: core.TypeMovie, Title: "Harbour 9", Released: x.now.AddDate(-1, 0, 0)}}); err != nil {
+	if err := x.replace(ctx, viewer, "trakt", []core.Title{{Key: film(8), Type: core.TypeMovie, Title: "Harbour 8", Released: x.now().AddDate(-1, 0, 0)}, {Key: film(9), Type: core.TypeMovie, Title: "Harbour 9", Released: x.now().AddDate(-1, 0, 0)}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := x.db.ExecContext(ctx, `UPDATE watchlist_items SET available=5,checked=7 WHERE item_key IN (?,?)`, film(8), show(2)); err != nil {

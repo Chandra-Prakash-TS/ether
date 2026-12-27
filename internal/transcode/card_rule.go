@@ -63,15 +63,20 @@ func namesEncoder(spec runSpec, stderr string) bool {
 const toneStepFallback = "hardware tone mapping failed; the processor does this step"
 
 // toneStepFailed reports a run that ended because the card could not take the HDR
-// out of the picture.
+// out of the picture, or could not make it smaller for the processor to do so.
 func toneStepFailed(args []string, stderr string) bool {
 	graph := filterGraph(args)
-	if !hardwareToneGraph(videoPlan{graph: graph, inputArgs: args}) {
+	var step []string
+	switch {
+	case hardwareToneGraph(videoPlan{graph: graph, inputArgs: args}):
+		step = []string{"tonemap_", "libplacebo", "vulkan", "vk_error", "radv/amdgpu", "opencl", "cl_platform", "hdr tone", "support hdr"}
+		if strings.Contains(graph, "tonemap=1") {
+			step = append(step, "vpp_qsv")
+		}
+	case strings.Contains(graph, "scale_vaapi=") && strings.Contains(graph, "tonemapx="):
+		step = []string{"scale_vaapi"}
+	default:
 		return false
-	}
-	step := []string{"tonemap_", "libplacebo", "vulkan", "vk_error", "radv/amdgpu", "opencl", "cl_platform", "hdr tone", "support hdr"}
-	if strings.Contains(graph, "tonemap=1") {
-		step = append(step, "vpp_qsv")
 	}
 	// Only errors among the last lines say why the run ended. ffmpeg also prints
 	// warnings, and a run may end hours after one for quite another reason.

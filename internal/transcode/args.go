@@ -2163,9 +2163,11 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 		}
 		if decodeOK {
 			inputArgs = append(inputArgs, "-hwaccel", "vaapi", "-hwaccel_device", vaapiDeviceName)
-			if choice := s.vaapiToneDecision; choice != nil && choice.Route == "cpu" && choice.cpuScale &&
-				!gpuOff && !dv5 && !burn && !s.Accel.NoGPUScale && pic.scaling &&
-				pic.w > 0 && pic.h > 0 && pic.w <= v.Width && pic.h <= v.Height {
+			if pic.tonemap && !pic.tenBit && s.Features.hasFilter("tonemapx") && s.Features.hasFilter("scale_vaapi") &&
+				!s.Features.softwareToneMapOnly && !gpuOff && !dv5 && !burn && !v.Interlaced && s.PictureCrop == nil &&
+				!s.Accel.NoGPUScale && pic.scaling && pic.w > 0 && pic.h > 0 && pic.w <= v.Width && pic.h <= v.Height {
+				// The processor takes the HDR out. The card makes the picture
+				// smaller first, so that only the small one is copied and worked on.
 				inputArgs = append(inputArgs, "-hwaccel_output_format", "vaapi")
 				chain = append(chain, vaapiToneScaleDownload(pic.w, pic.h)...)
 				if pic.setSAR != "" {

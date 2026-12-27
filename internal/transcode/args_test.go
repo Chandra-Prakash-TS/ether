@@ -296,13 +296,21 @@ func TestBuildArgsVAAPI(t *testing.T) {
 	args := buildArgs(s)
 	mustContain(t, args, "-vaapi_device /dev/dri/renderD129 -filter_hw_device vaapi0 -hwaccel vaapi -hwaccel_device vaapi0 -hwaccel_output_format vaapi",
 		"scale_vaapi=w=1920:h=1080:format=p010le,tonemap_vaapi=format=nv12:t=bt709:m=bt709:p=bt709", "-c:v h264_vaapi", "-rc_mode VBR")
-	s.Features.filters["tonemapx"] = true
-	s.vaapiToneDecision = &VAAPIToneDecision{Route: "cpu", cpuScale: true}
+	// A card that can't take the HDR out makes the picture smaller for the processor.
+	s.Features.filters["tonemapx"], s.Features.filters["scale_vaapi"] = true, true
+	s.Features.vaapiToneMap = func(vaapiToneKey) vaapiToneMethod { return "" }
 	args = buildArgs(s)
 	mustContain(t, args, "-hwaccel_output_format vaapi",
 		"scale_vaapi=w=1920:h=1080:format=p010le,hwdownload,format=p010le,format=yuv420p10le,tonemapx=",
 		"format=nv12,hwupload", "-c:v h264_vaapi")
 	mustNotContain(t, args, "scale=1920:1080", "tonemap_vaapi=")
+	if !toneStepFailed(args, "[Parsed_scale_vaapi_0 @ 0x1] Failed to create processing pipeline config: 12") {
+		t.Error("the stream doesn't go on without the card's scaling when that fails")
+	}
+	s.Features.softwareToneMapOnly = true // it failed for this stream
+	args = buildArgs(s)
+	mustContain(t, args, "[0:0]scale=1920:1080,format=yuv420p10le,tonemapx=", "-hwaccel vaapi", "-c:v h264_vaapi")
+	mustNotContain(t, args, "scale_vaapi=")
 	// Bitmap burn scales on the GPU, overlays in software and uploads again.
 	pgs := mustParse(t, "mkv_pgs.json")
 	o := allow()

@@ -121,6 +121,9 @@ type relayProducer struct {
 	// their length (run loop only).
 	badSegments int
 	badMedia    time.Duration
+	// overlong is set when a cut outlasted the target for a player that takes
+	// none of those (run loop only).
+	overlong bool
 	// reformat holds the source's new format when copy output stopped
 	// matching its own PMT; the producer reopens on the new format.
 	reformat      *mediaFormat
@@ -220,6 +223,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 		}
 	}
 	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst}
+	tl.leavesStill.Store(leavesStillPlaylist(caps))
 	p.updateOutputDeadline(info, dec)
 	p.bind(ss)
 	tl.producing = p.producing.Load
@@ -675,6 +679,7 @@ const producerHangs = 30 * time.Second
 func (p *relayProducer) copyFits(parts []*ownedSegment) bool {
 	p.mu.Lock()
 	copyMode := p.dec.VideoCopy
+	convertible := !p.escalated && !p.copyFirst
 	cut := p.cut
 	p.mu.Unlock()
 	if !copyMode {
@@ -687,6 +692,10 @@ func (p *relayProducer) copyFits(parts []*ownedSegment) bool {
 	h, _ := p.s.inputHealth(p.sess.Load())
 	if target, fits := p.tl.fitRelayCut(longest, max(relayCopyCadence(h, longest), hlsCopyTarget(h, cut))); !fits {
 		p.log.Info("owned relay copy cut is longer than the playlist target", "duration", longest, "target", target)
+		if p.tl.leavesStill.Load() && convertible {
+			p.overlong = true
+			return false
+		}
 		return longest <= relayCopyTargetLimit
 	}
 	return true
@@ -891,8 +900,10 @@ func (p *relayProducer) run(ctx context.Context) {
 		skewSlack := time.Duration(droppedSkewed) * max(cut, 2*time.Second)
 		starveLimit := producerHangs
 		hedgeDelay := max(cut, 2*time.Second) + time.Second + skewSlack
-		if started {
+		if started && !p.tl.leavesStill.Load() {
 			// Its viewers have a picture, or had one.
+		} else if started && !cold {
+			starveLimit = lastDur + time.Second
 		} else if cold {
 			starveLimit = max(relayStartWait, 2*cut+2*time.Second) + skewSlack
 			if copyMode && healthy {
@@ -938,6 +949,11 @@ func (p *relayProducer) run(ctx context.Context) {
 			if p.churn(now) {
 				p.wantSteady(ctx, "format")
 			}
+		case started && p.tl.leavesStill.Load() && copyMode && !p.copyFirst && !escalated && !h.silent() &&
+			(p.overlong || starvedFor > starveLimit):
+			// This player does not wait for a late keyframe.
+			p.overlong = false
+			p.escalate(ctx, "the player leaves a playlist that stands still")
 		case started && cold && copyMode && !p.copyFirst && !escalated && !h.silent() &&
 			(ended && starvedFor > copyCutWait || starvedFor > producerHangs):
 			// A copy that was started anew brings nothing either while the

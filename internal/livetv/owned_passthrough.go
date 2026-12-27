@@ -81,6 +81,9 @@ func (s *Service) acquirePassthrough(ctx context.Context, ss *session) *ownedLea
 		// A capped provider account gets one timeline per channel, whatever
 		// the viewers' capabilities: it is one provider connection.
 		key += "|" + variantClass(ss.caps)
+		if leavesStillPlaylist(ss.caps) {
+			key += "|apple"
+		}
 	}
 	if c.Personal != nil {
 		key += "|" + strconv.FormatInt(ss.info.UserID, 10)
@@ -159,6 +162,9 @@ func (s *Service) acquirePassthrough(ctx context.Context, ss *session) *ownedLea
 		case sh.p.suggest <- sourceChoice{src: ss.inputSource, raw: ss.inputURL, headers: ss.inputHeaders.Clone()}:
 		default:
 		}
+	}
+	if leavesStillPlaylist(ss.caps) {
+		sh.tl.leavesStill.Store(true)
 	}
 	sh.refs++
 	if sh.sessions == nil {
@@ -265,6 +271,7 @@ type passthroughProducer struct {
 	suggest      chan sourceChoice
 	provider     providerTracker
 	providerFeed atomic.Pointer[steadyFeed]
+	relay        atomic.Pointer[relayProducer]
 	login        *loginLease // held by the producer, independently of its viewers
 	releaseSlot  func()
 	inputKey     string
@@ -500,6 +507,9 @@ func (p *passthroughProducer) noteLoginFailure(lease *loginLease, err error) {
 }
 
 func (p *passthroughProducer) servingProvider() *providerChange {
+	if relay := p.relay.Load(); relay != nil {
+		return relay.servingProvider()
+	}
 	return steadyProvider(p.providerFeed.Load(), p.provider.current.Load())
 }
 
@@ -531,7 +541,7 @@ func (p *passthroughProducer) run(ctx context.Context) {
 	backoff := 250 * time.Millisecond
 	defer p.reportHistory()
 	defer p.closeSteady()
-	var renewAfter time.Time
+	var renewAfter, overlongAttempt time.Time
 	for ctx.Err() == nil {
 		if p.takeSteady() {
 			continue
@@ -581,6 +591,16 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			p.tl.fail(err)
 			return
 		}
+		var oversize *passthroughOversize
+		if errors.As(err, &oversize) {
+			if p.handoffOverlong(ctx) {
+				return
+			}
+			// Keep the playlist valid when encoding is unavailable. The next
+			// legal input segment can still play after the gap.
+			p.ingest.skipOversize(oversize.segment)
+			continue
+		}
 		p.watchChurn(ctx)
 		if p.waitingForSteady() {
 			continue
@@ -609,6 +629,15 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			td = max(p.ingest.target, 2*time.Second)
 		}
 		stale := p.ingest.stale(now)
+		if p.tl.leavesStill.Load() && err == nil && !progress && !p.ingest.renewing && p.ingest.position.valid &&
+			!p.ingest.lastNew.Equal(overlongAttempt) && now.Sub(p.ingest.lastNew) >= td+passthroughCutGrace {
+			// The next cut is already late. Prepare the encoder while the
+			// timeline holds; the provider lists the cut only once it is whole.
+			overlongAttempt = p.ingest.lastNew
+			if p.handoffOverlong(ctx) {
+				return
+			}
+		}
 		var segErr *segmentError
 		isSegErr := errors.As(err, &segErr)
 		var providerErr *TuneError

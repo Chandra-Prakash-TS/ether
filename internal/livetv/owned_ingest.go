@@ -281,6 +281,9 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			in.gapNext = true
 			continue
 		}
+		if in.overTarget(s.dur) {
+			return progress, &passthroughOversize{s}
+		}
 		if in.lastMSN >= 0 && s.msn > in.lastMSN+1 && !in.gapNext {
 			in.gapNext = true
 		}
@@ -311,6 +314,9 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			in.lastMSN, in.lastURI = s.msn, s.uri
 			in.gapNext = true
 			continue
+		}
+		if in.overTarget(seg.dur) {
+			return progress, &passthroughOversize{s}
 		}
 		parts := []*ownedSegment{seg}
 		if in.split != nil {

@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -187,6 +188,94 @@ func TestARunningCopyStaysCopied(t *testing.T) {
 	}
 }
 
+// Apple's player never came back to a playlist that stood still for a segment
+// of five seconds. It gets the reconnect screen and is converted, once.
+func TestAppleLeavesAPlaylistThatStandsStill(t *testing.T) {
+	short := make([]float64, 470)
+	for i := range short {
+		short[i] = 1.92
+	}
+	for _, tc := range []struct {
+		name      string
+		caps      core.ClientCaps
+		cuts      []float64
+		mp4       bool
+		converted time.Duration // after the last cut that fits; 0 never
+		aired     int
+	}{
+		{"iPhone, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, 3 * time.Second, 5},
+		{"Safari, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "web", NativeBrowserLiveHLS: true}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, 3 * time.Second, 5},
+		{"iPhone, MP4, a cut of 2.56 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 2.56, 2, 2}, true, 2560 * time.Millisecond, 5},
+		{"iPhone, MP4, a cut of 2.4 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 2.4, 2, 2}, true, 0, 8},
+		{"Apple TV, a cut of 2.6 s", core.ClientCaps{Product: "Plex for Apple TV", Platform: "tvOS"}, []float64{2, 2, 2, 2, 2, 2.6, 2, 2}, false, 2600 * time.Millisecond, 5},
+		{"iPhone, a keyframe every 1.92 s for 15 minutes", core.ClientCaps{Product: "Vela", Platform: "ios"}, short, false, 0, len(short)},
+		{"Android, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "android"}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, 0, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				s := &Service{ctx: ctx, o: Options{Logger: slog.New(slog.DiscardHandler), Now: time.Now}}
+				s.setTranscoder(&brokenEncoder{})
+				ss := &session{ctx: ctx, ready: true, caps: tc.caps, info: SessionInfo{ID: "apple", Channel: Channel{ID: directChannelPrefix + "1", Kind: "iptv"}}}
+				g := &inputGrant{ctx: ctx, cancel: func() {}}
+				g.snap.Store(&healthSnap{h: UpstreamHealth{Kind: "ts", Connected: true, LiveSocket: true}})
+				s.inputRelay.health.Store(ss, g)
+				g.resources = map[string]*relayResource{"0": {name: "input.ts"}}
+				s.inputRelay.bySess = map[*session]*inputGrant{ss: g}
+				info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
+				dec := core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true, AudioCopy: true}
+				relay := &scriptedCopy{start: time.Now(), cuts: tc.cuts, ext: "ts"}
+				if tc.mp4 {
+					dec.Container, relay.ext = transcode.ContainerFMP4, "m4s"
+				}
+				p := s.newRelayProducer(ss, info, ss.caps, dec, 2*time.Second)
+				p.tl.slates = func(slateProfile) *slateClip {
+					return &slateClip{ext: "ts", dur: 2 * time.Second, data: slateTS(0)}
+				}
+				if err := p.adopt("copied", relay, func() {}, info, dec, 2*time.Second, true); err != nil {
+					t.Fatal(err)
+				}
+				lease := s.runRelay(ss, p)
+				defer lease.release()
+				escalated := func() bool {
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					return p.escalated
+				}
+				if tc.converted > 0 {
+					at := relay.start.Add(4*time.Second + tc.converted)
+					time.Sleep(time.Until(at.Add(-200 * time.Millisecond)))
+					if escalated() {
+						t.Fatal("converted early")
+					}
+					time.Sleep(700 * time.Millisecond)
+				} else {
+					var length float64
+					for _, d := range tc.cuts[3:] {
+						length += d
+					}
+					time.Sleep(time.Duration(length*float64(time.Second)) + 300*time.Millisecond)
+				}
+				if got := escalated(); got != (tc.converted > 0) {
+					t.Errorf("converted %t", got)
+				}
+				p.tl.mu.Lock()
+				defer p.tl.mu.Unlock()
+				aired := int(p.tl.nextSeq) - p.tl.slateSegments + len(p.tl.pending)
+				if aired != tc.aired || (p.tl.slateRuns > 0) != (tc.converted > 0) {
+					t.Errorf("%d cuts aired, %d reconnect screens", aired, p.tl.slateRuns)
+				}
+				for _, seg := range slices.Concat(p.tl.history, p.tl.window) {
+					if tc.caps.Platform != "android" && segmentHLSTarget(seg.dur) > p.tl.target {
+						t.Errorf("a segment of %s is listed", seg.dur)
+					}
+				}
+			})
+		})
+	}
+}
+
 // decoderAt is a transcoder whose decode check runs path.
 type decoderAt struct {
 	decisionTranscoder
@@ -242,10 +331,18 @@ func TestOnlyAPictureThatStaysBrokenEndsACopy(t *testing.T) {
 }
 
 // A provider's segment that is longer than it promised is passed on as it is.
+// Apple's player refuses such a playlist: there the encoder takes over.
 func TestAPassedOnSegmentMayBeLonger(t *testing.T) {
+	for _, apple := range []bool{false, true} {
+		t.Run(fmt.Sprintf("apple %t", apple), func(t *testing.T) { passOnALongerSegment(t, apple) })
+	}
+}
+
+func passOnALongerSegment(t *testing.T, apple bool) {
 	tl := newOwnedTimeline("long", slog.New(slog.DiscardHandler), nil, 0, nil)
 	in := newHLSIngest(tl, nil, slog.New(slog.DiscardHandler), 0, 3)
 	in.passthrough = true
+	tl.leavesStill.Store(apple)
 	dir := t.TempDir()
 	list := "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n"
 	for i, d := range []string{"2", "2", "2"} {
@@ -262,6 +359,13 @@ func TestAPassedOnSegmentMayBeLonger(t *testing.T) {
 		t.Fatalf("opening: %v %v", ok, err)
 	}
 	origin.playlist = []byte(list + "#EXTINF:4,\n3.ts\n#EXTINF:2,\n4.ts\n")
+	if apple {
+		var oversize *passthroughOversize
+		if _, err := in.step(t.Context()); !errors.As(err, &oversize) || in.lastMSN != 2 || len(tl.window)+len(tl.pending) != 3 {
+			t.Fatalf("the longer segment was listed: %v, at %d", err, in.lastMSN)
+		}
+		return
+	}
 	if ok, err := in.step(t.Context()); !ok || err != nil || in.lastMSN != 4 || in.skipped != 0 || in.gapNext {
 		t.Fatalf("the longer segment did not go out: %v %v, at %d", ok, err, in.lastMSN)
 	}

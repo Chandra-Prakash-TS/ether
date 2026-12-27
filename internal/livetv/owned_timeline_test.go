@@ -309,6 +309,8 @@ func TestALateSegmentIsAwaitedWhileTheProviderSends(t *testing.T) {
 		health *UpstreamHealth
 		slate  time.Duration // after the newest segment
 	}{
+		{"copied for Apple, the provider sends", func(tl *ownedTimeline) { copied(tl); tl.leavesStill.Store(true) }, &sending, 2500 * time.Millisecond},
+		{"Ether's encoder ended for Apple, the provider sends", func(tl *ownedTimeline) { ended(tl); tl.leavesStill.Store(true) }, &sending, 2500 * time.Millisecond},
 		{"copied, the provider sends", copied, &sending, 6 * time.Second},
 		{"copied, the provider is silent", copied, &silent, 2250 * time.Millisecond},
 		{"copied, the input is gone", copied, &failed, 2 * time.Second},

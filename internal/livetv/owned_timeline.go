@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -53,6 +54,7 @@ type ownedTimeline struct {
 	mu                 sync.Mutex
 	changingProducer   bool
 	copyOutputDeadline bool
+	leavesStill        atomic.Bool   // see leavesStillPlaylist
 	holdCopyCut        bool          // pace holds while an exact fMP4 copy cut is carried into the encoder
 	target             time.Duration // fixed at the first publication
 	windowSpan         time.Duration
@@ -508,6 +510,15 @@ func (t *ownedTimeline) fail(err error) {
 // after 3.5 of them.
 const lateSegmentTargets = 3
 
+// leavesStillPlaylist reports a player that gives a live playlist up when a
+// segment is longer than promised or fails to come: Apple's. An iPhone never
+// asked for a segment of five seconds under a target of two: iOS refuses the
+// playlist as soon as one is listed. Such a player gets the reconnect screen
+// first, and never a segment that rounds above the target.
+func leavesStillPlaylist(caps core.ClientCaps) bool {
+	return caps.NativeBrowserLiveHLS || transcode.AppleClient(caps)
+}
+
 func (t *ownedTimeline) tickLocked(now time.Time) {
 	if t.closed || t.recoveryFailed != nil {
 		return
@@ -632,7 +643,11 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			// Recheck at the playlist deadline before inserting another.
 			outputLate = elapsed >= t.target+250*time.Millisecond
 		}
-		if sending && t.slating == 0 && elapsed < max(lateSegmentTargets*t.target, t.lastDur+t.target) {
+		await := max(lateSegmentTargets*t.target, t.lastDur+t.target)
+		if t.leavesStill.Load() {
+			await = 5 * t.target / 4 // the longest segment it takes is in by then
+		}
+		if sending && t.slating == 0 && elapsed < await {
 			// The provider is still sending, so the next segment is only
 			// late. A player waits for it. Slate changes the picture
 			// format twice, and some players never show a picture again.

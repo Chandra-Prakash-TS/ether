@@ -88,6 +88,7 @@ import { testPluginSource, type PluginRecord } from "./PluginSources";
 import { StremioMark } from "./marks";
 import { addonsApi, normalizeAddonUrl, addonUrlHasDebridKey } from "../../components/addons/addons";
 import { invalidateRegistry } from "../../lib/extend";
+import { keepShown } from "../../lib/keepShown";
 import {
   MissingDefinition,
   SiteDefinitionRow,
@@ -886,6 +887,9 @@ export function IndexerList({
                           ) : (
                             <Badge variant="outline">{protocolLabel(ix)}</Badge>
                           )}
+                          {ix.onlyWhereChosen ? (
+                            <Badge variant="outline">{t("Only where it is chosen")}</Badge>
+                          ) : null}
                           {isFileSource(ix.id) ? (
                             <Badge variant="outline">{t("From the sources file")}</Badge>
                           ) : null}
@@ -1225,6 +1229,17 @@ export function IndexerList({
                   "All indexers are searched together. Among equally good releases, lower numbers come first.",
                 )}
               />
+              {keepShown() || draft.onlyWhereChosen ? (
+                <BoolRow
+                  setting="indexer-only-where-chosen"
+                  label={t("Only where it is chosen")}
+                  help={t(
+                    "Ether asks it only for the quality profiles that name it, and for kept titles if it is chosen there. Nothing else uses it.",
+                  )}
+                  value={draft.onlyWhereChosen ?? false}
+                  onChange={(v) => set({ onlyWhereChosen: v || undefined })}
+                />
+              ) : null}
               {stremio ? null : (
                 <SettingsSection
                   title={t("Release language")}

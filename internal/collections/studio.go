@@ -178,6 +178,11 @@ func (s *Service) UpdateSpec(ctx context.Context, id string, sp core.CollectionS
 		s.resolveEtherRowRuleNames(ctx, &sp)
 	}
 	sameMembers := membershipSpecEqual(row.spec, sp)
+	if !sameMembers || rotatingCollection(row.spec) != rotatingCollection(sp) || collectionReadLimit(row.spec) != collectionReadLimit(sp) {
+		if err := s.MayChange(ctx, row.id); err != nil {
+			return nil, err
+		}
+	}
 	keepBuild := row.buildHash != "" && !row.lastBuilt.IsZero() && sameMembers
 	if err := s.updateRow(ctx, row.id, sp, keepBuild); err != nil {
 		return nil, err

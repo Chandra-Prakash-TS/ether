@@ -369,6 +369,20 @@ jobs:
           - os: ubuntu-latest
             shard: resolver-p-z
           - os: ubuntu-latest
+            shard: keep-a-l
+          - os: ubuntu-latest
+            shard: keep-m-r
+          - os: ubuntu-latest
+            shard: keep-s-z
+          - os: ubuntu-latest
+            shard: keep-match-a-n
+          - os: ubuntu-latest
+            shard: keep-match-o-z
+          - os: ubuntu-latest
+            shard: keep-runner
+          - os: ubuntu-latest
+            shard: keep-runner-many-adds
+          - os: ubuntu-latest
             shard: livetv-a-d
           - os: ubuntu-latest
             shard: livetv-e-l
@@ -460,6 +474,8 @@ jobs:
             shard: transcode-playback
           - os: macos-latest
             shard: catalog-livetv
+          - os: macos-latest
+            shard: keep
           - os: macos-latest
             shard: rest
           - os: macos-latest
@@ -680,7 +696,7 @@ jobs:
               # 45 minutes in run 50585084679, internal/[a-c] about half
               # of its package time: rest-a-c runs them.
               # shellcheck disable=SC2016 # $ is a regex anchor
-              pkgs=$(go list ./... | grep -vE '/ether/internal/(app|transcode|playback|usenet|plex|frontends|catalog|resolver|debrid|livetv)($|/)')
+              pkgs=$(go list ./... | grep -vE '/ether/internal/((app|transcode|playback|usenet|plex|frontends|catalog|resolver|debrid|livetv)($|/)|keep(/match|/runner)?$)')
               case "$SHARD" in
                 rest)      pkgs=$(printf '%s\n' "$pkgs" | grep -vE '/ether/internal/[a-cn-z]') ;;
                 rest-a-c)  pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/[a-c]' | grep -vE '/ether/internal/collections($|/)') ;;
@@ -741,7 +757,7 @@ jobs:
             rest|rest-n-z)
               # Every package the go-test-shards.txt darwin shards do not run.
               # shellcheck disable=SC2016 # $ is a regex anchor
-              pkgs=$(go list ./... | grep -vE '/ether/internal/(app|transcode|playback|usenet|catalog|livetv)($|/)')
+              pkgs=$(go list ./... | grep -vE '/ether/internal/(app|transcode|playback|usenet|catalog|livetv|keep)($|/)')
               case "$SHARD" in
                 rest)     pkgs=$(printf '%s\n' "$pkgs" | grep -vE '/ether/internal/[n-z]') ;;
                 rest-n-z) pkgs=$(printf '%s\n' "$pkgs" | grep -E '/ether/internal/[n-z]') ;;

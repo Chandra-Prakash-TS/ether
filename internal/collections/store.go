@@ -663,7 +663,20 @@ func (s *Service) deleteRow(ctx context.Context, id int64) error {
 	return s.deleteRowMatching(ctx, id, nil, nil)
 }
 
-func (s *Service) deleteRowMatching(ctx context.Context, id int64, expected *specRow, check func() error) (err error) {
+func (s *Service) deleteRowMatching(ctx context.Context, id int64, expected *specRow, check func() error) error {
+	if err := s.MayChange(ctx, id); err != nil {
+		return err
+	}
+	if err := s.deleteRowOnce(ctx, id, expected, check); err != nil {
+		return err
+	}
+	if s.deleted != nil {
+		s.deleted(ctx, id)
+	}
+	return nil
+}
+
+func (s *Service) deleteRowOnce(ctx context.Context, id int64, expected *specRow, check func() error) (err error) {
 	defer func() {
 		if err == nil {
 			s.endBuilds(id, "")
@@ -738,6 +751,23 @@ func (s *Service) deleteMatchingRowTx(ctx context.Context, id int64, prunePages 
 
 var errIncompleteBuild = upstreamError{core.ErrSourceUnavailable}
 
+// keptBuildError is errIncompleteBuild with the reason for the owner.
+type keptBuildError struct{ why string }
+
+func (e *keptBuildError) Error() string { return "the collection keeps its titles: " + e.why }
+func (e *keptBuildError) Unwrap() error { return errIncompleteBuild }
+
+// saveWarnings shows on a collection why a refresh did not replace its build.
+func (s *Service) saveWarnings(ctx context.Context, row *specRow, warnings []string) {
+	raw := jsonStrings(warnings)
+	if _, err := s.db.ExecContext(ctx, `UPDATE collections_specs SET warnings_json=? WHERE id=? AND spec_json=? AND last_built_at=? AND warnings_json<>?`,
+		raw, row.id, row.rawSpec, row.lastBuilt.Unix(), raw); err != nil {
+		s.log.Debug("collections: save warnings", "id", row.publicID(), "err", err)
+		return
+	}
+	s.forgetRowMemo(ctx)
+}
+
 // saveBuild persists a build's members and report.
 func (s *Service) saveBuild(ctx context.Context, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []string, hash string, at time.Time) (time.Time, error) {
 	changedAt, _, err := s.saveBuildWithRefs(ctx, id, expected, resolved, keys, unshared, itemCount, warnings, hash, at, false, false, memberSave{})
@@ -785,13 +815,13 @@ func (s *Service) saveBuildWithRefs(ctx context.Context, id int64, expected, res
 	}
 	changes := s.readAhead(ctx, id, keys, unshared, save.sortKeys)
 	return s.inShortTurns(ctx, changes, func(ctx context.Context, turn time.Duration) (time.Time, []string, error) {
-		return s.writeBuild(ctx, turn, id, expected, resolved, keys, unshared, itemCount, wj, hash, at, incomplete || partial, partial, save, pluginIDs)
+		return s.writeBuild(ctx, turn, id, expected, resolved, keys, unshared, itemCount, wj, hash, at, incomplete || partial, save, pluginIDs)
 	})
 }
 
 // writeBuild is one try of saveBuildWithRefs. It is undone when it holds the database for
 // longer than turn, or goes on for as long as it takes when turn is 0.
-func (s *Service) writeBuild(ctx context.Context, turn time.Duration, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []byte, hash string, at time.Time, onlyFirst, partial bool, save memberSave, pluginIDs map[core.RatingKey]PluginItemIdentity) (_ time.Time, _ []string, err error) {
+func (s *Service) writeBuild(ctx context.Context, turn time.Duration, id int64, expected, resolved string, keys []core.RatingKey, unshared map[core.RatingKey]bool, itemCount int, warnings []byte, hash string, at time.Time, onlyFirst bool, save memberSave, pluginIDs map[core.RatingKey]PluginItemIdentity) (_ time.Time, _ []string, err error) {
 	tx, finish, err := store.BeginJoinedTx(ctx, s.db)
 	if err != nil {
 		return time.Time{}, nil, err
@@ -847,7 +877,7 @@ func (s *Service) writeBuild(ctx context.Context, turn time.Duration, id int64, 
 	plan := planMembers(old, keys, unshared, save.sortKeys)
 	report := buildReport{
 		hash: hash, at: at, itemCount: itemCount, warnings: warnings,
-		partial: partial, membersPlain: plainMembers(keys, unshared),
+		partial: onlyFirst, membersPlain: plainMembers(keys, unshared),
 		changeEpoch: save.changeEpoch, changePos: save.changePos,
 		memberCount: len(keys), changeSpec: specDigest(resolved),
 	}

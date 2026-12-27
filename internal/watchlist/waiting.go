@@ -211,6 +211,9 @@ func (s *Service) runAfterStored(ctx context.Context) {
 			if change.on && s.o.OnAdded != nil {
 				s.o.OnAdded()
 			}
+			if s.o.OnChanged != nil {
+				s.o.OnChanged(change.viewer)
+			}
 			select {
 			case push <- change:
 			default:

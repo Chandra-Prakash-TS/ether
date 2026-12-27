@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"time"
 )
@@ -18,6 +19,7 @@ import (
 // be asked again (GapOnly).
 type SearchCoverage struct {
 	missingEvidence atomic.Bool
+	unjudged        atomic.Bool // NoteKeepUnjudged
 	incomplete      atomic.Bool
 	// spared is set when an indexer kept its last requests for Play.
 	spared atomic.Bool
@@ -56,6 +58,17 @@ func CarrySearchCoverage(dst, src context.Context) context.Context {
 	}
 	return dst
 }
+
+// WithoutSearchCoverage returns ctx without its record: what a search under it goes without
+// is noted on none outside.
+func WithoutSearchCoverage(ctx context.Context) context.Context {
+	return context.WithValue(ctx, searchCoverageKey{}, (*SearchCoverage)(nil))
+}
+
+// ErrSearchCeiling is the cause of a deadline that ends a search because the indexers have
+// had their time. An indexer that has not answered by then has failed. With any other
+// cause the caller has left, which says nothing of it.
+var ErrSearchCeiling = fmt.Errorf("indexer search ceiling exceeded: %w", context.DeadlineExceeded)
 
 // NoteSearchIncomplete marks ctx's search as missing an indexer's answer.
 func NoteSearchIncomplete(ctx context.Context) {
@@ -156,6 +169,18 @@ func NoteKeepEvidenceGap(ctx context.Context) {
 		}
 	}
 }
+
+// NoteKeepUnjudged marks that one release was left out because nobody could say now
+// whether it is the title's. The others stand; if there are none, the title waits.
+func NoteKeepUnjudged(ctx context.Context) {
+	if KeepWork(ctx) {
+		for c := SearchCoverageFrom(ctx); c != nil; c = c.parent {
+			c.unjudged.Store(true)
+		}
+	}
+}
+
+func (c *SearchCoverage) Unjudged() bool { return c != nil && c.unjudged.Load() }
 
 func (c *SearchCoverage) MissingEvidence() bool {
 	return c != nil && c.missingEvidence.Load()

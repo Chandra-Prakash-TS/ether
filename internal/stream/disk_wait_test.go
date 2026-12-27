@@ -75,7 +75,7 @@ func storedFilm(t *testing.T) (*sleepyDisk, *Engine, *fakeFetcher, *source) {
 	doc := post(t, f, slowDiskPart, postFile{name: "film.mkv", data: mkvBytes(1, storedParts*slowDiskPart)})
 	f.latency = 200 * time.Millisecond
 	opts := Options{HotBufferBytes: 16 << 20}
-	opts.OnMissing = func(string) { disk.missing++ }
+	opts.OnMissing = func(string, string) { disk.missing++ }
 	filler := New(f, disk, opts, nil)
 	if err := filler.DurablePrefetch(t.Context(), "film", doc, 0, storedParts*slowDiskPart); err != nil {
 		t.Fatal(err)

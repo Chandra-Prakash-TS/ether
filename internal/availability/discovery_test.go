@@ -2,11 +2,12 @@ package availability
 
 import (
 	"context"
+	"testing"
+	"time"
+
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/resolver"
-	"testing"
-	"time"
 )
 
 type suitabilityValidator struct {

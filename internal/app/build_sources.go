@@ -20,6 +20,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/debrid"
 	"github.com/braedonsaunders/ether/internal/diskroom"
 	"github.com/braedonsaunders/ether/internal/egress"
+	"github.com/braedonsaunders/ether/internal/keep"
 	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/newznab"
 	"github.com/braedonsaunders/ether/internal/releasehealth"
@@ -71,6 +72,9 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	a.applyOutbound(cfg)
 	a.fetcher = usenet.New(cfg.Usenet.Providers, usenet.Options{Logger: log.With("component", "usenet"), MinIdle: cfg.Usenet.MinIdle, Balanced: cfg.Usenet.Balanced(), PrefetchFraction: cfg.Usenet.PrefetchFraction(), TraceProtocol: os.Getenv("ETHER_USENET_TRACE") == "1", DialContext: egress.Dial, OnStateChange: a.usenetStateChanged, Events: a.eventBus})
 	a.closers = append(a.closers, a.shutdownCloser("Usenet connections", "services", func() { _ = a.fetcher.Close() }))
+	a.keepMirror = &keep.Mirror{Log: log.With("component", "keep"), Paused: func() bool { return !a.keepOn() }, Configured: a.keepConfigured}
+	a.keepNotes = keep.NewPlayNotes(log.With("component", "keep"))
+	a.keepNZBNotes = newNZBNotes()
 	local, err := a.openStartupCache(ctx, cfg)
 	if err != nil {
 		return err
@@ -158,6 +162,9 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 		ClientIdentity: cfg.ClientIdentity,
 		ProwlarrURL:    cfg.Prowlarr.URL,
 		HostLimiter:    indexerHosts,
+		ForgetKeepGrabs: func(ctx context.Context, tx *sql.Tx, indexerID string, releaseIDs []string) error {
+			return keep.NewStore(a.db, nil).WithTx(tx).ForgetGrabs(ctx, indexerID, releaseIDs)
+		},
 		Backend: func(ix config.Indexer) (newznab.Backend, error) {
 			if ix.IsStremio() {
 				return a.addons.Backend(ix)
@@ -172,7 +179,8 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 			return a.sites.Backend(ix)
 		},
 	})
-	a.indexers.ApplyConfig(a.withAddonIndexers(cfg))
+	sources := a.withAddonIndexers(cfg)
+	a.indexers.ApplyConfig(sources)
 	a.syncVaultSourceNames(ctx, cfg.Indexers)
 	a.closers = append(a.closers, a.indexers.Close)
 	a.indexers.Subscribe(func(ev newznab.Event) {
@@ -186,13 +194,14 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 		log.Warn("debrid: installation id unavailable", "err", installErr)
 	}
 	a.initKeep(installID)
+	a.keptSources(sources)
 	var removalNotify func(context.Context, *sql.Tx) error
 	if publisher, ok := a.cluster.(cluster.TxPublisher); ok {
 		removalNotify = func(ctx context.Context, tx *sql.Tx) error {
 			return publisher.PublishTx(ctx, tx, debrid.TopicKeepRemoval, nil)
 		}
 	}
-	a.debrid = debrid.NewService(cfg.Debrid, debrid.Options{KeepProtected: a.keepProtected, KeepRemovalNotifyTx: removalNotify, RefreshAddonStream: a.indexers.RefreshAddonStream, ProviderOptions: a.opts.debridProviderOptions, IsIndexerHost: a.isConfiguredIndexerHost, OpenPlacedProvider: a.openPlacedVOD, AcquireStreamProvider: func(ctx context.Context, id string) (func(), error) {
+	a.debrid = debrid.NewService(cfg.Debrid, debrid.Options{KeepProtected: a.keepProtected, StoredPrivates: a.storedPrivates, KeepRemovalNotifyTx: removalNotify, RefreshAddonStream: a.indexers.RefreshAddonStream, ProviderOptions: a.opts.debridProviderOptions, IsIndexerHost: a.isConfiguredIndexerHost, OpenPlacedProvider: a.openPlacedVOD, AcquireStreamProvider: func(ctx context.Context, id string) (func(), error) {
 		if a.livetv == nil {
 			return nil, core.ErrSourceUnavailable
 		}
@@ -200,8 +209,12 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	}, DB: a.db, Logger: log.With("component", "debrid"), OnChange: a.publishDashboard, Events: a.eventBus, InstallID: installID, ProviderLinkKey: a.cfg.DerivedKey("debrid-provider-link/v1")})
 	// Own the writer even if startup ends before the plugin runtime is built.
 	a.closers = append(a.closers, a.shutdownCloser("debrid workers", "services", a.debrid.Close))
+	// Keep adds by provider kind and topology, fixed for the process: a
+	// move into a cluster restarts it.
+	a.debrid.ActivateKeep(a.clustered())
 	a.debrid.SetVault(a.vault)
 	a.keepRunner.Reconcile = a.keepReconcile()
+	a.watchKeep()
 	innerIndexer := core.Indexer(a.indexers)
 	if a.opts.FixtureMedia != nil {
 		innerIndexer = a.opts.FixtureMedia
@@ -272,7 +285,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	a.closers = append(a.closers, a.releaseHealth.Close)
 	a.sources.SetUsenetDescriptorCheck(a.releaseHealth.CheckBlocklist)
 	a.cfg.Subscribe(func(c config.Config) { a.releaseHealth.UpdateSubscriptions(c.Usenet.ReleaseHealth) })
-	a.resolver = resolver.New(indexer, health, a.db, cfg, resolver.Options{OfflineLocalFile: a.hasOfflineLocalFile, ReleaseHealth: a.releaseHealth, PinVisibilityChanged: a.invalidatePinVisibility, PinsChanged: a.pinUpkeepWake.poke, Vault: a.vault, Events: a.eventBus, Verifier: a.vaultVerifier(), ProviderScope: a.fetcher.Scope, DeadHereKey: a.indexers.DeadHereKey, ForgetRejected: a.indexers.ForgetRejected, EpisodeCrosswalk: func(ctx context.Context, req core.SearchRequest, cachedOnly bool) (core.ReleaseNumbering, error) {
+	a.resolver = resolver.New(indexer, health, a.db, cfg, resolver.Options{OfflineLocalFile: a.hasOfflineLocalFile, ReleaseHealth: a.releaseHealth, PinVisibilityChanged: a.invalidatePinVisibility, PinsChanged: a.pinUpkeepWake.poke, PinChanged: a.keepMirror.MarkTitle, KeepUsenet: func() bool { return a.keepSet() != "" }, KeepMayFetch: a.indexers.KeepMayFetch, KeepPrivate: a.indexers.KeepPrivate, KeptCopy: a.keptCopy, KeptContent: a.keptContent, KeptMissing: a.keptMissing, KeptCredentials: a.keepMirror.Configured, FetchHeld: a.sources.FetchHeld, KeptOpen: a.keepNotes.Open, KeptRenumbered: a.compareKept, Vault: a.vault, Events: a.eventBus, Verifier: a.vaultVerifier(), ProviderScope: a.fetcher.Scope, DeadHereKey: a.indexers.DeadHereKey, ForgetRejected: a.indexers.ForgetRejected, EpisodeCrosswalk: func(ctx context.Context, req core.SearchRequest, cachedOnly bool) (core.ReleaseNumbering, error) {
 		show := req.ArrTitleKey
 		if show.Kind() != core.KindShow && req.IDs.TMDB > 0 {
 			show = core.ShowKey(req.IDs.TMDB)
@@ -319,7 +332,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 			}
 			return sceneNumbers.Lookup(ctx, req, func() (core.EpisodeLayout, error) { return a.catalog.ReleaseEpisodeLayout(ctx, show) })
 		}
-	}, SeasonSplits: a.catalog.FetchSeasonParts, StoredSeasonSplits: a.catalog.KnownSeasonParts, EpisodeNumbers: a.catalog.EpisodeNumbers, LocalSeasonSplit: a.catalog.LocalReleaseSeasonSplit, EpisodeIdentity: a.catalog.EpisodeIdentity, BroadcastEpisodes: a.catalog.BroadcastEpisodes, BroadcastTitles: a.catalog.BroadcastTitles, MovieTitleConflict: a.catalog.MovieTitleConflict, SpecialTitles: a.cachedSpecialTitles, Now: parityClock(), PersistSearch: a.observeSearch, Discovered: a.discoveredReleases,
+	}, SeasonSplits: a.catalog.FetchSeasonParts, StoredSeasonSplits: a.catalog.KnownSeasonParts, EpisodeNumbers: a.catalog.EpisodeNumbers, LocalSeasonSplit: a.catalog.LocalReleaseSeasonSplit, EpisodeIdentity: a.catalog.EpisodeIdentity, BroadcastEpisodes: a.catalog.BroadcastEpisodes, BroadcastTitles: a.catalog.BroadcastTitles, MovieTitleConflict: a.catalog.MovieTitleConflict, MovieNamesake: a.movieNamesake, SpecialTitles: a.cachedSpecialTitles, Now: parityClock(), PersistSearch: a.observeSearch, Discovered: a.discoveredReleases,
 		SavedVersionCandidates: a.savedVersionCandidates, FilmCopies: a.savedFilmCopies, EpisodeFacts: a.catalog.EpisodeFacts, EpisodesByDate: a.episodesByDate, FilmNamesakes: a.catalog.FilmNamesakes, FilmShown: a.filmShown, OtherFilmNamed: a.catalog.OtherFilmNamed, BeginObservation: a.beginReleaseObservation, Invalidated: a.invalidateRelease, SeriesYearConflict: a.seriesYearConflict, ReleaseTitleIDs: releaseTitleIDs, VerifyTitleIDs: verifyTitleIDs, SeriesNamesake: a.seriesNamesake, AnimeCour: animeCour, AnimeIDs: animeIDs, LibraryProfiles: a.libProfiles, UsenetServing: usenetServing, BeginNZBOpening: beginNZBOpening, Logger: log.With("component", "resolver")})
 	a.resolver.SetSourceSignals(a.debrid)
 	a.closers = append(a.closers, func() {

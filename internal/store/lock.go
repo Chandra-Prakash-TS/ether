@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"hash/fnv"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/perftrace"
@@ -50,14 +51,18 @@ func lockHash(key string) int64 {
 // It has a connection for as long as it is held, one of lockPlacesAll. Work behind the
 // scenes takes all but one, and the last is for what somebody waits for
 // (PersonSessionLock).
-func SessionLock(ctx context.Context, db *sql.DB, key string) (unlock func(), err error) {
-	return waitSessionLock(ctx, db, key, lockForWork)
+//
+// shown are other names of the work, for SessionLocked to find. They are taken
+// shared in the same statement, so nobody waits for them; nobody may use them
+// as key.
+func SessionLock(ctx context.Context, db *sql.DB, key string, shown ...string) (unlock func(), err error) {
+	return waitSessionLock(ctx, db, key, lockForWork, shown...)
 }
 
 // PersonSessionLock is SessionLock for what somebody waits for, a grab before a play for
 // example. However many locks work behind the scenes holds, it finds a connection.
-func PersonSessionLock(ctx context.Context, db *sql.DB, key string) (unlock func(), err error) {
-	return waitSessionLock(ctx, db, key, lockForPerson)
+func PersonSessionLock(ctx context.Context, db *sql.DB, key string, shown ...string) (unlock func(), err error) {
+	return waitSessionLock(ctx, db, key, lockForPerson, shown...)
 }
 
 // HomeSessionLock saves a second server the work of building a Home that another one
@@ -123,9 +128,9 @@ func (p *lockPlaces) take(ctx context.Context, use lockUse) (free func(), err er
 	return func() {}, nil
 }
 
-func waitSessionLock(ctx context.Context, db *sql.DB, key string, use lockUse) (unlock func(), err error) {
+func waitSessionLock(ctx context.Context, db *sql.DB, key string, use lockUse, shown ...string) (unlock func(), err error) {
 	for {
-		unlock, acquired, err := sessionLock(ctx, db, key, false, use)
+		unlock, acquired, err := sessionLock(ctx, db, key, false, use, shown...)
 		if acquired || err != nil {
 			return unlock, err
 		}
@@ -147,6 +152,25 @@ func TrySessionLock(ctx context.Context, db *sql.DB, key string) (unlock func(),
 // TrySharedSessionLock acquires a lock compatible with other shared holders.
 func TrySharedSessionLock(ctx context.Context, db *sql.DB, key string) (func(), bool, error) {
 	return sessionLock(ctx, db, key, true, lockForWork)
+}
+
+// SessionLocked reports whether anybody holds the lock for one of keys. It
+// takes none, not even for a moment, so no holder-to-be finds it taken. On
+// SQLite it is false: callers look at their in-process lock.
+func SessionLocked(ctx context.Context, db *sql.DB, keys []string) (held bool, err error) {
+	if len(keys) == 0 || DialectOf(db) != Postgres {
+		return false, nil
+	}
+	ids := make([]any, len(keys))
+	for i, key := range keys {
+		ids[i] = lockHash(key)
+	}
+	// A 64-bit key is shown in two halves, with objsubid 1.
+	err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_locks
+		WHERE locktype='advisory' AND granted AND objsubid=1
+			AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+			AND ((CAST(classid AS BIGINT) << 32) | CAST(objid AS BIGINT)) IN (CAST(? AS BIGINT)`+strings.Repeat(",CAST(? AS BIGINT)", len(ids)-1)+`))`, ids...).Scan(&held)
+	return held, err
 }
 
 // TryWorkerSessionLock reserves the node's long-lived worker lease without
@@ -183,7 +207,7 @@ func lockConn(ctx context.Context, db *sql.DB, use lockUse) (conn *sql.Conn, don
 	return conn, func() { _ = conn.Close(); free() }, nil
 }
 
-func sessionLock(ctx context.Context, db *sql.DB, key string, shared bool, use lockUse) (unlock func(), acquired bool, err error) {
+func sessionLock(ctx context.Context, db *sql.DB, key string, shared bool, use lockUse, shown ...string) (unlock func(), acquired bool, err error) {
 	if db == nil || DialectOf(db) != Postgres {
 		return nil, true, nil
 	}
@@ -194,13 +218,21 @@ func sessionLock(ctx context.Context, db *sql.DB, key string, shared bool, use l
 	if conn == nil {
 		return nil, true, nil
 	}
-	id := lockHash(key)
-	acquired = true
+	ids := []any{lockHash(key)}
+	try, release := `pg_try_advisory_lock(CAST(? AS BIGINT))`, `pg_advisory_unlock(CAST(? AS BIGINT))`
 	if shared {
-		err = conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock_shared(CAST(? AS BIGINT))`, id).Scan(&acquired)
-	} else {
-		err = conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(CAST(? AS BIGINT))`, id).Scan(&acquired)
+		try, release = `pg_try_advisory_lock_shared(CAST(? AS BIGINT))`, `pg_advisory_unlock_shared(CAST(? AS BIGINT))`
 	}
+	if len(shown) > 0 {
+		for _, name := range shown {
+			ids = append(ids, lockHash(name))
+		}
+		// CASE takes the names only once the key is held.
+		try = `CASE WHEN ` + try + ` THEN pg_try_advisory_lock_shared(CAST(? AS BIGINT)) IS NOT NULL` +
+			strings.Repeat(` AND pg_try_advisory_lock_shared(CAST(? AS BIGINT)) IS NOT NULL`, len(shown)-1) + ` ELSE false END`
+		release += strings.Repeat(`, pg_advisory_unlock_shared(CAST(? AS BIGINT))`, len(shown))
+	}
+	err = conn.QueryRowContext(ctx, `SELECT `+try, ids...).Scan(&acquired)
 	if err != nil || !acquired {
 		if err != nil {
 			// A canceled acquire may have reached the server.
@@ -215,11 +247,7 @@ func sessionLock(ctx context.Context, db *sql.DB, key string, shared bool, use l
 	return func() {
 		uctx, cancel := context.WithTimeout(releaseCtx, 5*time.Second)
 		defer cancel()
-		query := `SELECT pg_advisory_unlock(CAST(? AS BIGINT))`
-		if shared {
-			query = `SELECT pg_advisory_unlock_shared(CAST(? AS BIGINT))`
-		}
-		if _, err := conn.ExecContext(uctx, query, id); err != nil {
+		if _, err := conn.ExecContext(uctx, `SELECT `+release, ids...); err != nil {
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
 		}
 		done()

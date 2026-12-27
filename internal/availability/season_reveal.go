@@ -255,6 +255,7 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey,
 		return
 	}
 
+	req.Sources = s.askedSources(ctx, &unreleased[0])
 	_, cfg := s.discoverySnap()
 	live := s.budgets()
 	rctx := core.WithoutOnDemandStreams(
@@ -491,6 +492,7 @@ func (s *Service) runRevealSeason(ctx context.Context, seasonKey core.RatingKey,
 		ereq := req
 		ereq.Episode = ep.Episode
 		ereq.EpisodeTitle = ep.Title
+		ereq.Sources = s.askedSources(ctx, &ep)
 		ereq.EpisodeOrder = ep.EpisodeOrder
 		ereq.Released = cmp.Or(ep.EpisodeAirDate, ep.Released)
 		ereq.Anime = ep.IsAnime()
@@ -866,4 +868,15 @@ func (s *Service) latestStartedSeason(ctx context.Context, showKey core.RatingKe
 		}
 	}
 	return 0
+}
+
+// askedSources is who may serve the search for whether t is out: whoever may
+// serve the profile that judges what it finds.
+func (s *Service) askedSources(ctx context.Context, t *core.Title) *core.SourcePolicy {
+	if rules, ok := s.d.Validator.(interface {
+		EvidenceSources(context.Context, *core.Title) *core.SourcePolicy
+	}); ok {
+		return rules.EvidenceSources(ctx, t)
+	}
+	return nil
 }

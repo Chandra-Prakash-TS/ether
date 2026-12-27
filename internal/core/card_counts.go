@@ -53,10 +53,3 @@ func UnwatchedCountsUntil(ctx context.Context) (time.Time, bool) {
 	}
 	return earlier(until, ctx.Value(cardCountsKey{}).(*cardCounts).deadline.Add(-3*time.Second)), true
 }
-
-func earlier(a, b time.Time) time.Time {
-	if b.Before(a) {
-		return b
-	}
-	return a
-}

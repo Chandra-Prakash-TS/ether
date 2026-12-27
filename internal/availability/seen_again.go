@@ -85,10 +85,13 @@ func (s *Service) sameCopy(stored map[string]seenCopyRow, f core.ReleaseFeed, t 
 type seenItemRow struct {
 	generation, title, digest string
 	seen                      int64
+	searched                  bool // only a cached search brought it
+	keys                      int  // the rules its keys were made by, 0 for none
 }
 
-// seenItems reads what is stored of a feed's items.
-func (s *Service) seenItems(ctx context.Context, source string, ids []string) (map[string]seenItemRow, error) {
+// seenItems reads what is stored of a feed's items. searched and keys are there with
+// kinds, once an upgrade has built their columns (FedRows).
+func (s *Service) seenItems(ctx context.Context, source string, ids []string, kinds bool) (map[string]seenItemRow, error) {
 	out := map[string]seenItemRow{}
 	if len(ids) == 0 {
 		return out, nil
@@ -97,7 +100,11 @@ func (s *Service) seenItems(ctx context.Context, source string, ids []string) (m
 	for _, id := range ids {
 		args = append(args, id)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,generation,match_title,policy_digest,seen_at FROM availability_feed_items WHERE source_id=? AND id IN (`+store.Placeholders(len(ids))+`)`, args...)
+	columns := `,0,0`
+	if kinds {
+		columns = `,feed_searched,feed_keys`
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,generation,match_title,policy_digest,seen_at`+columns+` FROM availability_feed_items WHERE source_id=? AND id IN (`+store.Placeholders(len(ids))+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +112,7 @@ func (s *Service) seenItems(ctx context.Context, source string, ids []string) (m
 	for rows.Next() {
 		var id string
 		var row seenItemRow
-		if err := rows.Scan(&id, &row.generation, &row.title, &row.digest, &row.seen); err != nil {
+		if err := rows.Scan(&id, &row.generation, &row.title, &row.digest, &row.seen, &row.searched, &row.keys); err != nil {
 			return nil, err
 		}
 		out[id] = row

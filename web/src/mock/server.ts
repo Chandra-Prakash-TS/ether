@@ -7471,7 +7471,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           ? json(null, 202)
           : err(409, "disabled", "Enable release monitoring first");
       case "GET /web-player":
-      case "POST /web-player": {
+      case "POST /web-player":
+      case "GET /me/web-player":
+      case "POST /me/web-player": {
         const players = [
           ...(opts.velaInstalled ? [{ id: "vela", url: `${window.location.origin}/vela/` }] : []),
           { id: "jellyfin", url: `${window.location.origin}/jellyfin/web/ether-signin` },

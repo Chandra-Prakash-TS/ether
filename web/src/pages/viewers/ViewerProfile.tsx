@@ -364,7 +364,6 @@ export default function ViewerProfile() {
               <SignInMethods
                 base={`/users/${id}`}
                 token={getToken()}
-                owner
                 self={v.isOwner}
                 quickConnect={
                   <section className="rounded-xl border border-border bg-surface p-5 space-y-4">

@@ -68,6 +68,9 @@ type ownedTimeline struct {
 	// startMedia, when set, also starts the first playlist once that much
 	// media is in hand (a real-time producer's long first segment).
 	startMedia time.Duration
+	// startPair, when set, is the length from which one segment does not begin
+	// the first playlist alone, if the next one can come within startWait.
+	startPair time.Duration
 	// startMinMedia, when set, requires the first playlist to hold both
 	// startSegs segments and at least max(startMinMedia, ~2*target) of
 	// media (within startWait) so a player does not stall on a single short
@@ -541,6 +544,11 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			minMedia = max(t.startMinMedia, 2*projTarget)
 			enough = len(t.pending) >= t.startSegs && depth >= minMedia*19/20 ||
 				t.startMedia > 0 && depth >= t.startMedia*19/20 && depth >= projTarget*19/20
+			if t.startPair > 0 && len(t.pending) == 1 && depth >= t.startPair*19/20 && depth < t.startWaitLocked() {
+				// A player asks again after the target, just when it has
+				// played this one. The next is then only just there, or not.
+				enough = false
+			}
 		} else {
 			// Prefer the start segments, or the media they stand for (a long
 			// first segment), but release a short backlog after at most one tick.

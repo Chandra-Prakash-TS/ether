@@ -216,6 +216,42 @@ func TestVelaRelayWaitsForOpeningMedia(t *testing.T) {
 	}
 }
 
+// A player with one segment of 4 s in hand asks again when it has played it. The
+// first start of a channel therefore waits for the second one, as later starts do.
+func TestAFirstStartWaitsForTheSecondLongSegment(t *testing.T) {
+	for name, tc := range map[string]struct {
+		caps   core.ClientCaps
+		piece  time.Duration
+		pieces int
+	}{
+		"2 s":                 {piece: 2 * time.Second, pieces: 1},
+		"3 s":                 {piece: 3 * time.Second, pieces: 1},
+		"4 s":                 {piece: 4 * time.Second, pieces: 2},
+		"5 s":                 {piece: 5 * time.Second, pieces: 2},
+		"8 s":                 {piece: 8 * time.Second, pieces: 1}, // the next one comes after the wait
+		"4 s, Apple":          {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Platform: "tvOS"}},
+		"4 s, Chrome's own":   {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Platform: "web", NativeBrowserLiveHLS: true}},
+		"4 s, Plex's own web": {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Product: "Plex Web"}},
+	} {
+		for _, copyFirst := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, Copy first %t", name, copyFirst), func(t *testing.T) {
+				tc.caps.Protocol = "vela"
+				p := testService(t, Options{}).newRelayProducer(&session{info: SessionInfo{ID: "vela-start"}, copyFirst: copyFirst},
+					core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}},
+					tc.caps, core.Decision{VideoCopy: true, Container: transcode.ContainerFMP4}, 2*time.Second)
+				p.tl.now = func() time.Time { return time.Unix(1_000_000, 0) }
+				pieces := 0
+				for ; !p.tl.started() && pieces < 3; pieces++ {
+					p.tl.ingest(&ownedSegment{dur: tc.piece, ext: "m4s", data: []byte("piece")})
+				}
+				if pieces != tc.pieces {
+					t.Errorf("began with %d segments, want %d", pieces, tc.pieces)
+				}
+			})
+		}
+	}
+}
+
 func TestEncodedRelayKeepsOpeningMediaAcrossQuietSocket(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

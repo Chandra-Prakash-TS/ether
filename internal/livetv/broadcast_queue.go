@@ -8,6 +8,7 @@ import (
 )
 
 type broadcastQueuedFrame struct {
+	tick       int64
 	frame      transcode.RawFrame
 	charge     int64
 	guaranteed bool // holds one of the queue's guaranteed picture slots
@@ -33,7 +34,11 @@ type broadcastFrameQueue struct {
 	head       int
 	fps        int
 	tick       int64
+	taken      int64                              // the last tick the encoder took
+	pieceAt    func(tick int64) (at, every int64) // see continuousEncoder.PieceAt
 	repeating  bool
+	repeats    int // pictures repeated so far
+	behind     int // ticks until few may wait no longer than that; see queueWaits
 	held       transcode.RawFrame
 	closed     bool
 	heldPolicy []any
@@ -50,7 +55,7 @@ type broadcastFrameQueue struct {
 }
 
 func newBroadcastFrameQueue(fps int) *broadcastFrameQueue {
-	return &broadcastFrameQueue{fps: fps, frames: make([]broadcastQueuedFrame, 0, fps*6), ready: make(chan struct{}, 1)}
+	return &broadcastFrameQueue{fps: fps, taken: -1, frames: make([]broadcastQueuedFrame, 0, fps*6), ready: make(chan struct{}, 1)}
 }
 
 // guarantee charges slots pictures of pictureBytes to the lookahead budget
@@ -92,6 +97,17 @@ func (q *broadcastFrameQueue) pushReserved(frame transcode.RawFrame, forcePictur
 	guaranteed := false
 	was := q.repeating
 	threshold, recovery := max(q.fps, q.tolerance), q.fps/4
+	limit := max(queueWaits*q.fps, q.tolerance+q.fps*6)
+	if q.behind > 0 {
+		limit = threshold + 2*q.fps
+	}
+	if left := int64(0); !bursting && pending >= limit {
+		if left = q.leaveOutLocked(); left > 0 {
+			frame.LeftOut, pending, q.behind = left, len(q.frames)-q.head, queueWaits*q.fps
+		}
+	} else if q.behind > 0 && pending <= recovery {
+		q.behind--
+	}
 	if slowEncoder {
 		threshold, recovery = max(1, q.fps/4), max(1, q.fps/8)
 	}
@@ -125,13 +141,14 @@ func (q *broadcastFrameQueue) pushReserved(frame transcode.RawFrame, forcePictur
 	if repeat && !forcePicture && q.held.Video != nil {
 		frame.SetVideoFrom(q.held)
 		frame.RepeatVideo = true
+		q.repeats++
 		frame.PolicyTags = mergeBroadcastTags(frame.PolicyTags, q.heldPolicy)
 	} else {
 		q.held.SetVideoFrom(frame)
 		q.heldPolicy = frame.PolicyTags
 	}
 	q.tick++
-	q.frames = append(q.frames, broadcastQueuedFrame{frame: frame, charge: charge, guaranteed: guaranteed})
+	q.frames = append(q.frames, broadcastQueuedFrame{tick: q.tick - 1, frame: frame, charge: charge, guaranteed: guaranteed})
 	changed, repeating = was != q.repeating, q.repeating
 	q.mu.Unlock()
 	select {
@@ -149,6 +166,7 @@ func (q *broadcastFrameQueue) pop(ctx context.Context) (transcode.RawFrame, bool
 		q.mu.Lock()
 		if q.head < len(q.frames) {
 			frame := q.frames[q.head]
+			q.taken = frame.tick
 			q.frames[q.head] = broadcastQueuedFrame{}
 			q.room.Release(frame.charge)
 			if frame.guaranteed {
@@ -176,19 +194,58 @@ func (q *broadcastFrameQueue) pop(ctx context.Context) (transcode.RawFrame, bool
 	}
 }
 
+// queueWaits is how many seconds may wait for an encoder that does not keep up. Up to
+// there a player plays on from what it has. Beyond that it stands, and all that waits is
+// one picture again and again: it is left out with its sound, and the channel goes on with
+// what is on now. From then on, until the encoder has kept up for as long, only two
+// seconds more than usual may wait.
+const queueWaits = 12
+
+// leaveOutLocked takes whole segments out of what waits, up to the tick that comes next,
+// if a segment begins with that. It returns how many ticks are left out before it.
+func (q *broadcastFrameQueue) leaveOutLocked() int64 {
+	if q.pieceAt == nil {
+		return 0
+	}
+	at, every := q.pieceAt(q.frames[q.head].tick)
+	if q.tick <= at || every <= 0 || (q.tick-at)%every != 0 {
+		return 0
+	}
+	keep := q.head
+	for keep < len(q.frames) && q.frames[keep].tick < at {
+		keep++
+	}
+	for i := keep; i < len(q.frames); i++ {
+		q.releaseLocked(q.frames[i])
+	}
+	clear(q.frames[keep:])
+	q.frames = q.frames[:keep]
+	last := q.taken
+	if keep > q.head {
+		last = q.frames[keep-1].tick
+	}
+	return q.tick - 1 - last
+}
+
+func (q *broadcastFrameQueue) releaseLocked(f broadcastQueuedFrame) {
+	f.frame.ReleaseVideo()
+	q.room.Release(f.charge)
+	if f.guaranteed {
+		q.guaranteedUsed--
+	}
+}
+
 func (q *broadcastFrameQueue) close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
 	q.held.ReleaseVideo()
 	q.heldPolicy = nil
-	for i := q.head; i < len(q.frames); i++ {
-		q.frames[i].frame.ReleaseVideo()
-		q.room.Release(q.frames[i].charge)
+	for _, frame := range q.frames[q.head:] {
+		q.releaseLocked(frame)
 	}
 	q.frames = nil
 	q.head = 0
-	q.guaranteedUsed = 0
 	q.room.Close()
 	if q.releaseGuarantee != nil {
 		q.releaseGuarantee()

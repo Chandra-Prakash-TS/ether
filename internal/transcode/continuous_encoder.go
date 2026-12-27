@@ -25,7 +25,7 @@ var _ ContinuousRunner = (*Manager)(nil)
 type continuousEncoder struct {
 	speed   atomic.Uint64
 	retunes continuousRetunes
-	skipped int64 // input ticks lost to restarts; scheduler only
+	skipped atomic.Int64 // input ticks lost to restarts; set by the scheduler
 	*continuousProcess
 	closeOnce     sync.Once
 	mu            sync.Mutex
@@ -141,7 +141,7 @@ func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, t
 	*child = replacement
 	// The pictures the old run held are lost, so the segments resume that much
 	// later on the input's clock. Cuts and policy follow the media.
-	e.skipped = tick - tsOffsetTick
+	e.skipped.Store(tick - tsOffsetTick)
 	return nil
 }
 
@@ -167,6 +167,19 @@ func (e *continuousEncoder) judgeHardware(old *continuousChild, err error, silen
 		e.gpuFailover.rejectEncoderFailure(spec, nil, said, reason)
 	}
 	e.gpuFailover.diag = fallbackDiagnosticsFor(runSpec{Accel: old.accel}, nil, err.Error())
+}
+
+// PieceAt is the first tick from tick on at which a whole segment begins, and how many
+// ticks such a segment has. A caller that is far behind may leave out whole ones between
+// two such ticks and say so in LeftOut: their numbers and their time are left out as well,
+// so what follows keeps its place on the channel's clock. If a restart moves the cuts in
+// between, the segment under way goes on with what is on now.
+func (e *continuousEncoder) PieceAt(tick int64) (at, every int64) {
+	g, _, steady := continuousLadder(e.req.Source, e.req.SegmentDuration, e.req.LiveSource)
+	base, _ := continuousSegmentFrames(e.req.Source, e.req.SegmentDuration, e.req.LiveSource, e.req.StartSeq)
+	skipped := e.skipped.Load()
+	media := max(tick-skipped, 1, steady-base)
+	return skipped + media + (g-(base+media-steady)%g)%g, g
 }
 
 // StartEncoder starts a fixed rendition. Scaling stays in ffmpeg (one scale per
@@ -353,7 +366,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 				}
 			}
 
-			mediaTick := tick - enc.skipped
+			mediaTick := tick - enc.skipped.Load()
 			absTick := baseStart + mediaTick
 			if mediaTick > 0 && absTick >= steady && (absTick-steady)%g == 0 {
 				seq := int64(len(startup)) + (absTick-steady)/g
@@ -369,13 +382,21 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 						seq = enc.index.nextSeq()
 						start, _ := continuousSegmentFrames(r.Source, r.SegmentDuration, r.LiveSource, seq)
 						mediaTick = start - baseStart
-						enc.skipped = tick - mediaTick
+						enc.skipped.Store(tick - mediaTick)
+					}
+					if f.LeftOut > 0 {
+						seq += f.LeftOut / g
+						enc.index.skipTo(seq)
+						start, _ := continuousSegmentFrames(r.Source, r.SegmentDuration, r.LiveSource, seq)
+						mediaTick = start - baseStart
+						tick += f.LeftOut
+						enc.skipped.Store(tick - mediaTick)
 					}
 				}
 				if change := enc.retunes.take(); change != nil {
 					finish()
 					next, swapErr = enc.exchange(change, seq, tick, mediaTick)
-				} else if enc.wantBoundarySwap(child) {
+				} else if f.LeftOut > 0 || enc.wantBoundarySwap(child) {
 					finish()
 					next, swapErr = enc.startGeneration(seq, tick, mediaTick)
 				} else {
@@ -391,7 +412,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 
 			for {
 				// Again after a restart: the replacement takes this picture.
-				enc.index.recordPolicy(tick-enc.skipped, f.PolicyTags)
+				enc.index.recordPolicy(tick-enc.skipped.Load(), f.PolicyTags)
 				localTick := tick - child.startTick
 				vch, ach := child.video, child.audio
 				// Ten input pictures/s under pressure; fps repeats after scale/format.
@@ -509,6 +530,10 @@ func (m *Manager) continuousEncodeArgsAtFor(st *hardwareState, r EncoderRequest,
 		feat = st.feat
 	}
 	f := r.Source
+	halved := r.faster && f.FPSNum > 30*f.FPSDen
+	if halved {
+		f.FPSDen *= 2 // every second one: even motion at half the work
+	}
 	rate := fmt.Sprintf("%d/%d", f.FPSNum, f.FPSDen)
 	args := []string{"-hide_banner", "-loglevel", "warning", "-stats_period", "1", "-progress", "pipe:2", "-nostdin", "-y", "-filter_threads", "1"}
 	enc, _ := videoEncoder(r.Decision.VideoCodec, accel, feat)
@@ -540,6 +565,9 @@ func (m *Manager) continuousEncodeArgsAtFor(st *hardwareState, r EncoderRequest,
 	w, h := outputSize(f.Width, f.Height, r.Decision.MaxHeight)
 	needsScale := f.Width != w || f.Height != h
 	var vfParts []string
+	if halved {
+		vfParts = append(vfParts, "fps="+rate) // nothing below works on the others
+	}
 	if needsScale {
 		vfParts = append(vfParts, fmt.Sprintf("scale=%d:%d", w, h))
 	}
@@ -640,7 +668,7 @@ func (e *continuousEncoder) write(ctx context.Context, f RawFrame, copyFrame boo
 		return e.writeError()
 	}
 	defer func() { <-e.writeMu }()
-	if len(f.Video) != e.req.Source.Width*e.req.Source.Height*3/2 || len(f.PCM) != tickPCM(e.req.Source, e.tick) {
+	if len(f.Video) != e.req.Source.Width*e.req.Source.Height*3/2 || len(f.PCM) != tickPCM(e.req.Source, e.tick+f.LeftOut) {
 		return errors.New("transcode: raw tick size mismatch")
 	}
 	if e.ctx.Err() != nil {
@@ -668,7 +696,7 @@ func (e *continuousEncoder) write(ctx context.Context, f RawFrame, copyFrame boo
 			}
 			e.index.setStart(at)
 		}
-		e.tick++
+		e.tick += f.LeftOut + 1
 		return nil
 	}
 }

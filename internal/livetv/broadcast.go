@@ -785,6 +785,11 @@ func (b *broadcast) startRendition(ctx context.Context, id string, decision core
 	r.grant, r.startSeq, r.originDone, r.height, r.kbps, r.id, r.encoder, r.cancel, r.viewers = grant, startSeq, make(chan struct{}), decision.MaxHeight, decision.BitrateKbps, id, encoder, cancel, 1
 	r.queue = newBroadcastFrameQueue((b.format.FPSNum + b.format.FPSDen - 1) / b.format.FPSDen)
 	r.queue.guarantee(broadcastGuaranteedPictures, rawPictureBytes(b.format))
+	if cuts, ok := encoder.(interface {
+		PieceAt(tick int64) (at, every int64)
+	}); ok {
+		r.queue.pieceAt = cuts.PieceAt
+	}
 	b.mu.Lock()
 	if b.closed || b.ctx.Err() != nil {
 		b.mu.Unlock()
@@ -798,11 +803,8 @@ func (b *broadcast) startRendition(ctx context.Context, id string, decision core
 	b.hadViewer = true
 	b.lastViewer = time.Now()
 	b.updateExtraLocked()
-	b.wg.Add(2)
-	if b.shared() {
-		b.wg.Add(1)
-		go func() { defer b.wg.Done(); b.watchPicture(lifetime, r) }()
-	}
+	b.wg.Add(3)
+	go func() { defer b.wg.Done(); b.watchPicture(lifetime, r) }()
 	b.mu.Unlock()
 	go func() {
 		defer b.wg.Done()

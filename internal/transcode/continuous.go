@@ -37,6 +37,7 @@ type RawFrame struct {
 	SourcePTS      time.Duration
 	SourcePTSValid bool
 	RepeatVideo    bool   // encoder may repeat this picture at a lower input cadence
+	LeftOut        int64  // ticks the caller left out before this one; see continuousEncoder.PieceAt
 	Video          []byte // len = W*H*3/2
 	PCM            []byte // len = samples*Channels*2
 	videoBuffer    *rawVideoBuffer

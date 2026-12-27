@@ -137,6 +137,28 @@ func TestAPickedKeptCopyIsOpenedWhenItsCheckGetsNoAnswer(t *testing.T) {
 	})
 }
 
+// A picked copy that was only saved a moment ago, beside another version, has no result of
+// a check yet. It opens as fast as one that is not saved, and is checked once it plays.
+func TestAPickedCopySavedWithoutAResultOpensAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &providerHealth{beat: 900 * time.Millisecond, takes: 20 * time.Second}
+		v := &replayVault{entry: vault.Entry{Key: "sample", Kind: vault.KindUsenet, Name: "The.Signal.1999.1080p.WEB-DL.H264-GRP", Size: 8000 << 20}}
+		idx := &fakeIndexer{releases: continuationReleases(1)}
+		s := New(idx, h, nil, testCfg(), Options{Vault: v, Verifier: h, HealthTTL: -1})
+		defer s.Close()
+		ctx := core.WithIndexerPurpose(core.WithExplicitPlay(t.Context()), core.IndexerPurposePlayback)
+		pressed := time.Now()
+		res, err := s.Resolve(ctx, core.ResolveRequest{Title: matrixTitle(), Client: webCaps(), Prefer: "vault-sample", PreferredOnly: true})
+		took := time.Since(pressed)
+		if err != nil || res.Release.ID != "vault-sample" || !res.DeferredPlaybackHealth || took > 500*time.Millisecond {
+			t.Fatalf("Play = %s, %v after %s; want the picked copy at once", played(res), err, took)
+		}
+		if n := h.checks.Load(); n != 0 || idx.searches.Load() != 0 || v.entry.Health != vault.HealthUnknown {
+			t.Errorf("%d checks, %d searches, health %v; want none and nothing marked", n, idx.searches.Load(), v.entry.Health)
+		}
+	})
+}
+
 // The watch hands on what it sees, and the work nobody waits for has none.
 func TestWatchOfACheckHandsOnWhatItReceives(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {

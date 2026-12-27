@@ -117,8 +117,18 @@ func (s *Service) deferFixedUsenetHealth(ctx context.Context, req core.ResolveRe
 func (s *Service) canStartUsenetBeforeFullHealth(ctx context.Context, rel core.Release) bool {
 	return !channelAvailabilityCheck(ctx) && playbackSearch(ctx) &&
 		core.PlaybackAudioSearch(ctx) == nil && protocolOf(rel) == core.ProtocolUsenet &&
-		vault.KeyOf(rel) == "" && !rel.OpensOnDemand() && !rel.GrantedLocalFile() &&
+		(vault.KeyOf(rel) == "" || s.savedUnjudged(ctx, rel)) && !rel.OpensOnDemand() && !rel.GrantedLocalFile() &&
 		!s.isBadRelease(rel) && !s.recentlyFailedRelease(rel) && !s.usenetVerdictRejected(rel, nil)
+}
+
+// savedUnjudged reports a saved copy that no check has judged yet, such as one that was
+// fetched beside another version a moment ago. That it is saved says nothing about it.
+func (s *Service) savedUnjudged(ctx context.Context, rel core.Release) bool {
+	if s.vault == nil {
+		return false
+	}
+	e, err := s.vault.Entry(ctx, vault.KeyOf(rel))
+	return err == nil && e.Kind == vault.KindUsenet && e.Health == vault.HealthUnknown
 }
 
 func (s *Service) usenetVerdictRejected(rel core.Release, payload []byte) bool {

@@ -136,6 +136,17 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 	}
 	play, cancel := context.WithTimeout(ctx, playStartDeadline)
 	defer cancel()
+	if s.deferFixedUsenetHealth(ctx, req, nil, ranked[pickIdx].rel) {
+		// Saved a moment ago and never judged: it opens as fast as one that is not saved.
+		if start := s.fetchOptimisticUsenet(play, req.Title.Key, ranked[pickIdx], &local, true); start.outcome == attemptReady {
+			ranked[pickIdx].rel = start.rel
+			tr.Candidates, tr.Winner, tr.Unverified = local.Candidates, local.Winner, true
+			tr.Discovery = append(tr.Discovery, DiscoveryTrace{Path: "vault", Count: len(releases)})
+			res := s.resolution(req.Title.Key, ranked[pickIdx:pickIdx+1], 0, start.nzb, tr)
+			res.DeferredPlaybackHealth = true
+			return nil, res, false, nil
+		}
+	}
 	i, payload, err := s.validateCandidates(play, ranked[pickIdx:pickIdx+1], &local, 1)
 	if i < 0 || err != nil {
 		if ctx.Err() != nil {

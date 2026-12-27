@@ -518,6 +518,9 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 			unmanaged = r.unmanagedInUseLocked(source) + r.external[source]
 			r.mu.Unlock()
 		}
+		if err := s.renewRunOut(ctx, source, slotLogin); err != nil {
+			return nil, err
+		}
 		holder, claimed := randomID(), time.Now()
 		a = p.newest(source+"\x00"+candidate.ID, a)
 		slot, reported, err := s.claimLoginSlot(ctx, source, slotLogin, holder, a, limit, unmanaged)
@@ -600,12 +603,14 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 }
 
 // renewLogin keeps the lease's place until the stream ends. A database that is
-// busy for a while must not cut a stream whose place still counts: a renewal
-// that fails is tried again until the place has run out.
+// busy or away for a while must not cut a stream whose place still counts: a
+// renewal that fails is tried again until the place has run out. On a server
+// that is alone it is tried for as long as it takes, for nobody else can have
+// taken the place.
 func (s *Service) renewLogin(ctx context.Context, l *loginLease) {
 	timer := time.NewTimer(loginRenewEvery)
 	defer timer.Stop()
-	until, failing := l.until, false
+	failing := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -618,9 +623,16 @@ func (s *Service) renewLogin(ctx context.Context, l *loginLease) {
 		case <-timer.C:
 		}
 		now := time.Now()
+		s.loginPool.mu.Lock()
+		until := l.until
+		s.loginPool.mu.Unlock()
 		left := until.Sub(now)
 		// A write that waits keeps its turn, so it gets half of the time left.
-		attempt, cancel := context.WithTimeout(ctx, min(left, max(left/2, loginRenewLeast)))
+		wait := max(left/2, loginRenewLeast)
+		if left > 0 && !s.alone() {
+			wait = min(wait, left)
+		}
+		attempt, cancel := context.WithTimeout(ctx, wait)
 		held, err := s.renewLoginSlot(attempt, l, now)
 		cancel()
 		if ctx.Err() != nil {
@@ -628,11 +640,11 @@ func (s *Service) renewLogin(ctx context.Context, l *loginLease) {
 			continue
 		}
 		if held {
-			until, failing = now.Add(loginSlotFor), false
+			failing = false
 			timer.Reset(loginRenewEvery)
 			continue
 		}
-		if err != nil && time.Now().Before(until) {
+		if err != nil && (time.Now().Before(until) || s.alone()) {
 			if !failing {
 				s.logger().Warn("live stream's provider connection could not be renewed; trying again", "source", l.source, "took", time.Since(now), "left", time.Until(until), "error", err)
 			}
@@ -661,16 +673,45 @@ func (s *Service) renewLogin(ctx context.Context, l *loginLease) {
 	}
 }
 
+func (s *Service) alone() bool { return s.o.Alone == nil || s.o.Alone() }
+
 // renewLoginSlot keeps the lease's place from now on for loginSlotFor. It is false
-// without an error when the place has run out or somebody else has it.
+// without an error when somebody else has it. One that ran out while the database
+// was away is still the lease's own as long as nobody else has taken it.
 func (s *Service) renewLoginSlot(ctx context.Context, l *loginLease, now time.Time) (bool, error) {
-	result, err := s.o.DB.ExecContext(ctx, `UPDATE livetv_login_slots SET until_ms=? WHERE source_id=? AND login_id=? AND slot=? AND holder=? AND until_ms>?`,
-		now.Add(loginSlotFor).UnixMilli(), l.source, l.login, l.slot, l.holder, now.UnixMilli())
+	result, err := s.o.DB.ExecContext(ctx, `UPDATE livetv_login_slots SET until_ms=? WHERE source_id=? AND login_id=? AND slot=? AND holder=?`,
+		now.Add(loginSlotFor).UnixMilli(), l.source, l.login, l.slot, l.holder)
 	if err != nil {
 		return false, err
 	}
 	n, err := result.RowsAffected()
-	return n == 1, err
+	if err != nil || n != 1 {
+		return false, err
+	}
+	s.loginPool.mu.Lock()
+	l.until = now.Add(loginSlotFor)
+	s.loginPool.mu.Unlock()
+	return true, nil
+}
+
+// renewRunOut takes back the places of the streams that run here before a new
+// stream could get one of them: they run out while the database is away.
+func (s *Service) renewRunOut(ctx context.Context, source, login string) error {
+	now := time.Now()
+	var out []*loginLease
+	s.loginPool.mu.Lock()
+	for _, l := range s.loginPool.live {
+		if l.source == source && l.login == login && !l.lost.Load() && !now.Before(l.until) {
+			out = append(out, l)
+		}
+	}
+	s.loginPool.mu.Unlock()
+	for _, l := range out {
+		if _, err := s.renewLoginSlot(ctx, l, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) releaseLogin(l *loginLease) {

@@ -508,7 +508,10 @@ type Options struct {
 	WorkAllowed func() bool
 	// Database is this node's view of whether the database can be reached. While
 	// it can't, every request is refused, and no viewer's silence counts.
-	Database        *store.Availability
+	Database *store.Availability
+	// Alone reports that no other server could use the providers' connections.
+	// Nil is a server that has no others.
+	Alone           func() bool
 	AdmitWork       func(context.Context) (context.Context, func(), error)
 	PlacedGuide     func(context.Context, string) (PlacedGuideSnapshot, error)
 	PlacedVODSearch func(context.Context, core.SearchRequest, func([]core.Release)) ([]core.Release, error)

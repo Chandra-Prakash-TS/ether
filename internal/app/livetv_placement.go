@@ -111,6 +111,9 @@ func (a *App) liveTVWorkAllowed() bool {
 	return wanted && a.liveTVWorker.Load() && (!a.dbAvail.Down() || a.liveTVAlone.Load())
 }
 
+// liveTVAloneNow reports that no other server could serve Live TV.
+func (a *App) liveTVAloneNow() bool { return !a.clustered() || a.liveTVAlone.Load() }
+
 // admitLiveTVWork binds provider operations and local owner requests to
 // placement, including work started outside the private HTTP handler.
 func (a *App) admitLiveTVWork(ctx context.Context) (context.Context, func(), error) {

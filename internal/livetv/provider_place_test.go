@@ -2,6 +2,7 @@ package livetv
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -38,13 +39,15 @@ func TestLiveStreamOutlivesABusyDatabase(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		held   time.Duration
+		others bool // another server could use the connection
 		taken  bool // another holder has the place afterwards
 		lives  bool
 		failed int // a run of failed renewals is told once
 	}{
 		{name: "six seconds", held: 16 * time.Second, lives: true}, // the first renewal is due after ten
 		{name: "forty seconds", held: 40 * time.Second, lives: true, failed: 1},
-		{name: "until the place has run out", held: 46 * time.Second, failed: 1},
+		{name: "until the place has run out", held: 46 * time.Second, others: true, failed: 1},
+		{name: "an hour on a server that is alone", held: time.Hour, lives: true, failed: 1},
 		{name: "somebody else has the place", held: time.Second, taken: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,7 +58,7 @@ func TestLiveStreamOutlivesABusyDatabase(t *testing.T) {
 			defer db.Close()
 			synctest.Test(t, func(t *testing.T) {
 				var log lockedBuffer
-				s := testService(t, Options{DB: db, Logger: slog.New(slog.NewTextHandler(&log, nil)), Now: time.Now})
+				s := testService(t, Options{DB: db, Logger: slog.New(slog.NewTextHandler(&log, nil)), Now: time.Now, Alone: func() bool { return !tc.others }})
 				defer func() {
 					s.Close()
 					synctest.Wait()
@@ -98,10 +101,20 @@ func TestLoginPlaceRenewal(t *testing.T) {
 			t.Fatalf("%s: held %v, want %v (%v)", when, held, want, err)
 		}
 	}
-	start := l.until.Add(-loginSlotFor)
+	start := time.Now()
 	renewed("after ten seconds", start.Add(10*time.Second), true)
 	renewed("just before it runs out", start.Add(54*time.Second), true)
-	renewed("after it has run out", start.Add(100*time.Second), false)
+	renewed("after it has run out, and nobody took it", start.Add(200*time.Second), true)
+	// It ran out while the database was away, and a second stream comes first.
+	if _, err := s.o.DB.ExecContext(t.Context(), `UPDATE livetv_login_slots SET until_ms=1`); err != nil {
+		t.Fatal(err)
+	}
+	s.loginPool.mu.Lock()
+	l.until = start
+	s.loginPool.mu.Unlock()
+	if other, err := s.leaseLogin(t.Context(), l.source, "https://panel.example/live/one/secret/2.ts", http.Header{}); !errors.Is(err, ErrProviderBusy) {
+		t.Fatalf("the only connection was given to a second stream: %v, %v", other, err)
+	}
 	if _, err := s.o.DB.ExecContext(t.Context(), `UPDATE livetv_login_slots SET holder='another node'`); err != nil {
 		t.Fatal(err)
 	}

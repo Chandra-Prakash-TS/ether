@@ -265,7 +265,6 @@ type passthroughProducer struct {
 	suggest      chan sourceChoice
 	provider     providerTracker
 	providerFeed atomic.Pointer[steadyFeed]
-	relay        atomic.Pointer[relayProducer]
 	login        *loginLease // held by the producer, independently of its viewers
 	releaseSlot  func()
 	inputKey     string
@@ -293,7 +292,6 @@ type passthroughProducer struct {
 	steadyClass   string
 	churnAt       []time.Time
 	seenSplices   int
-	seenSkipped   int64
 }
 
 func (p *passthroughProducer) manifestFor(raw string) *cachedManifest {
@@ -502,9 +500,6 @@ func (p *passthroughProducer) noteLoginFailure(lease *loginLease, err error) {
 }
 
 func (p *passthroughProducer) servingProvider() *providerChange {
-	if relay := p.relay.Load(); relay != nil {
-		return relay.servingProvider()
-	}
 	return steadyProvider(p.providerFeed.Load(), p.provider.current.Load())
 }
 
@@ -536,7 +531,7 @@ func (p *passthroughProducer) run(ctx context.Context) {
 	backoff := 250 * time.Millisecond
 	defer p.reportHistory()
 	defer p.closeSteady()
-	var renewAfter, overlongAttempt time.Time
+	var renewAfter time.Time
 	for ctx.Err() == nil {
 		if p.takeSteady() {
 			continue
@@ -586,16 +581,6 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			p.tl.fail(err)
 			return
 		}
-		var oversize *passthroughOversize
-		if errors.As(err, &oversize) {
-			if p.handoffOverlong(ctx) {
-				return
-			}
-			// Keep the playlist valid when encoding is unavailable. The next
-			// legal input segment can still play after the gap.
-			p.ingest.skipOversize(oversize.segment)
-			continue
-		}
 		p.watchChurn(ctx)
 		if p.waitingForSteady() {
 			continue
@@ -624,16 +609,6 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			td = max(p.ingest.target, 2*time.Second)
 		}
 		stale := p.ingest.stale(now)
-		if err == nil && !progress && !p.ingest.renewing && p.ingest.position.valid &&
-			!p.ingest.lastNew.Equal(overlongAttempt) && now.Sub(p.ingest.lastNew) >= td+passthroughCutGrace {
-			// With a healthy playlist and no closed cut, the next one is
-			// already late. Prepare the encoder while the timeline holds;
-			// ordinary HLS cannot supply its bytes until the cut closes.
-			overlongAttempt = p.ingest.lastNew
-			if p.handoffOverlong(ctx) {
-				return
-			}
-		}
 		var segErr *segmentError
 		isSegErr := errors.As(err, &segErr)
 		var providerErr *TuneError
@@ -691,7 +666,6 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			if rerr := p.reresolve(ctx); rerr != nil {
 				p.log.Warn("owned passthrough re-resolution failed", Diagnose("source_resolve", rerr).LogAttrs()...)
 			}
-			p.churn(ctx, "stall")
 			continue
 		case p.reresolved && (hard || p.errs >= 6 || stale >= 2*td):
 			// Third rung: the next source in the channel's health order.
@@ -702,9 +676,7 @@ func (p *passthroughProducer) run(ctx context.Context) {
 				p.stalls++
 			}
 			p.s.recordSourceHealth(p.c.ID, p.src, firstErr(err, errOriginStalled), false)
-			if p.failover(ctx) && pluginDenied {
-				p.churn(ctx, "stall")
-			}
+			p.failover(ctx)
 			sleepCtx(ctx, p.roundDelay())
 			p.reresolved, p.errs = false, 0
 			continue
@@ -717,9 +689,6 @@ func (p *passthroughProducer) run(ctx context.Context) {
 			// The next segment is due one segment duration after this one
 			// was listed; poll just before then.
 			wait = max(p.ingest.lastDur*8/10, 250*time.Millisecond)
-		} else if p.ingest.position.valid && !p.ingest.lastNew.Equal(overlongAttempt) {
-			untilDeadline := p.ingest.lastNew.Add(td + passthroughCutGrace).Sub(now)
-			wait = min(wait, max(untilDeadline, 250*time.Millisecond))
 		}
 		sleepCtx(ctx, wait)
 	}

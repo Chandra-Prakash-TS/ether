@@ -155,22 +155,6 @@ func (s *Service) learnedHealth(channelID string, src StreamSource) *LearnedSour
 	return &l
 }
 
-// noteRelayEscalation records why a copy relay left copy, into the source's
-// decaying evidence and its mode history.
-func (p *relayProducer) noteRelayEscalation(class string, gap time.Duration) {
-	ss := p.sess.Load()
-	ss.mu.Lock()
-	c, src := ss.info.Channel, ss.inputSource
-	ss.mu.Unlock()
-	switch class {
-	case "damage":
-		p.s.noteSourceEvidence(c.ID, src, SourceEvidence{DamageEvents: 1})
-	case "keyframe":
-		p.s.noteSourceEvidence(c.ID, src, SourceEvidence{KeyframeGap: gap})
-	}
-	p.s.noteSourceMode(c.ID, src, "copy", "escalated")
-}
-
 // noteRelayEnd records the mode a relay session ended in.
 func (p *relayProducer) noteRelayEnd() {
 	ss := p.sess.Load()
@@ -188,12 +172,8 @@ func (p *relayProducer) noteRelayEnd() {
 	case p.dec.VideoCopy:
 		mode = "copy"
 	}
-	outcome := "ok"
-	if p.escalated {
-		outcome = "escalated"
-	}
 	p.mu.Unlock()
-	p.s.noteSourceMode(c.ID, src, mode, outcome)
+	p.s.noteSourceMode(c.ID, src, mode, "ok")
 }
 
 // churn counts a slate episode or format reopen and reports whether the
@@ -276,7 +256,6 @@ func (p *relayProducer) takeSteady() bool {
 	if f, ok := feed.(*steadyFeed); ok {
 		p.providerFeed.Store(f)
 	}
-	wasCopy := p.dec.VideoCopy && !p.escalated
 	p.escalated = true
 	p.dec.VideoCopy, p.dec.Container = false, transcode.ContainerMPEGTS
 	p.startedAt = time.Now()
@@ -291,9 +270,6 @@ func (p *relayProducer) takeSteady() bool {
 	}
 	hedge.close()
 	overlap.close()
-	if wasCopy {
-		p.noteRelayEscalation(class, 0)
-	}
 	p.log.Warn("owned relay handed off to Steady", "evidence", class)
 	return true
 }

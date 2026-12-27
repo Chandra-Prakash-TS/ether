@@ -13,16 +13,16 @@ import (
 // capacity), there is no way back mid-session, and only a TS timeline can
 // take Steady's TS feed after a discontinuity.
 
-// watchChurn turns the timeline's codec splices and skipped segments into
-// churn (run loop only).
+// passthroughCutGrace is how far past the target the provider's next cut may
+// be before the reconnect screen covers it.
+const passthroughCutGrace = 750 * time.Millisecond
+
+// watchChurn turns the timeline's codec splices into churn (run loop only). A
+// stall or a lost segment is none: Steady would not have that media either.
 func (p *passthroughProducer) watchChurn(ctx context.Context) {
 	if n := p.tl.codecSpliceCount(); n > p.seenSplices {
 		p.seenSplices = n
 		p.churn(ctx, "format")
-	}
-	if p.ingest != nil && p.ingest.skippedTotal > p.seenSkipped {
-		p.seenSkipped = p.ingest.skippedTotal
-		p.churn(ctx, "damage")
 	}
 }
 
@@ -141,7 +141,6 @@ func (p *passthroughProducer) takeSteady() bool {
 	p.releaseInput()
 	p.tl.endPassthroughDeadline()
 	p.reportHistory()
-	p.s.noteSourceMode(p.c.ID, p.src, "passthrough", "escalated")
 	if p.ingest == nil {
 		p.ingest = newHLSIngest(p.tl, nil, p.log, 0, 2)
 	}

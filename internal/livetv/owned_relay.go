@@ -91,7 +91,6 @@ type relayProducer struct {
 	gen              int
 	ingest           *hlsIngest
 	escalated        bool
-	retainingCopy    bool // the encoder starts on the first unaired copy cut
 	copyFirst        bool
 	renewalPositions relaySourcePositions // retained across failed renewal attempts in the run loop
 	// hedge is a re-encode started beside a copy producer that is slow to
@@ -115,9 +114,11 @@ type relayProducer struct {
 	producing atomic.Bool
 	// openingBusy lets the tune deadline report local encoder admission.
 	openingBusy atomic.Bool
-	// damaged is set when a copy segment failed its decode check: the
+	// damaged is set when copy segments failed their decode check: the
 	// source is delivering damage copy passes straight to the player.
 	damaged atomic.Bool
+	// badSegments counts the damaged copy segments in a row (run loop only).
+	badSegments int
 	// reformat holds the source's new format when copy output stopped
 	// matching its own PMT; the producer reopens on the new format.
 	reformat      *mediaFormat
@@ -217,7 +218,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 		}
 	}
 	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst}
-	p.updateOutputDeadline(info, dec, false)
+	p.updateOutputDeadline(info, dec)
 	p.bind(ss)
 	tl.producing = p.producing.Load
 	tl.inputHealth = func() (UpstreamHealth, bool) { return p.s.inputHealth(p.sess.Load()) }
@@ -227,7 +228,6 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 	p.ingest.accept = p.accept
 	p.ingest.split = p.split
 	p.ingest.copyFits = p.copyFits
-	p.ingest.skipOverlong = ss.copyFirst
 	return p
 }
 
@@ -239,9 +239,9 @@ func browserRelayStartup(caps core.ClientCaps) bool {
 	return caps.NativeBrowserLiveHLS || strings.EqualFold(caps.Product, "Plex Web")
 }
 
-func (p *relayProducer) updateOutputDeadline(info core.MediaInfo, dec core.Decision, retainCopyInput bool) {
+func (p *relayProducer) updateOutputDeadline(info core.MediaInfo, dec core.Decision) {
 	guardEncoded := p.caps.Protocol == "vela" && dec.EncodesVideo(info) && !browserRelayStartup(p.caps)
-	holdCopyCut := dec.Container == transcode.ContainerFMP4 && !p.copyFirst && (dec.VideoCopy || retainCopyInput)
+	holdCopyCut := dec.Container == transcode.ContainerFMP4 && !p.copyFirst && dec.VideoCopy
 	p.tl.setRelayOutputDeadline(guardEncoded, dec.VideoCopy, holdCopyCut)
 }
 
@@ -384,10 +384,6 @@ func (p *relayProducer) usesRelayCopyChunks(info core.MediaInfo, dec core.Decisi
 // spliced in with a discontinuity unless it is the first producer. A
 // planned splice keeps old media already queued on the timeline.
 func (p *relayProducer) adopt(id string, hls core.HLSSession, cancel context.CancelFunc, info core.MediaInfo, dec core.Decision, cut time.Duration, discard bool) error {
-	return p.adoptRelay(id, hls, cancel, info, dec, cut, discard, false)
-}
-
-func (p *relayProducer) adoptRelay(id string, hls core.HLSSession, cancel context.CancelFunc, info core.MediaInfo, dec core.Decision, cut time.Duration, discard, retainCopyInput bool) error {
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
@@ -401,14 +397,12 @@ func (p *relayProducer) adoptRelay(id string, hls core.HLSSession, cancel contex
 	p.providerFeed.Store(nil)
 	p.rememberOpeningFailureLocked()
 	p.hls, p.cancel, p.info, p.dec, p.cut = hls, cancel, info, dec, cut
-	p.escalated = p.escalated || retainCopyInput
-	p.retainingCopy = retainCopyInput
 	p.reformat = nil
 	p.openedMedia, p.droppedSkewed = false, 0
 	p.startedAt = time.Now()
 	p.tl.producerStarted(p.startedAt)
 	p.tl.setPicture(info, dec)
-	p.updateOutputDeadline(info, dec, retainCopyInput)
+	p.updateOutputDeadline(info, dec)
 	origin := &localRelayOrigin{hls: hls, name: id}
 	if p.ingest.origin == nil {
 		p.ingest.origin = origin
@@ -419,7 +413,7 @@ func (p *relayProducer) adoptRelay(id string, hls core.HLSSession, cancel contex
 		}
 	}
 	p.mu.Unlock()
-	if old != nil && !retainCopyInput {
+	if old != nil {
 		oldCancel()
 		closeReplaced(old)
 	}
@@ -515,7 +509,7 @@ const (
 // openingSkewReason checks a producer's opening segment before publication so
 // an unaligned first segment (missing audio/video, non-keyframe start, or
 // large A/V PTS skew from staggered/demuxed inputs) is held off the playlist.
-func (p *relayProducer) openingSkewReason(seg *ownedSegment, dropped int, retainingCopy bool) string {
+func (p *relayProducer) openingSkewReason(seg *ownedSegment, dropped int) string {
 	var a avAlignment
 	switch seg.ext {
 	case "ts":
@@ -533,9 +527,7 @@ func (p *relayProducer) openingSkewReason(seg *ownedSegment, dropped int, retain
 	if !a.hasVideo {
 		return "missing video"
 	}
-	// At an exact splice, a late audio track must not erase the first
-	// video fragments. The picture still needs a decodable opening.
-	if !a.hasAudio && !retainingCopy {
+	if !a.hasAudio {
 		limit := maxOpeningSkewDrops
 		if p.s == nil {
 			limit = 1
@@ -550,7 +542,7 @@ func (p *relayProducer) openingSkewReason(seg *ownedSegment, dropped int, retain
 	if !a.videoKeyOpen {
 		return "non-keyframe opening"
 	}
-	if !retainingCopy && a.skew > openingAVSkewLimit {
+	if a.skew > openingAVSkewLimit {
 		return fmt.Sprintf("a/v skew %s", a.skew.Round(time.Millisecond))
 	}
 	return ""
@@ -596,14 +588,14 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 		return false
 	}
 	p.mu.Lock()
-	copyMode := p.dec.VideoCopy && !p.escalated
+	copied := p.dec.VideoCopy
+	copyMode := copied && !p.escalated
 	cut := p.cut
 	opened := p.openedMedia
-	retainingCopy := p.retainingCopy
 	dropped := p.droppedSkewed
 	p.mu.Unlock()
 	if !opened && dropped < maxOpeningSkewDrops {
-		if reason := p.openingSkewReason(seg, dropped, retainingCopy); reason != "" {
+		if reason := p.openingSkewReason(seg, dropped); reason != "" {
 			p.mu.Lock()
 			p.droppedSkewed++
 			n := p.droppedSkewed
@@ -615,7 +607,10 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 		}
 	}
 	if copyMode && !p.copyFirst && seg.ext == "ts" && !p.damaged.Load() && damageCheckable(seg.format) && p.s != nil {
-		if damaged, detail := p.s.segmentDamaged(seg.data); damaged {
+		damaged, detail := p.s.segmentDamaged(seg.data)
+		if !damaged {
+			p.badSegments = 0
+		} else {
 			// A connection can join mid-GOP, ahead of the parameter sets.
 			// Give subsequent opening cuts a chance before escalating.
 			if p.ingest != nil && p.ingest.ownTarget && !opened && dropped < maxOpeningSkewDrops {
@@ -625,14 +620,19 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 				p.log.Warn("owned relay skipped a damaged opening segment", "detail", detail)
 				return false
 			}
-			// Copy hands damaged pictures straight to the player, which drops
-			// them (seconds of frozen picture). Keep this one off the
-			// playlist; the producer switches to a re-encode that conceals.
-			p.damaged.Store(true)
+			p.badSegments++
 			if p.log != nil {
-				p.log.Warn("owned relay copy segment carries input damage", "duration", seg.dur, "detail", detail)
+				p.log.Warn("owned relay copy segment carries input damage", "duration", seg.dur, "in_a_row", p.badSegments, "detail", detail)
 			}
-			return false
+			// A player gets over a damaged segment. Leaving copy costs it
+			// more: a new picture format, and the decoder of some TV boxes
+			// stops at that for good. Only a picture that stays broken goes
+			// to a re-encode, which conceals; that segment stays off the
+			// playlist.
+			if !p.tl.started() || p.badSegments >= brokenAfterSegments {
+				p.damaged.Store(true)
+				return false
+			}
 		}
 	}
 	if p.tl != nil {
@@ -641,7 +641,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			h, _ := p.s.inputHealth(p.sess.Load())
 			cadence = max(relayCopyCadence(h, seg.dur), hlsCopyTarget(h, cut))
 		}
-		if target, fits := p.tl.fitRelayCut(seg.dur, cadence); !fits {
+		if target, fits := p.tl.fitRelayCut(seg.dur, cadence); !fits && (!copied || seg.dur > relayCopyTargetLimit) {
 			if p.log != nil {
 				p.log.Warn("owned relay dropped a segment that exceeds the fixed target", "duration", seg.dur, "target", target)
 			}
@@ -654,8 +654,16 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	return true
 }
 
+// brokenAfterSegments is how many damaged segments in a row end a copy.
+const brokenAfterSegments = 3
+
+// copyCutWait is how long a running copy may go without a cut while the input
+// sends. Its viewers see the reconnect screen by then.
+const copyCutWait = 10 * time.Second
+
 // copyFits reserves the target for the entire cut before its parts can
-// publish. One indivisible part sends the original whole cut to the encoder.
+// publish. A cut that came out longer than the target still airs as it is.
+// Only one no player could follow (a jump in the timestamps) does not.
 func (p *relayProducer) copyFits(parts []*ownedSegment) bool {
 	p.mu.Lock()
 	copyMode := p.dec.VideoCopy
@@ -669,8 +677,11 @@ func (p *relayProducer) copyFits(parts []*ownedSegment) bool {
 		longest = max(longest, part.dur)
 	}
 	h, _ := p.s.inputHealth(p.sess.Load())
-	_, fits := p.tl.fitRelayCut(longest, max(relayCopyCadence(h, longest), hlsCopyTarget(h, cut)))
-	return fits
+	if target, fits := p.tl.fitRelayCut(longest, max(relayCopyCadence(h, longest), hlsCopyTarget(h, cut))); !fits {
+		p.log.Info("owned relay copy cut is longer than the playlist target", "duration", longest, "target", target)
+		return longest <= relayCopyTargetLimit
+	}
+	return true
 }
 
 // openingFailure also checks the active encoder while the run loop is
@@ -696,13 +707,11 @@ func (p *relayProducer) rememberOpeningFailureLocked() bool {
 
 func (p *relayProducer) run(ctx context.Context) {
 	warmed := false
-	allowCopyFallback := !p.copyFirst
 	failures := 0
 	var flowing time.Time // since when provider data has arrived without a pause
 	var stalls int64      // the input's stops when its last segment came
 	var backups backupRest
-	var overlong *overlongRelayCut
-	var renewAfter, copyRetryAt time.Time
+	var renewAfter time.Time
 	for sleepCtx(ctx, 100*time.Millisecond) {
 		inputSession := p.sess.Load()
 		if now := p.s.clockNow(); p.tl.started() && !now.Before(renewAfter) &&
@@ -717,43 +726,17 @@ func (p *relayProducer) run(ctx context.Context) {
 				err := p.switchSource(ctx, inputSession, c, src, false)
 				renewAfter = p.s.clockNow().Add(streamRenewRetry)
 				if err == nil {
-					overlong, failures, copyRetryAt = nil, 0, time.Time{}
+					failures = 0
 					continue
 				}
 				p.log.Warn("owned relay stream renewal failed", Diagnose("source_resolve", err).LogAttrs()...)
 			}
 		}
-		if overlong != nil {
-			if p.reencodeFromCut(ctx, overlong) {
-				overlong = nil
-			} else if h, ok := p.s.inputHealth(p.sess.Load()); ok && h.Failed {
-				// A retained cut cannot keep the relay on a dead provider.
-				overlong = nil
-				p.recover(ctx, "input failed")
-			} else if !sleepCtx(ctx, time.Second) {
-				return
-			}
-			continue
-		}
 		p.mu.Lock()
 		in := p.ingest
 		startedAt := p.startedAt
-		waitingForCut := p.retainingCopy && !p.openedMedia && time.Since(startedAt) < 15*time.Second
 		p.mu.Unlock()
-		var progress bool
-		var err error
-		if waitingForCut {
-			// Keep checking credential renewal during replacement startup.
-			poll, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
-			progress, err = in.step(poll)
-			timedOut := poll.Err() == context.DeadlineExceeded
-			cancel()
-			if timedOut && !progress {
-				continue
-			}
-		} else {
-			progress, err = in.step(ctx)
-		}
+		progress, err := in.step(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -781,21 +764,6 @@ func (p *relayProducer) run(ctx context.Context) {
 			p.mu.Lock()
 			p.progress = now
 			p.mu.Unlock()
-		}
-		if errors.As(err, &overlong) {
-			// Retain the cut across encoder admission retries, even when
-			// the copy muxer's playlist slides past its original position.
-			p.tl.producerChanging()
-			continue
-		}
-		if allowCopyFallback && err == nil && !now.Before(copyRetryAt) && p.tl.started() {
-			if cut := p.openCopyCut(p.tl.targetDuration()); cut != nil {
-				if p.reencodeFromCut(ctx, cut) {
-					p.tl.producerChanging()
-					continue
-				}
-				copyRetryAt = time.Now().Add(time.Second)
-			}
 		}
 		if !warmed && p.tl.started() {
 			warmed = true
@@ -825,7 +793,11 @@ func (p *relayProducer) run(ctx context.Context) {
 		}
 		if runs := p.tl.slateRunCount(); runs > p.slateRuns {
 			p.slateRuns = runs
-			if p.churn(now) {
+			p.mu.Lock()
+			copying := p.dec.VideoCopy
+			p.mu.Unlock()
+			// The reconnect screen says nothing against the copy.
+			if !copying && p.churn(now) {
 				p.wantSteady(ctx, "stall")
 			}
 		}
@@ -894,10 +866,10 @@ func (p *relayProducer) run(ctx context.Context) {
 		since := now.Sub(from)
 		// Keyframe starvation: input has kept arriving for this long
 		// without a copy segment being cut. A cold start gets the tune
-		// budget; a running stream a second past the target (sized from
-		// the longest segment seen, so a healthy GOP never reaches it,
-		// and measured from when input resumed, so a source returning
-		// from a stall first gets to its next keyframe).
+		// budget, a running stream copyCutWait (and always a second past
+		// the longest segment seen, so a healthy GOP never reaches it),
+		// measured from when input resumed, so a source returning from a
+		// stall first gets to its next keyframe.
 		starvedFor := time.Duration(0)
 		if !flowing.IsZero() {
 			starvedFor = now.Sub(later(from, flowing))
@@ -910,9 +882,11 @@ func (p *relayProducer) run(ctx context.Context) {
 		// starvation window below the target.
 		lastDur := max(p.tl.lastSegmentDuration(), td)
 		skewSlack := time.Duration(droppedSkewed) * max(cut, 2*time.Second)
-		starveLimit := lastDur + time.Second
+		starveLimit := max(lastDur+time.Second, copyCutWait)
 		hedgeDelay := max(cut, 2*time.Second) + time.Second + skewSlack
-		if cold {
+		if started {
+			// Its viewers have a picture, or had one.
+		} else if cold {
 			starveLimit = max(relayStartWait, 2*cut+2*time.Second) + skewSlack
 			if copyMode && healthy {
 				cadence := relayCopyCadence(h, cut)
@@ -924,8 +898,8 @@ func (p *relayProducer) run(ctx context.Context) {
 				hedgeDelay = max(hedgeDelay, cadence+time.Second+skewSlack)
 				starveLimit = max(starveLimit, hedgeDelay+time.Second)
 			}
-		} else if !started {
-			starveLimit = max(starveLimit, relayStartWait, relayCopyCadence(h, lastDur)+time.Second)
+		} else {
+			starveLimit = max(lastDur+time.Second, relayStartWait, relayCopyCadence(h, lastDur)+time.Second)
 		}
 		starving := !programEnding && copyMode && !cold && started && !escalated && starvedFor > lastDur+500*time.Millisecond
 		p.producing.Store(!cold && !flowing.IsZero() && !starving)
@@ -937,8 +911,13 @@ func (p *relayProducer) run(ctx context.Context) {
 				p.adoptHedge(h)
 				continue
 			}
-		} else if allowCopyFallback && !programEnding && copyMode && cold && !escalated && !flowing.IsZero() && now.Sub(later(startedAt, flowing)) > hedgeDelay {
+		} else if !p.copyFirst && !started && !programEnding && copyMode && cold && !escalated && !flowing.IsZero() && now.Sub(later(startedAt, flowing)) > hedgeDelay {
 			p.startHedge(ctx)
+		}
+		// A copy whose input sends is only waiting for its next keyframe.
+		noSegment := limit + 2*td
+		if copyMode && healthy && !h.Stalled && !h.silent() {
+			noSegment = max(noSegment, copyCutWait)
 		}
 		ended := errors.Is(err, errOriginEnded) || failures >= 15
 		switch {
@@ -976,24 +955,20 @@ func (p *relayProducer) run(ctx context.Context) {
 			input := p.inputID()
 			p.recover(ctx, "input stalled, backup available")
 			backups.asked(time.Now(), p.inputID() != input)
-		case allowCopyFallback && copyMode && !escalated && p.damaged.Load():
+		case !p.copyFirst && copyMode && !escalated && p.damaged.Load():
 			// Re-encode at once (it conceals); Steady takes over when it
 			// has capacity, sharing one encode across viewers.
-			p.noteRelayEscalation("damage", 0)
 			p.wantSteady(ctx, "damage")
 			p.escalate(ctx, "input damage: re-encoding conceals it")
-		case allowCopyFallback && copyMode && !escalated && !mediaTimedCopy && starvedFor > starveLimit && !h.silent():
-			// Copy cannot cut where the source has no keyframe (lost,
-			// or a GOP far longer than the target). Re-encode, which
-			// cuts on its own keyframes.
-			gap := max(starvedFor, lastDur)
-			if h.Kind == "ts" {
-				// Use the tap's media clock for TS. The watchdog's elapsed
-				// time between cuts also includes muxer and delivery delays.
-				gap = h.copyCadence
+		case !p.copyFirst && copyMode && !escalated && (started || !mediaTimedCopy) && starvedFor > starveLimit && !h.silent():
+			// Copy cannot cut where the source has no keyframe (lost, or a
+			// GOP far longer than the target). Re-encode, which cuts on its
+			// own keyframes. A running copy only gets here when its viewers
+			// have lost the picture anyway: any sooner, one late or missing
+			// keyframe would change the picture's format for good.
+			if !started {
+				p.wantSteady(ctx, "keyframe")
 			}
-			p.noteRelayEscalation("keyframe", gap)
-			p.wantSteady(ctx, "keyframe")
 			p.escalate(ctx, "copy cannot cut segments from this source")
 		case since > limit:
 			switch {
@@ -1008,7 +983,7 @@ func (p *relayProducer) run(ctx context.Context) {
 				// timestamps). Re-granting would close the tap mid-reconnect
 				// and throw its reserve away; slate covers the gap, and only
 				// InputFailed (or a backup above) moves on.
-			case since > limit+2*td:
+			case since > noSegment:
 				// The tap reconnects the same source while slate covers;
 				// fall through when that takes too long.
 				p.recover(ctx, "no segment")
@@ -1102,7 +1077,6 @@ func (p *relayProducer) adoptHedge(h *relayHedge) {
 	p.escalated = true
 	info := p.info
 	p.mu.Unlock()
-	p.noteRelayEscalation("keyframe", 0)
 	p.log.Warn("owned relay switching producer to re-encode", "reason", "the re-encode cut first")
 	if err := p.adopt(h.id, h.hls, h.cancel, info, h.dec, p.s.latencyPolicy().SegmentDuration(), true); err != nil {
 		h.close()

@@ -75,7 +75,7 @@ import {
   RatingsLayerControls,
   RibbonLayerControls,
 } from "./DesignSectionControls";
-import { withLayerSection } from "../designLayers";
+import { HIGHLIGHT_FACTS, withLayerSection } from "../designLayers";
 import { LandscapeControls } from "./LandscapeControls";
 import type { PosterInspectorProps } from "./types";
 
@@ -946,6 +946,33 @@ export function PosterInspector({
 
   const wideLook = settings.canvas?.landscapeLook;
   const landscapeLook = wide ? wideLook : undefined;
+  const highlights = Boolean(
+    landscapeLook?.badgeFacts?.length ||
+    (settings.layers?.facts?.length && (settings.ribbonTrigger || "automatic") === "automatic"),
+  );
+  const chooseTrigger = (value: string) => {
+    if (value === "highlights" && landscapeLook) {
+      setLandscapeLook({ ...landscapeLook, badgeFacts: HIGHLIGHT_FACTS });
+    } else if (value === "highlights") {
+      commitPatch({
+        ribbonTrigger: "automatic",
+        layers: withLayerSection(settings.layers, "facts", HIGHLIGHT_FACTS),
+      });
+    } else {
+      commitPatch({
+        ribbonTrigger: value as RibbonTrigger,
+        layers: withLayerSection(settings.layers, "facts", undefined),
+        ...(landscapeLook
+          ? {
+              canvas: {
+                ...settings.canvas,
+                landscapeLook: { ...landscapeLook, badgeFacts: undefined },
+              },
+            }
+          : {}),
+      });
+    }
+  };
   const usesLegacyRibbon =
     !landscapeLook ||
     settings.ribbonContent === "network" ||
@@ -1194,9 +1221,10 @@ export function PosterInspector({
                   ariaLabel={t("Show when")}
                   className="w-full"
                   disabled={disabled}
-                  value={settings.ribbonTrigger || "automatic"}
+                  value={highlights ? "highlights" : settings.ribbonTrigger || "automatic"}
                   options={[
                     { value: "automatic", label: t("Automatic") },
+                    { value: "highlights", label: t("Highlights") },
                     { value: "new", label: t("New release") },
                     { value: "leaving", label: t("Leaving soon") },
                     { value: "top_rated", label: t("Top rated") },
@@ -1205,10 +1233,24 @@ export function PosterInspector({
                     { value: "custom", label: t("Custom text") },
                     { value: "status", label: t("Show status") },
                   ]}
-                  onChange={(v) => commitPatch({ ribbonTrigger: v as RibbonTrigger })}
+                  onChange={(v) => chooseTrigger(v)}
                   {...searchSelectLabels()}
                 />
               </div>
+
+              {highlights ? (
+                <p className="text-[11px] text-fg-muted">
+                  {[
+                    t("Award"),
+                    t("Trending today"),
+                    t("New season"),
+                    t("Leaving soon"),
+                    t("New release"),
+                    t("Director"),
+                    t("Network"),
+                  ].join(" · ")}
+                </p>
+              ) : null}
 
               {settings.ribbonTrigger === "status" && settings.ribbonContent !== "network" ? (
                 <p className="text-[11px] text-fg-muted">

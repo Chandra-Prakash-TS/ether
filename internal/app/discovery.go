@@ -210,7 +210,7 @@ func (a *App) buildDiscovery() {
 		deps.Visibility = vis
 		return discoveryLibraryAllowed(experience.BindLibraryTitleScope(vis, deps))(ctx, u, titles)
 	}
-	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerArtworkVersion: a.studioOwnerArtworkVersion, OwnerArtwork: a.studioOwnerArtwork, MediuxAttribution: a.studioMediuxAttribution, SkipTitleLayers: a.studioSkipTitleLayers, CollectionSubject: a.studioCollectionSubject, Allowed: a.safety.ScheduledAllowedInContext, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PickerVariants: a.posterPickerVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
+	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerArtworkVersion: a.studioOwnerArtworkVersion, OwnerArtwork: a.studioOwnerArtwork, MediuxAttribution: a.studioMediuxAttribution, SkipTitleLayers: a.studioSkipTitleLayers, CollectionSubject: a.studioCollectionSubject, Allowed: a.safety.ScheduledAllowedInContext, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, Highlights: a.overlayHighlights, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PickerVariants: a.posterPickerVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
 		p, err := a.personalize.Taste(ctx, u)
 		if err != nil {
 			return nil
@@ -422,6 +422,23 @@ func (a *App) prepareOverlayPage(ctx context.Context, u *core.User, titles []cor
 	}
 
 	return context.WithValue(ctx, key, next)
+}
+
+// overlayHighlights reads a page's highlights from what Ether has: today's
+// stored charts, the stored credits and the cached answers for ratings.
+func (a *App) overlayHighlights(ctx context.Context, titles []core.Title) map[core.RatingKey]overlays.Highlight {
+	keys := make([]core.RatingKey, len(titles))
+	for i := range titles {
+		keys[i] = titles[i].Key
+	}
+	ranks := a.catalog.TrendRanks(ctx)
+	makers, _ := a.catalog.LeadMakers(ctx, keys)
+	awards := a.ratings.Awards(ctx, titles)
+	out := make(map[core.RatingKey]overlays.Highlight, len(keys))
+	for _, key := range keys {
+		out[key] = overlays.Highlight{TrendRank: ranks[key], Maker: makers[key], Award: awards[key]}
+	}
+	return out
 }
 
 func (a *App) overlayFacts(ctx context.Context, u *core.User, t *core.Title, status, quality bool) overlays.Facts {

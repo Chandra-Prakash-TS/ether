@@ -1,5 +1,6 @@
 import { localized, t } from "../../i18n";
 import {
+  HIGHLIGHT_FACTS,
   normalizeDesignLayers,
   PRESTIGE_PALETTE,
   type DesignLayers,
@@ -129,6 +130,8 @@ export type LandscapeLook = {
   badgeAnchor?: "top-left" | "top-right" | "bottom-left" | "bottom-right";
   /** The badge stands at the logo instead of in its corner. */
   badgeByLogo?: boolean;
+  /** What the badge picks from, in order; empty follows the poster's ribbon. */
+  badgeFacts?: string[];
   badgeScale?: number;
   badgeLabelScale?: number;
   logoAnchor?: "left" | "center" | "right" | "top-left";
@@ -532,6 +535,7 @@ function marqueePresets(): StudioPreset[] {
     artwork: "textless",
     shade: "black",
     badge: "on",
+    badgeFacts: HIGHLIGHT_FACTS,
     logoScale: 1.3,
     details: ["genre", "year"],
   };
@@ -608,6 +612,7 @@ function marqueePresets(): StudioPreset[] {
         ribbonContent: "text",
         layers: {
           ...layers,
+          facts: HIGHLIGHT_FACTS,
           info,
           notch: {
             position: "center",

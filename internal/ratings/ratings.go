@@ -13,6 +13,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -523,23 +524,9 @@ func parseMDBList(data []byte) ([]Badge, string, error) {
 	if json.Unmarshal(data, &response) != nil || (len(response.Error) > 0 && string(response.Error) != "null") {
 		return nil, "", errors.New("invalid MDBList response")
 	}
-	certifiedFresh := false
-	for _, raw := range response.Keywords {
-		var name string
-		if json.Unmarshal(raw, &name) != nil {
-			var keyword struct {
-				Name string `json:"name"`
-			}
-			if json.Unmarshal(raw, &keyword) == nil {
-				name = keyword.Name
-			}
-		}
-		name = strings.ToLower(strings.TrimSpace(name))
-		if name == "certified-fresh" || strings.HasSuffix(name, ".certified-fresh") {
-			certifiedFresh = true
-			break
-		}
-	}
+	certifiedFresh := slices.ContainsFunc(mdblistKeywords(response.Keywords), func(name string) bool {
+		return name == "certified-fresh" || strings.HasSuffix(name, ".certified-fresh")
+	})
 	var out []Badge
 	for _, r := range response.Ratings {
 		source := ratings.CanonicalSource(r.Source)
@@ -560,9 +547,28 @@ func parseMDBList(data []byte) ([]Badge, string, error) {
 	return CanonicalBadges(out), response.Certification, nil
 }
 
+// mdblistKeywords reads keywords given as words or as named objects.
+func mdblistKeywords(raws []json.RawMessage) []string {
+	out := make([]string, 0, len(raws))
+	for _, raw := range raws {
+		var name string
+		if json.Unmarshal(raw, &name) != nil {
+			var keyword struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(raw, &keyword) == nil {
+				name = keyword.Name
+			}
+		}
+		out = append(out, strings.ToLower(strings.TrimSpace(name)))
+	}
+	return out
+}
+
 type providerReply struct {
 	badges        []Badge
 	certification string
+	award         string
 	dailyPause    *ProviderError
 }
 
@@ -632,8 +638,10 @@ func (s *Service) fetchProvider(ctx context.Context, t *core.Title, provider, ap
 	}
 	if provider == "omdb" {
 		reply.badges, reply.certification, e = parseOMDb(data)
+		reply.award = omdbAward(data)
 	} else {
 		reply.badges, reply.certification, e = parseMDBList(data)
+		reply.award = mdblistAward(data)
 	}
 	if e != nil {
 		return providerReply{}, unusableReply(provider, e.Error())

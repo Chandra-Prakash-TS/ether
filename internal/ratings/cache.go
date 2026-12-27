@@ -38,6 +38,8 @@ type cacheEntry struct {
 	BackupRetryAt int64          `json:"backupRetryAt,omitempty"`
 	Certification *certification `json:"certification,omitempty"`
 	Pending       bool           `json:"pending,omitempty"`
+	// Award is the title's leading award, one of the Award constants.
+	Award string `json:"award,omitempty"`
 }
 
 type certification struct {

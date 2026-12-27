@@ -358,6 +358,8 @@ type Catalog struct {
 	coldSeasonLoads    map[int64]*hydration         // hydrateMu; a shared explicit fill per show
 
 	trendFlights flight.Group[string, trendSnapshot]
+	trendRankMu  sync.Mutex
+	trendRank    trendRankMap
 	listMu       sync.Mutex
 	listCache    map[string]listEntry
 	similarCache map[core.RatingKey]listEntry

@@ -199,7 +199,7 @@ func marqueePresets() []Preset {
 				BottomShade: &ShadeBand{Height: .5, Opacity: .88, Curve: 1.5},
 			},
 			Canvas: &CanvasDesign{LandscapeLook: &landscapelook.Settings{
-				Artwork: "textless", Shade: "black", Badge: "on", LogoScale: 1.3, Details: []string{"genre", "year"},
+				Artwork: "textless", Shade: "black", Badge: "on", BadgeFacts: slices.Clone(highlightFacts), LogoScale: 1.3, Details: []string{"genre", "year"},
 			}},
 		}}
 		change(&p.Override)
@@ -228,6 +228,7 @@ func marqueePresets() []Preset {
 			line(o)
 			o.Status, o.RibbonShape, o.RibbonFinish = boolPtr(true), RibbonShapeNotch, RibbonFinishFrosted
 			o.RibbonTrigger, o.RibbonContent = RibbonTriggerAutomatic, RibbonContentText
+			o.Layers.Facts = slices.Clone(highlightFacts)
 			o.Layers.Notch = &NotchLayer{Position: "center", Width: 1.05, Height: 1.05, Font: .43, Pad: 1, Opacity: .92,
 				Plate: Plate{Style: "frosted", Glass: &Glass{Tone: "soft", Opacity: .75}}}
 			o.Canvas.LandscapeLook.BadgeShape = "chip"

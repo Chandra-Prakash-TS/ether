@@ -58,6 +58,9 @@ type Settings struct {
 	BadgeOwnColor bool `json:"badgeOwnColor,omitempty"`
 	// BadgeByLogo stands the badge at the logo instead of in its corner.
 	BadgeByLogo bool `json:"badgeByLogo,omitempty"`
+	// BadgeFacts is what the badge picks from, in order. Empty follows the
+	// poster's ribbon.
+	BadgeFacts []string `json:"badgeFacts,omitempty"`
 
 	LogoAnchor string  `json:"logoAnchor,omitempty"`
 	LogoTop    bool    `json:"logoTop,omitempty"` // in the top row, not the bottom one
@@ -113,6 +116,6 @@ func (s *Settings) Clone() *Settings {
 		return nil
 	}
 	out := *s
-	out.Details = slices.Clone(s.Details)
+	out.Details, out.BadgeFacts = slices.Clone(s.Details), slices.Clone(s.BadgeFacts)
 	return &out
 }

@@ -224,7 +224,22 @@ export type DesignLayers = {
   tint?: Record<string, unknown>;
   marks?: Record<string, unknown>;
   artGain?: number;
+  /** What the ribbon picks from when its trigger is automatic, in order. */
+  facts?: string[];
 };
+
+/** Every such fact, in the order the server takes them (highlightFacts). */
+export const HIGHLIGHT_FACTS = [
+  "award",
+  "trending",
+  "new_season",
+  "new_episode",
+  "leaving",
+  "new_release",
+  "maker",
+  "network",
+  "status",
+];
 
 export type DesignFont = { id: string; label: string; licence?: string };
 
@@ -469,6 +484,7 @@ export function normalizeDesignLayers(v: unknown): DesignLayers | undefined {
       out[key] = structuredClone(section);
     }
   }
+  if (Array.isArray(o.facts) && o.facts.length) out.facts = [...o.facts];
   if (typeof o.artGain === "number" && o.artGain > 0) out.artGain = num(o.artGain, 0.5, 1, 1);
   return Object.keys(out).length ? out : undefined;
 }

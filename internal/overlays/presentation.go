@@ -175,6 +175,7 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 		} else if s.o.Facts != nil {
 			f = s.o.Facts(ctx, u, t)
 		}
+		f.Highlight = s.highlight(ctx, evalCfg, t)
 	}
 	sets := s.PluginBadgeSets(ctx)
 	var pluginLabels map[string][]string
@@ -410,7 +411,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 				newLabel = "NEW EPISODE"
 			}
 			studioNewLabel = "New Episode"
-		case (t.Type == core.TypeMovie || t.Type == core.TypeShow) && !t.Released.IsZero() && !t.Released.After(now) && now.Sub(t.Released) < 30*24*time.Hour:
+		case newlyReleased(t, now):
 			if studio {
 				newLabel = "New Release"
 			} else {
@@ -424,13 +425,18 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			leavingLabel = formatLeavingDate(f.LastChance, lang)
 		}
 
-		switch cfg.RibbonTrigger {
-		case RibbonTriggerStatus:
+		facts := cfg.badgeFacts()
+		if label := highlightLabel(facts, t, f, now, lang); label != "" {
+			status, studioStatus = []string{label}, []string{label}
+		}
+		switch trigger := cfg.RibbonTrigger; {
+		case len(facts) > 0:
+		case trigger == RibbonTriggerStatus:
 			if label, _ := showRibbonStatus(t, lang); label != "" {
 				status = []string{label}
 				studioStatus = status
 			}
-		case "", RibbonTriggerAutomatic:
+		case trigger == "" || trigger == RibbonTriggerAutomatic:
 			if newLabel != "" {
 				status = append(status, newLabel)
 				studioStatus = append(studioStatus, studioNewLabel)
@@ -439,27 +445,27 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 				status = append(status, leavingLabel)
 				studioStatus = append(studioStatus, leavingLabel)
 			}
-		case RibbonTriggerNew:
+		case trigger == RibbonTriggerNew:
 			if newLabel != "" {
 				status = []string{newLabel}
 				studioStatus = []string{studioNewLabel}
 			}
-		case RibbonTriggerLeaving:
+		case trigger == RibbonTriggerLeaving:
 			if leavingLabel != "" {
 				status = []string{leavingLabel}
 				studioStatus = []string{leavingLabel}
 			}
-		case RibbonTriggerTopRated:
+		case trigger == RibbonTriggerTopRated:
 			if scoreAvg >= 8.0 {
 				status = []string{"TOP RATED"}
 				studioStatus = []string{"TOP RATED"}
 			}
-		case RibbonTriggerQuality:
+		case trigger == RibbonTriggerQuality:
 			if ql := ribbonQualityLabel(observedQuality); ql != "" {
 				status = []string{ql}
 				studioStatus = []string{ql}
 			}
-		case RibbonTriggerCollection:
+		case trigger == RibbonTriggerCollection:
 			label := sanitizeLabel(t.CollectionName)
 			if label == "" {
 				label = firstEnabledPluginLabel(cfg, pluginSets, pluginLabels)
@@ -468,7 +474,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 				status = []string{label}
 				studioStatus = []string{label}
 			}
-		case RibbonTriggerCustom:
+		case trigger == RibbonTriggerCustom:
 			if label := sanitizeLabel(cfg.RibbonText); label != "" {
 				status = []string{label}
 				studioStatus = []string{label}

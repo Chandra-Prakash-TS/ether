@@ -44,6 +44,9 @@ type DesignLayers struct {
 	Tint *TintLayer `json:"tint,omitempty"`
 	// ArtGain dims the art itself before anything is drawn; 0 or 1 leaves it.
 	ArtGain float64 `json:"artGain,omitempty"`
+	// Facts is what the ribbon picks from when its trigger is automatic: the
+	// first that is true of the title. Empty keeps to new and leaving titles.
+	Facts []string `json:"facts,omitempty"`
 }
 
 // ArtFrame zooms and shifts the base artwork before shades and badges paint.
@@ -134,6 +137,7 @@ func cloneDesignLayers(l *DesignLayers) *DesignLayers {
 		return nil
 	}
 	out := *l
+	out.Facts = slices.Clone(l.Facts)
 	if l.Frame != nil {
 		v := *l.Frame
 		out.Frame = &v
@@ -259,6 +263,9 @@ func inRange(v, lo, hi float64) bool { return finite(v) && v >= lo && v <= hi }
 func validateDesignLayers(l *DesignLayers) error {
 	if l == nil {
 		return nil
+	}
+	if !validHighlightFacts(l.Facts) {
+		return errors.New("invalid facts for the ribbon")
 	}
 	if l.Font != "" {
 		if !labelFontKnown(l.Font) {

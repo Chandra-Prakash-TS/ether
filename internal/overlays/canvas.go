@@ -232,6 +232,9 @@ func validateCanvas(d *CanvasDesign) error {
 		return nil
 	}
 	if d.LandscapeLook != nil {
+		if !validHighlightFacts(d.LandscapeLook.BadgeFacts) {
+			return errors.New("invalid facts for the wide card's badge")
+		}
 		if err := d.LandscapeLook.Validate(); err != nil {
 			return err
 		}

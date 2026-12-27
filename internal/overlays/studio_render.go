@@ -277,6 +277,9 @@ func sampleRibbonText(cfg Settings) string {
 	if custom := sanitizeLabel(cfg.RibbonText); custom != "" {
 		return custom
 	}
+	if len(cfg.badgeFacts()) > 0 {
+		return "#3 Today"
+	}
 	switch cfg.RibbonTrigger {
 	case RibbonTriggerLeaving:
 		return "LEAVING SOON"

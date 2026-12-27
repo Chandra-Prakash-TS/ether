@@ -168,19 +168,20 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 	if skipPrimary {
 		entry, updated = row.entry, row.updated
 	} else if primaryEligible {
-		badges, label, _, err := s.lookup(ctx, t, key, cfg.Provider, cfg.APIKey)
+		reply, _, err := s.lookup(ctx, t, key, cfg.Provider, cfg.APIKey)
 		if err != nil {
 			return lookupResult{checked: true}, err
 		}
-		entry.Badges = append(entry.Badges, badges...)
-		s.setCertification(&entry, t, label, cfg.Provider)
+		entry.Badges = append(entry.Badges, reply.badges...)
+		entry.Award = reply.award
+		s.setCertification(&entry, t, reply.certification, cfg.Provider)
 	}
 
 	var backupErr *ProviderError
 	backupEligible := eligible(t, cfg.BackupProvider) &&
 		(needsBackup(cfg, entry.Badges) || s.needsPosterBackup(ctx, cfg.BackupProvider, entry.Badges))
 	if backupEligible {
-		extra, label, pausedUntil, err := s.lookup(ctx, t, key, cfg.BackupProvider, cfg.BackupAPIKey)
+		reply, pausedUntil, err := s.lookup(ctx, t, key, cfg.BackupProvider, cfg.BackupAPIKey)
 		if err != nil {
 			if ctx.Err() != nil {
 				return lookupResult{checked: true}, ctx.Err()
@@ -196,13 +197,16 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 		} else {
 			entry.BackupRetryAt = 0
 			entry.Badges = slices.Clone(entry.Badges)
-			for _, b := range extra {
+			for _, b := range reply.badges {
 				if !hasBadge(entry.Badges, b.Source) {
 					entry.Badges = append(entry.Badges, b)
 				}
 			}
 			if entry.Certification == nil {
-				s.setCertification(&entry, t, label, cfg.BackupProvider)
+				s.setCertification(&entry, t, reply.certification, cfg.BackupProvider)
+			}
+			if entry.Award == "" {
+				entry.Award = reply.award
 			}
 		}
 	}
@@ -256,12 +260,12 @@ func (s *Service) setCertification(entry *cacheEntry, t *core.Title, label, prov
 	}
 }
 
-func (s *Service) lookup(ctx context.Context, t *core.Title, key refreshKey, provider, apiKey string) ([]Badge, string, time.Time, error) {
+func (s *Service) lookup(ctx context.Context, t *core.Title, key refreshKey, provider, apiKey string) (providerReply, time.Time, error) {
 	s.qmu.Lock()
 	pause := s.cooldown[provider]
 	s.qmu.Unlock()
 	if pause != nil && (pause.RetryAt.IsZero() || s.o.Now().Before(pause.RetryAt)) {
-		return nil, "", pause.RetryAt, pause
+		return providerReply{}, pause.RetryAt, pause
 	}
 	reply, err := s.fetchProvider(ctx, t, provider, apiKey)
 	failure := reply.dailyPause
@@ -269,7 +273,7 @@ func (s *Service) lookup(ctx context.Context, t *core.Title, key refreshKey, pro
 		errors.As(err, &failure)
 	}
 	if failure == nil || failure.Code == ProviderUnavailable {
-		return reply.badges, reply.certification, time.Time{}, err
+		return reply, time.Time{}, err
 	}
 
 	s.qmu.Lock()
@@ -279,5 +283,5 @@ func (s *Service) lookup(ctx context.Context, t *core.Title, key refreshKey, pro
 		s.cooldown[provider] = failure
 	}
 	s.qmu.Unlock()
-	return reply.badges, reply.certification, failure.RetryAt, err
+	return reply, failure.RetryAt, err
 }

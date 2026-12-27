@@ -116,6 +116,7 @@ type Facts struct {
 	NewSeason   bool
 	Returning   bool
 	LastChance  time.Time
+	Highlight   Highlight
 	Width       int
 	Height      int
 	HDR         bool
@@ -154,14 +155,17 @@ type Options struct {
 	// BackgroundDisk indexes and writes on a worker owned by Service.Close.
 	BackgroundDisk bool
 	// RenderConcurrency bounds cold work (default half the usable CPUs, 2–16).
-	RenderConcurrency         int
-	PlaybackBusy              func() bool
-	Images                    ImageSource
-	Allowed                   func(context.Context, *core.User, *core.Title) bool
-	Facts                     func(context.Context, *core.User, *core.Title) Facts
-	FactsFor                  func(context.Context, *core.User, *core.Title, bool, bool) Facts
-	ReleaseEvidence           func(context.Context, []core.Title) (map[core.RatingKey]bool, map[core.RatingKey]bool)
-	PreparePage               func(context.Context, *core.User, []core.Title, bool, bool) context.Context
+	RenderConcurrency int
+	PlaybackBusy      func() bool
+	Images            ImageSource
+	Allowed           func(context.Context, *core.User, *core.Title) bool
+	Facts             func(context.Context, *core.User, *core.Title) Facts
+	FactsFor          func(context.Context, *core.User, *core.Title, bool, bool) Facts
+	ReleaseEvidence   func(context.Context, []core.Title) (map[core.RatingKey]bool, map[core.RatingKey]bool)
+	PreparePage       func(context.Context, *core.User, []core.Title, bool, bool) context.Context
+	// Highlights reads what the badge of each title can say, from what is
+	// stored: it asks no provider.
+	Highlights                func(context.Context, []core.Title) map[core.RatingKey]Highlight
 	PosterSources             func(context.Context) PosterSources
 	OwnerPosterVersion        func(*core.Title) string
 	OwnerPosterVersionContext func(context.Context, *core.Title) string
@@ -371,6 +375,7 @@ func (s *Service) WithTitlePage(ctx context.Context, viewer *core.User, titles [
 	if needRatings && s.o.Ratings != nil {
 		ctx = s.o.Ratings.WithPage(ctx, titles)
 	}
+	ctx = s.withHighlights(ctx, cfg, titles)
 	needQuality := cfg.Quality || (status && cfg.RibbonTrigger == RibbonTriggerQuality)
 	if (status || needQuality) && s.o.PreparePage != nil {
 		ctx = s.o.PreparePage(ctx, viewer, titles, status, needQuality)
@@ -1406,6 +1411,9 @@ func (v Settings) forLandscape() Settings {
 		v.Status = true
 		if v.RibbonShape == RibbonShapeOff {
 			v.RibbonShape = RibbonShapePill
+		}
+		if len(look.BadgeFacts) > 0 {
+			v.RibbonTrigger = RibbonTriggerAutomatic
 		}
 	}
 	if look.Details != nil {

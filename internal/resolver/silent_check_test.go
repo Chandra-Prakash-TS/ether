@@ -143,7 +143,7 @@ func TestWatchOfACheckHandsOnWhatItReceives(t *testing.T) {
 		var got int
 		ctx := core.WithSourceProgress(t.Context(), &core.SourceProgress{Received: func(n int) { got += n }})
 		ctx, _ = withUnverifiedPool(ctx)
-		watched, silent, end := watchSilence(ctx)
+		watched, silent, end := watchSilence(ctx, "x", func() {})
 		defer end()
 		for range 4 {
 			time.Sleep(silentCheckTime - 200*time.Millisecond)

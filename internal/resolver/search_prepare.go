@@ -53,6 +53,8 @@ type searchPreparation struct {
 	partial         atomic.Bool // set before returning an early Play start
 	live            *liveSearch // retained by Resolve even after the search completes
 	hedge           *time.Timer // pumps again when a held-back grab may start
+	stopQuiet       func()
+	handedOver      bool // ranked validation took the running checks
 	offerReady      func([]core.Release) bool
 	offerCount      int
 
@@ -374,10 +376,25 @@ func (p *searchPreparation) pumpLocked() {
 		return
 	}
 	background := core.SpeculativeIndexerWork(p.ctx) || core.IsBackgroundCheck(p.ctx)
-	if p.closed {
-		return
+	if p.closed || playChecks && p.handedOver {
+		return // ranked validation asks the next copies now: a check from here would be a second one
 	}
-	active, activeGrabs := 0, 0
+	active, activeGrabs, quiet := 0, 0, 0
+	pool, _ := p.ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
+	if playChecks && p.stopQuiet == nil {
+		p.stopQuiet = pool.whenQuiet(func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.pumpLocked()
+		})
+	}
+	leadQuiet := false
+	for _, c := range p.ranked {
+		if check := p.byID[c.rel.ID]; playChecks && check != nil && !check.isDone() {
+			leadQuiet = pool.isQuiet(c)
+			break
+		}
+	}
 	failed := false
 	var youngestGrab time.Time
 	for id, c := range p.byID {
@@ -385,6 +402,10 @@ func (p *searchPreparation) pumpLocked() {
 		case <-c.done:
 			failed = failed || !c.result.healthy || c.result.err != nil
 		default:
+			if leadQuiet && pool.isQuiet(candidate{rel: p.releases[id]}) {
+				quiet++ // it takes nobody's place
+				continue
+			}
 			active++
 			if spendsGrab(p.releases[id]) {
 				activeGrabs++
@@ -397,12 +418,15 @@ func (p *searchPreparation) pumpLocked() {
 	var hedgeAt time.Time
 	// Once the lead's hedge delay expires, fill both available backup slots
 	// without giving the third candidate a second serial delay.
-	hedgeOpen := playChecks && (failed || activeGrabs > 1 ||
+	hedgeOpen := playChecks && (failed || leadQuiet || activeGrabs > 1 ||
 		!youngestGrab.IsZero() && time.Since(youngestGrab) >= coldPlayGrabDelay)
 	width := 4
 	if playChecks {
 		// Discovery and ranked validation share the foreground check slots.
 		width = coldPlayCheckWidth(p.svc.resolverCfg().HealthRace)
+		if leadQuiet {
+			width = max(width, checksBesideQuiet) - quiet
+		}
 	}
 	limit := earlyCheckLimit
 	if core.IsSpeculative(p.ctx) {
@@ -1539,6 +1563,7 @@ func (s *Service) keepSearchCancel(context.CancelFunc) {}
 func (p *searchPreparation) attach(cs []candidate) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.handedOver = p.handedOver || len(cs) > 0
 	attachOne := func(c *candidate) {
 		r := c.rel
 		if original, ok := p.releases[r.ID]; ok && original.Name == r.Name && original.Size == r.Size && original.NZBURL == r.NZBURL && original.Protocol == r.Protocol {
@@ -1570,6 +1595,9 @@ func (p *searchPreparation) close() {
 	p.closed = true
 	if p.hedge != nil {
 		p.hedge.Stop()
+	}
+	if p.stopQuiet != nil {
+		p.stopQuiet()
 	}
 	p.mu.Unlock()
 	p.checks.close()

@@ -515,10 +515,12 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 
 func (s *Service) validateOne(ctx context.Context, rel core.Release) (result validation) {
 	playChecks, _ := ctx.Value(autoPlayChecksKey{}).(*autoPlayChecks)
+	leavePlace := func() {}
 	if playChecks != nil {
 		select {
 		case playChecks.slots <- struct{}{}:
-			defer func() { <-playChecks.slots }()
+			leavePlace = sync.OnceFunc(func() { <-playChecks.slots })
+			defer leavePlace()
 		case <-ctx.Done():
 			return validation{rel: rel, err: ctx.Err()}
 		}
@@ -563,7 +565,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 	if key := vault.KeyOf(rel); !pinned && key != "" && s.vault != nil && !kept {
 		checkCtx, silent, endWatch := ctx, func() bool { return false }, func() {}
 		if opensAnyway(ctx, rel) {
-			checkCtx, silent, endWatch = watchSilence(ctx)
+			checkCtx, silent, endWatch = watchSilence(ctx, rel.ID, leavePlace)
 		}
 		err := s.verifyVault(checkCtx, key)
 		endWatch()
@@ -756,7 +758,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				identifyCtx, silent := ctx, func() bool { return false }
 				if !pinned && !backingOff && opensAnyway(ctx, rel) {
 					var endWatch, giveUp func()
-					healthCtx, silent, endWatch = watchSilence(healthCtx)
+					healthCtx, silent, endWatch = watchSilence(healthCtx, rel.ID, leavePlace)
 					defer endWatch()
 					// Files that are identified first have a time limit of their own.
 					identifyCtx, giveUp = context.WithCancel(ctx)
@@ -852,6 +854,15 @@ type candidateCheck struct {
 }
 
 func (c candidate) fetchedBesideSaved() bool { return c.prepared != nil && c.prepared.besideSaved }
+
+func (c *candidateCheck) isDone() bool {
+	select {
+	case <-c.done:
+		return true
+	default:
+		return false
+	}
+}
 
 func (c *candidateCheck) wait(ctx context.Context) validation {
 	select {

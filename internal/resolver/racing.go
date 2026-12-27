@@ -525,6 +525,9 @@ func (s *Service) validateCandidates(ctx context.Context, cands []candidate, tr 
 	// With a preferred audio language the first copy runs alone. Once it has
 	// failed, the next ones share the places of any other Play.
 	share := width == 1 && ownerRace != 1 && languagePlay(ctx)
+	if share && len(cands) > 0 && plainUsenet(cands[0].rel) && cands[0].keys.addonOrder == 0 {
+		return s.validateRankedFrom(ctx, cands, 0, tr)
+	}
 	if share {
 		places := newCheckPlaces(ctx, coldPlayCheckWidth(ownerRace))
 		places.enter(true)

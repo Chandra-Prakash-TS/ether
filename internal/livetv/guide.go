@@ -1510,6 +1510,8 @@ func (s *Service) refreshSource(ctx context.Context, id, reason string) (Source,
 	if err != nil {
 		return src, err
 	}
+	read := src.settings()
+	src.read = &read
 	if src.Disabled {
 		return src, core.ErrNotAvailable
 	}

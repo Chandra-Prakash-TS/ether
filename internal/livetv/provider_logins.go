@@ -61,7 +61,7 @@ func (s *Service) prepareLogins(ctx context.Context, src *Source) error {
 		for _, prev := range old.Logins {
 			if prev.ID == l.ID {
 				if l.Password == redactedSecret {
-					if sourceDestination(src) != sourceDestination(&old) {
+					if sourceMoved(src, old) {
 						return errSourceSecretMoved
 					}
 					l.Password = prev.Password

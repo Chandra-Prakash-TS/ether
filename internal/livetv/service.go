@@ -3152,6 +3152,9 @@ func (s *Service) ImportSource(ctx context.Context, src Source) (Source, error) 
 		return src, err
 	}
 	defer done()
+	if v, saved, err := s.saveSourceSettings(ctx, src); saved || err != nil {
+		return v, err
+	}
 	if src.ID == "" {
 		src.ID = randomID()
 	}
@@ -3204,7 +3207,12 @@ func (s *Service) importSource(whole context.Context, src Source, lease *refresh
 	if !src.PlaybackMode.valid() {
 		return src, fmt.Errorf("invalid playback mode")
 	}
-	if old, err := s.storedSourceByID(ctx, src.ID); err == nil && (src.Disabled || old.Disabled != src.Disabled) {
+	old, err := s.storedSourceByID(ctx, src.ID)
+	if err == nil && src.read == nil {
+		read := old.settings()
+		src.read = &read
+	}
+	if err == nil && (src.Disabled || old.Disabled != src.Disabled) {
 		tx, err := s.o.DB.BeginTx(ctx, nil)
 		if err != nil {
 			return old, err
@@ -3272,14 +3280,11 @@ func (s *Service) importSource(whole context.Context, src Source, lease *refresh
 	if strings.TrimSpace(src.Name) == "" {
 		return src, fmt.Errorf("source needs a name")
 	}
-	if src.RefreshHours < -1 || src.RefreshHours > 24*365 || src.ActivityRefreshMinutes < 0 || src.ActivityRefreshMinutes > 24*60 || (src.ActivityRefreshMinutes > 0 && src.ActivityRefreshMinutes < 30) {
-		return src, fmt.Errorf("invalid source refresh interval")
-	}
 	if src.Kind == legacyStremioKind {
 		return src, errLegacyStremio
 	}
-	if src.MaxConnections < 0 || src.MaxConnections > 100 || src.TuneGapSeconds > 60 || src.SlotWaitSeconds < 0 || src.SlotWaitSeconds > 10 || src.TunesPerHour < 0 || src.TunesPerHour > 10000 {
-		return src, fmt.Errorf("connection limits must be between 0 and 100, the gap between streams at most 60 seconds, and streams per hour at most 10,000")
+	if err := src.validateSettings(); err != nil {
+		return src, err
 	}
 	if err := s.keepStoredUploads(ctx, &src); err != nil {
 		return src, err
@@ -3445,6 +3450,9 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	// Bulk edits share this source lock, so refresh cannot restore a stale
 	// enabled/favourite/group snapshot over an edit that already succeeded.
 	if err := s.lockSourceEdits(ctx, tx, []string{src.ID}); err != nil {
+		return src, err
+	}
+	if err := s.keepNewerSettings(ctx, tx, &src); err != nil {
 		return src, err
 	}
 	if err := writeCatchUpRatings(ctx, tx, ratings); err != nil {

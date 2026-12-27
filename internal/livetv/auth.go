@@ -416,6 +416,9 @@ func (a *SourceAuth) normalizeXtream() {
 }
 
 func (s *Service) prepareSourceAuth(ctx context.Context, src *Source) error {
+	src.Auth.normalizeXtream()
+	old, err := s.storedSourceByID(ctx, src.ID)
+	keepStoredPort(src, old)
 	if err := s.prepareLogins(ctx, src); err != nil {
 		return err
 	}
@@ -423,8 +426,6 @@ func (s *Service) prepareSourceAuth(ctx context.Context, src *Source) error {
 		src.Auth = nil
 		return nil
 	}
-	src.Auth.normalizeXtream()
-	old, err := s.storedSourceByID(ctx, src.ID)
 	if err != nil && !errors.Is(err, core.ErrNotFound) {
 		return err
 	}

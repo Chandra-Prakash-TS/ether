@@ -293,6 +293,7 @@ type Source struct {
 	LoginPool     bool            `json:"loginPool,omitempty"`
 	Logins        []ProviderLogin `json:"logins,omitempty"`
 	loginStreams  map[string]map[string]string
+	read          *sourceSettings // the stored settings when an import began
 
 	Disabled bool `json:"disabled,omitempty"`
 	// LiveTV defaults to true for existing connections; VOD is opt-in.

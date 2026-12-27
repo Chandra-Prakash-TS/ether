@@ -507,7 +507,6 @@ func askSilentLast(pools []*pool) []*pool {
 	return append(rest, silent...)
 }
 
-
 // Body returns the decoded payload of one article.
 func (f *Fetcher) Body(ctx context.Context, messageID string, groups []string, prio core.Priority) ([]byte, error) {
 	data, _, err := f.BodyPart(ctx, messageID, groups, prio)
@@ -1106,6 +1105,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 					ps.claimed = make(map[string]bool)
 				}
 				run := newStatRun(ps, pull, live, passStart)
+				run.ctx = ctx
 				runs = append(runs, run)
 				for i := range base + extra {
 					workers.Add(1)
@@ -1147,8 +1147,11 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 				for _, id := range w.ids {
 					r.copies[id]--
 				}
+				if w.cancel != nil {
+					w.cancel()
+				}
 				switch {
-				case errors.Is(rep.err, errStatNoSpare):
+				case errors.Is(rep.err, errStatNoSpare), w.givenBack && errors.Is(rep.err, context.Canceled) && ctx.Err() == nil:
 					// Not sent. A batch goes back to the front of the
 					// queue; a re-send is tried again shortly.
 					if w.hedge {
@@ -1181,7 +1184,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 					}
 				default:
 					r.senders[rep.worker] = true
-					r.last = time.Now()
+					r.last, r.one = time.Now(), false
 					r.lats = append(r.lats, rep.took)
 					if w.hedge {
 						passResent += len(w.ids)
@@ -1265,6 +1268,11 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 						at = t
 					}
 				}
+				for _, r := range runs {
+					if t := r.silentAt(time.Now()); !t.IsZero() && (at.IsZero() || t.Before(at)) {
+						at = t
+					}
+				}
 				if !at.IsZero() {
 					timer = time.NewTimer(max(time.Until(at), 0))
 					wake = timer.C
@@ -1289,6 +1297,7 @@ func (f *Fetcher) StatStream(ctx context.Context, messageIDs []string, fn func(i
 					}
 				case <-wake:
 					for _, r := range runs {
+						r.giveBack(time.Now())
 						dispatch(r)
 					}
 				}

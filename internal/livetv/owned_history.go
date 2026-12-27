@@ -196,7 +196,7 @@ func (p *relayProducer) churn(now time.Time) bool {
 // its init section at a discontinuity.
 func (p *relayProducer) wantSteady(ctx context.Context, class string) {
 	p.mu.Lock()
-	busy := p.closed || p.steady != nil || p.steadyBusy || time.Now().Before(p.steadyRetryAt) || p.dec.Container == transcode.ContainerFMP4
+	busy := p.closed || p.steady != nil || p.steadyReady != nil || p.steadyBusy || time.Now().Before(p.steadyRetryAt) || p.dec.Container == transcode.ContainerFMP4
 	if !busy {
 		p.steadyBusy = true
 	}
@@ -209,10 +209,7 @@ func (p *relayProducer) wantSteady(ctx context.Context, class string) {
 	info := p.info
 	p.steadyLesser = aboveSteady(info.Video())
 	p.mu.Unlock()
-	ss.mu.Lock()
-	uhd := ss.steadyRefused == steadyRefusedUHD
-	ss.mu.Unlock()
-	if !uhd && !p.s.steadyAllowed(ss) {
+	if !p.s.steadyAllowedFor(ss, true) {
 		p.mu.Lock()
 		p.steadyBusy, p.steadyRetryAt = false, time.Now().Add(steadyRetry)
 		p.mu.Unlock()

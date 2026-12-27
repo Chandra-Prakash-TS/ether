@@ -165,7 +165,11 @@ func hdrPicture(v *core.StreamInfo) bool {
 
 // steadyAllowed reports a session Steady could still take over: it was never
 // refused, or refused only because capacity was short at the time.
-func (s *Service) steadyAllowed(ss *session) bool {
+func (s *Service) steadyAllowed(ss *session) bool { return s.steadyAllowedFor(ss, false) }
+
+// steadyAllowedFor also allows a session that was refused for the size of its
+// picture, if lesser says that a smaller one will do.
+func (s *Service) steadyAllowedFor(ss *session, lesser bool) bool {
 	ss.mu.Lock()
 	c, refused, copyFirst := ss.info.Channel, ss.steadyRefused, ss.copyFirst
 	ss.mu.Unlock()
@@ -175,6 +179,8 @@ func (s *Service) steadyAllowed(ss *session) bool {
 	switch refused {
 	case "", steadyRefusedCopy, steadyRefusedCapacity, steadyRefusedClean, steadyRefusedStrain:
 		return true
+	case steadyRefusedUHD:
+		return lesser
 	}
 	return false
 }

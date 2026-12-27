@@ -45,10 +45,7 @@ func (s *Service) steadyHandoff(ctx context.Context, ss *session, known *core.Me
 }
 
 func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *core.MediaInfo, position sourcePosition) (SteadyFeed, error) {
-	ss.mu.Lock()
-	uhd := known != nil && ss.steadyRefused == steadyRefusedUHD
-	ss.mu.Unlock()
-	if !uhd && !s.steadyAllowed(ss) {
+	if !s.steadyAllowedFor(ss, known != nil) {
 		return nil, core.ErrNotAvailable
 	}
 	runner, ok := s.transcoder().(transcode.ContinuousRunner)
@@ -79,6 +76,10 @@ func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *cor
 		link, err := s.linkSessionInput(ss, c, src, input, headers)
 		if err != nil {
 			return nil, err
+		}
+		if known != nil && known.Video() != nil && hdrPicture(known.Video()) {
+			link.close(s)
+			return nil, fmt.Errorf("%w: HDR source stays direct", core.ErrNotAvailable)
 		}
 		info := s.cachedProbe(link.ss)
 		if info == nil && known != nil && known.Container != "hls" && known.Video() != nil && known.Video().Height > 0 {

@@ -136,6 +136,12 @@ func TestAReadyOutputEndsTheWaitForASilentEncoder(t *testing.T) {
 					time.Sleep(tc.offer)
 					offer()
 				}
+				p.wantSteady(ctx, "stall") // while this one is ready, no other is asked for
+				p.mu.Lock()
+				if tc.height > 0 && (p.steadyReady != feed || p.steadyBusy) {
+					t.Error("a second output was asked for beside the one that is ready")
+				}
+				p.mu.Unlock()
 				time.Sleep(20 * time.Second)
 				synctest.Wait()
 

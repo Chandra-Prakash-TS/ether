@@ -82,8 +82,14 @@ func TestSteadyHandoffSharesTheDirectConnection(t *testing.T) {
 	}
 	feed.Close()
 	known.Streams[0].ColorTransfer = "smpte2084"
+	for _, known.Container = range []string{"mpegts", "hls"} {
+		if _, err := s.steadyHandoff(ctx, uhd, known); !errors.Is(err, core.ErrNotAvailable) {
+			t.Fatalf("a 4K HDR channel over %s handed off without a conversion of its colours: %v", known.Container, err)
+		}
+	}
+	known.Container, known.Streams[0].ColorTransfer, uhd.copyFirst = "mpegts", "", true
 	if _, err := s.steadyHandoff(ctx, uhd, known); !errors.Is(err, core.ErrNotAvailable) {
-		t.Fatalf("a 4K HDR channel handed off without a conversion of its colours: %v", err)
+		t.Fatalf("a viewer who gets the source's own picture was handed off: %v", err)
 	}
 
 	hdr := &session{info: SessionInfo{ID: "direct-session-0002", Channel: c}, steadyRefused: steadyRefusedHDR, inputURL: direct.inputURL}

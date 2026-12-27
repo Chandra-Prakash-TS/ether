@@ -597,3 +597,28 @@ func TestKeptWatchlistName(t *testing.T) {
 		}
 	}
 }
+
+// Two readings of the same moment are two readings: a clock that has not moved on
+// between them (Windows moves it in steps) does not make them one.
+func TestMarkOfNowIsNeverTheLastOne(t *testing.T) {
+	const each, readers = 5000, 4
+	var got [readers][]string
+	var wg sync.WaitGroup
+	for r := range readers {
+		wg.Go(func() {
+			for range each {
+				got[r] = append(got[r], markOfNow())
+			}
+		})
+	}
+	wg.Wait()
+	seen := map[string]bool{}
+	for _, marks := range got {
+		for _, mark := range marks {
+			if seen[mark] {
+				t.Fatalf("%s was given twice", mark)
+			}
+			seen[mark] = true
+		}
+	}
+}

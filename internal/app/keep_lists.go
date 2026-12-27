@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/admin"
@@ -113,8 +114,19 @@ func (a *App) storedCollection(ctx context.Context, id int64) (keep.ListReading,
 	return keep.ListReading{Name: l.Name, Titles: l.Titles, Stamp: keep.ListStamp{l.Origin: mark}, Settled: !l.Partial, Here: l.ByHand}, nil
 }
 
-// markOfNow is the mark of what is each time as it is now.
-func markOfNow() string { return strconv.FormatInt(time.Now().UnixNano(), 10) }
+var lastMarkOfNow atomic.Int64
+
+// markOfNow is the mark of what is each time as it is now: the time, or one more than
+// the last mark if the clock has not moved on since.
+func markOfNow() string {
+	for {
+		last := lastMarkOfNow.Load()
+		mark := max(time.Now().UnixNano(), last+1)
+		if lastMarkOfNow.CompareAndSwap(last, mark) {
+			return strconv.FormatInt(mark, 10)
+		}
+	}
+}
 
 func (a *App) storedWatchlist(ctx context.Context, viewer int64) (keep.ListReading, error) {
 	l, err := a.watchlist.ReadStoredList(ctx, viewer)

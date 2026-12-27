@@ -26,7 +26,17 @@ type scriptedCopy struct {
 	mu    sync.Mutex
 	start time.Time
 	cuts  []float64
+	after map[int]float64 // seconds from the cut before, where they aren't the cut's length
 	ext   string
+}
+
+// takes is how long after the cut before cut i arrives.
+func (c *scriptedCopy) takes(i int) time.Duration {
+	d, ok := c.after[i]
+	if !ok {
+		d = c.cuts[i]
+	}
+	return time.Duration(d * float64(time.Second))
 }
 
 func (c *scriptedCopy) Close() error { return nil }
@@ -44,7 +54,7 @@ func (c *scriptedCopy) ServePlaylist(w http.ResponseWriter, _ *http.Request) {
 	for i, d := range c.cuts {
 		// The first three come at once, from the input's backlog.
 		if i >= 3 {
-			end += time.Duration(d * float64(time.Second))
+			end += c.takes(i)
 		}
 		if time.Since(c.start) >= end {
 			fmt.Fprintf(w, "#EXTINF:%.3f,\n%05d.%s\n", d, i, c.ext)
@@ -192,6 +202,127 @@ func TestARunningCopyStaysCopied(t *testing.T) {
 				}
 				if _, asked := state(); asked && !tc.restarts {
 					t.Error("asked for another encoder")
+				}
+			})
+		})
+	}
+}
+
+// workingEncoder starts producers that cut every two seconds, and copies with the
+// given cuts.
+type workingEncoder struct {
+	decisionTranscoder
+	copied []float64
+}
+
+func (e *workingEncoder) StartHLS(_ context.Context, req core.HLSRequest) (core.HLSSession, error) {
+	if req.Decision.VideoCopy {
+		return &scriptedCopy{start: time.Now(), cuts: e.copied, after: map[int]float64{0: 0}, ext: "ts"}, nil
+	}
+	return &scriptedCopy{start: time.Now(), cuts: slices.Repeat([]float64{2}, 200), ext: "ts"}, nil
+}
+
+// A channel with a keyframe every 10.4 s and a gap of 12.43 s every 64 s showed the
+// reconnect screen at each of those gaps for as long as it was watched: a cut that
+// long can't air. The first one ends the copy for the rest of the run, if the
+// provider was sending all the time. A jump in the timestamps doesn't.
+func TestAGapTooLongToCopyEndsACopy(t *testing.T) {
+	const gap, jump = 12.43, 600
+	// Five cuts of 2 s, then five before each of the given ones and after the last.
+	seams := func(gop float64, cuts ...float64) []float64 {
+		between := slices.Repeat([]float64{gop}, 5)
+		all := slices.Concat([]float64{2, 2, 2, 2, 2}, between)
+		for _, d := range cuts {
+			all = append(append(all, d), between...)
+		}
+		return all
+	}
+	for _, tc := range []struct {
+		name      string
+		caps      core.ClientCaps
+		cuts      []float64
+		after     map[int]float64
+		silent    bool      // the provider sends nothing for 13 s before cut 10
+		restarted []float64 // what the copy cuts that is started anew after the last of cuts
+		copyFirst bool
+		converted int // the cut that ends the copy; 0 none
+		cards     int // the first long cut after those of 2 s has one, too
+	}{
+		{name: "three gaps", cuts: seams(10.4, gap, gap, gap), converted: 10, cards: 2},
+		{name: "a gap after a cut that came half a second late", cuts: seams(10.4, 12.4), after: map[int]float64{9: 10.9, 10: 11.9}, converted: 10, cards: 1},
+		{name: "13 s without data, then a jump over them", cuts: seams(10.4, 14), after: map[int]float64{10: 13.5}, silent: true, cards: 2},
+		{name: "two jumps", cuts: seams(10.4, jump, jump), after: map[int]float64{10: 0.1, 16: 0.1}, cards: 1},
+		{name: "a keyframe every 10 s, a jump makes one cut 13 s long", cuts: seams(10, 13), after: map[int]float64{10: 10}, cards: 2},
+		{name: "a jump as a new producer starts", cuts: seams(10.4), restarted: []float64{jump, 2, 2, 2, 2}, cards: 2},
+		{name: "three gaps, Copy first", cuts: seams(10.4, gap, gap, gap), copyFirst: true, cards: 4},
+		{name: "iPhone", caps: core.ClientCaps{Product: "Vela", Platform: "ios"}, cuts: []float64{2, 2, 2, 2, 2, gap, 2, 2}, converted: 5, cards: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				s := &Service{ctx: ctx, o: Options{Logger: slog.New(slog.DiscardHandler), Now: time.Now}}
+				s.history.s = s
+				s.setTranscoder(&workingEncoder{copied: tc.restarted})
+				ss := &session{ctx: ctx, ready: true, copyFirst: tc.copyFirst, caps: tc.caps, inputSource: StreamSource{ID: "src"},
+					info: SessionInfo{ID: "gaps", Channel: Channel{ID: "gaps", Kind: "iptv"}}}
+				sending := UpstreamHealth{Kind: "ts", Connected: true, LiveSocket: true}
+				g := &inputGrant{ctx: ctx, cancel: func() {}}
+				g.snap.Store(&healthSnap{h: sending})
+				s.inputRelay.health.Store(ss, g)
+				g.resources = map[string]*relayResource{"0": {name: "input.ts"}}
+				s.inputRelay.bySess = map[*session]*inputGrant{ss: g}
+				info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
+				dec := core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true, AudioCopy: true}
+				relay := &scriptedCopy{start: time.Now(), cuts: tc.cuts, after: tc.after, ext: "ts"}
+				p := s.newRelayProducer(ss, info, ss.caps, dec, 2*time.Second)
+				p.tl.slates = func(slateProfile) *slateClip {
+					return &slateClip{ext: "ts", dur: 2 * time.Second, data: slateTS(0)}
+				}
+				if err := p.adopt("copied", relay, func() {}, info, dec, 2*time.Second, true); err != nil {
+					t.Fatal(err)
+				}
+				lease := s.runRelay(ss, p)
+				defer lease.release()
+				copied := func() bool {
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					return p.dec.VideoCopy && !p.escalated
+				}
+				at := relay.start
+				for i := 3; i < len(tc.cuts); i++ {
+					if i == 10 && tc.silent {
+						g.snap.Store(&healthSnap{h: UpstreamHealth{Kind: "ts", Stalled: true, DataAge: 3 * time.Second}})
+						time.Sleep(time.Until(at.Add(13 * time.Second)))
+						g.snap.Store(&healthSnap{h: sending})
+					}
+					at = at.Add(relay.takes(i))
+					if i == tc.converted && tc.caps.Platform == "" {
+						time.Sleep(time.Until(at.Add(-100 * time.Millisecond)))
+						if !copied() {
+							t.Fatal("converted before the gap was over")
+						}
+					}
+					time.Sleep(time.Until(at.Add(300 * time.Millisecond)))
+					if want := tc.converted == 0 || i < tc.converted; copied() != want {
+						t.Fatalf("after cut %d: copied %t, want %t", i, !want, want)
+					}
+				}
+				if tc.restarted != nil {
+					time.Sleep(producerHangs + 3*time.Second)
+					p.mu.Lock()
+					started := p.gen
+					p.mu.Unlock()
+					if started != 1 || !copied() {
+						t.Fatalf("%d producers started, copied %t, want the copy started anew", started, copied())
+					}
+				}
+				if got := p.tl.slateRunCount(); got != tc.cards {
+					t.Errorf("the reconnect screen came %d times, want %d", got, tc.cards)
+				}
+				lease.release()
+				if next, why := s.historyDecision(ss, info, dec, 2*time.Second); !next.VideoCopy || why != "" {
+					t.Errorf("the next start is converted: %q", why)
 				}
 			})
 		})

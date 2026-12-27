@@ -124,6 +124,9 @@ type relayProducer struct {
 	// overlong is set when a cut outlasted the target for a player that takes
 	// none of those (run loop only).
 	overlong bool
+	// tooLong is the length of a cut that was too long to air, until the run
+	// loop has looked at it (run loop only).
+	tooLong time.Duration
 	// reformat holds the source's new format when copy output stopped
 	// matching its own PMT; the producer reopens on the new format.
 	reformat      *mediaFormat
@@ -711,7 +714,8 @@ func (p *relayProducer) stillOpening() bool {
 
 // copyFits reserves the target for the entire cut before its parts can
 // publish. A cut that came out longer than the target still airs as it is.
-// Only one no player could follow (a jump in the timestamps) does not.
+// Only one beyond relayCopyTargetLimit does not: a jump in the timestamps, which
+// no player could follow, or a keyframe that took that long.
 func (p *relayProducer) copyFits(parts []*ownedSegment) bool {
 	p.mu.Lock()
 	copyMode := p.dec.VideoCopy
@@ -732,7 +736,12 @@ func (p *relayProducer) copyFits(parts []*ownedSegment) bool {
 			p.overlong = convertible
 			return false
 		}
-		return longest <= relayCopyTargetLimit
+		if longest > relayCopyTargetLimit {
+			if convertible {
+				p.tooLong = longest
+			}
+			return false
+		}
 	}
 	return true
 }
@@ -793,6 +802,8 @@ func (p *relayProducer) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		tooLong := p.tooLong
+		p.tooLong = 0
 		if errors.Is(err, transcode.ErrTooManyTranscodes) && !p.tl.started() {
 			// Retry admission on this producer within the tune budget.
 			// Replacing its grant would discard the buffered input.
@@ -992,6 +1003,13 @@ func (p *relayProducer) run(ctx context.Context) {
 			// This player does not wait for a late keyframe.
 			p.overlong = false
 			p.escalate(ctx, "the player leaves a playlist that stands still")
+		case started && copyMode && !p.copyFirst && !escalated && !h.silent() &&
+			tooLong > 0 && starvedFor >= tooLong-2*time.Second:
+			// The provider was sending for as long as this cut lasts (the cut
+			// before may have come late), so it is no jump in the timestamps:
+			// the keyframes are too far apart, and each such gap costs the
+			// viewers the picture until the next cut.
+			p.escalate(ctx, "a gap between keyframes is too long to copy")
 		case started && cold && copyMode && !p.copyFirst && !escalated && !h.silent() &&
 			(ended && starvedFor > copyCutWait || starvedFor > producerHangs):
 			// A copy that was started anew brings nothing either while the

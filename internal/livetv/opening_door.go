@@ -49,8 +49,10 @@ type openingDoor struct {
 }
 
 type openings struct {
-	failed int // openings in a row that have not brought a picture
-	last   time.Time
+	failed int       // openings in a row that have not brought a picture
+	last   time.Time // the last one, or when it was due if a start had it earlier
+	opened time.Time // the last one
+	ahead  bool      // a start has the next one now
 	why    error     // what the provider answered last
 	said   time.Time // when it did
 }
@@ -96,15 +98,20 @@ func (d *openingDoor) enter(ctx context.Context, key string) error {
 		d.mu.Unlock()
 		return err
 	}
-	previous := o.last
+	previous := *o
 	o.failed++
-	o.last = now.Add(max(wait, 0))
+	o.opened = now.Add(max(wait, 0))
+	o.last = o.opened
+	if rested := previous.last.Add(openingRest); previous.ahead && o.opened.Before(rested) {
+		o.last = rested // it is had once: the one after it stays when it was
+	}
+	o.ahead = false
 	mine := o.last
 	d.mu.Unlock()
 	if wait > 0 && !sleepCtx(ctx, wait) {
 		d.mu.Lock()
 		if o.failed--; o.last.Equal(mine) {
-			o.last = previous
+			o.last, o.opened, o.ahead = previous.last, previous.opened, previous.ahead
 		}
 		d.mu.Unlock()
 		return ctx.Err()
@@ -117,10 +124,38 @@ func (o *openings) next() time.Time {
 	switch {
 	case o.failed == 0:
 		return time.Time{}
+	case o.ahead:
+		return o.opened.Add(openingGap)
 	case o.failed < openingBurst:
 		return o.last.Add(openingGap)
 	}
 	return o.last.Add(openingRest)
+}
+
+// openingLong is how many openings without a picture show that the first ones,
+// which come fast, are more than a minute old.
+const openingLong = openingBurst + 4
+
+// press gives a new start of channel the next opening of its inputs at once: the
+// provider may be well again, and somebody waits. No opening is added, the next
+// one only comes earlier. Without one to give it returns when there will be.
+func (d *openingDoor) press(channel string) (at time.Time) {
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for key, o := range d.inputs {
+		if !strings.HasPrefix(key, channel+"\x00") || o.failed < openingLong || o.ahead {
+			continue
+		}
+		due := o.last
+		if gap := o.opened.Add(openingGap); gap.After(due) {
+			due = gap
+		}
+		if o.ahead = !due.After(now); !o.ahead && (at.IsZero() || due.Before(at)) {
+			at = due
+		}
+	}
+	return at
 }
 
 // earlyForDoor refuses an opening the door would refuse once the login's queue
@@ -404,6 +439,7 @@ func (s *Service) startWhenOpen(ctx context.Context, ss *session, start func() e
 	}
 	done := func() {}
 	for {
+		sooner := s.inputRelay.door.press(ss.info.Channel.ID)
 		err := func() error {
 			defer done()
 			return start()
@@ -411,6 +447,9 @@ func (s *Service) startWhenOpen(ctx context.Context, ss *session, start func() e
 		at := askAgainAt(err)
 		if at.IsZero() || ctx.Err() != nil {
 			return err
+		}
+		if !sooner.IsZero() && sooner.Before(at) {
+			at = sooner
 		}
 		if done = s.inputRelay.door.wait(ctx, ss.info.Channel.ID, at, until); done == nil {
 			return err

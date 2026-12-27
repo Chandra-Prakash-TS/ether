@@ -453,6 +453,7 @@ func TestAPressWaitsUntilItsInputMayBeAsked(t *testing.T) {
 		{"two people", openingRest - 3*time.Second, false, 2, "", []string{"first"}, "first", 2, // a list is read by each
 			2 * time.Second},
 		{"still away", openingRest - 3*time.Second, true, 3, "", []string{"first"}, "", 1, 2 * time.Second},
+		{"away for long", 3 * time.Second, false, 1, "long", []string{"first"}, "first", 1, 0},
 		{"another input is well", 0, false, 1, "", []string{"first", "second"}, "second", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -480,6 +481,9 @@ func TestAPressWaitsUntilItsInputMayBeAsked(t *testing.T) {
 			}
 			s.inputRelay.door.inputs = map[string]*openings{openingKey(c.ID, "first"): {
 				failed: openingBurst, last: time.Now().Add(-tc.rested), why: providerResponseError(http.StatusServiceUnavailable)}}
+			if tc.app == "long" {
+				s.inputRelay.door.inputs[openingKey(c.ID, "first")].failed = openingLong
+			}
 			began := time.Now()
 			var pressed sync.WaitGroup
 			for user := range tc.people {
@@ -591,6 +595,90 @@ func TestARestingInputTakesNoTurnOnItsLogin(t *testing.T) {
 		}
 		if late := time.Since(rests); late > 0 {
 			t.Fatalf("opened %s after its input might be asked", late)
+		}
+	})
+}
+
+// However often an app or a person starts a channel whose provider is away, the
+// provider is not asked more than its accounts bear, and once it has been away for
+// a while a start asks at once.
+func TestNewStartsAskEarlierNotMore(t *testing.T) {
+	for name, every := range map[string]time.Duration{
+		"nobody": time.Hour, "every 2 s": 2 * time.Second, "every 3 s": 3 * time.Second, "every 5 s": 5 * time.Second,
+		"every 8 s": 8 * time.Second, "every 15 s": 15 * time.Second, "every 17 s": 17 * time.Second, "every 40 s": 40 * time.Second,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var d openingDoor
+				key := openingKey("c", "one")
+				ctx, cancel := context.WithTimeout(t.Context(), 11*time.Minute)
+				defer cancel()
+				var mu sync.Mutex
+				var asked []time.Time
+				ask := func() error {
+					err := d.enter(ctx, key)
+					if err == nil {
+						mu.Lock()
+						asked = append(asked, time.Now())
+						mu.Unlock()
+						d.failed(key, &TuneError{UpstreamStatus: http.StatusServiceUnavailable})
+					}
+					return err
+				}
+				var running sync.WaitGroup
+				running.Go(func() { // what Ether asks by itself
+					for ctx.Err() == nil {
+						if ask() != nil {
+							sleepCtx(ctx, 10*time.Millisecond)
+						}
+					}
+				})
+				running.Go(func() {
+					for sleepCtx(ctx, every) {
+						d.press("c")
+						_ = ask()
+					}
+				})
+				running.Wait()
+				within := func(span time.Duration) (most int) {
+					for i := range asked {
+						n := 0
+						for _, at := range asked[i:] {
+							if at.Sub(asked[i]) < span {
+								n++
+							}
+						}
+						most = max(most, n)
+					}
+					return most
+				}
+				t.Logf("%d in a minute, %d in five", within(time.Minute), within(5*time.Minute))
+				if within(time.Minute) > 8 || within(5*time.Minute) > 25 {
+					t.Error("asked more than an account bears")
+				}
+			})
+		})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		var d openingDoor
+		key := openingKey("c", "one")
+		began := time.Now()
+		for time.Since(began) < 90*time.Second {
+			if d.enter(t.Context(), key) != nil {
+				sleepCtx(t.Context(), 10*time.Millisecond)
+			}
+		}
+		sleepCtx(t.Context(), openingGap)
+		pressed := time.Now()
+		if d.press("other"); d.enter(t.Context(), key) == nil {
+			t.Fatal("another channel's start had it")
+		}
+		if d.press("c"); d.enter(t.Context(), key) != nil || time.Since(pressed) > 0 {
+			t.Fatal("a start after a long outage waits")
+		}
+		// The next one waits no longer than it did before there were such starts.
+		if at := d.press("c"); time.Until(at) > openingRest || at.IsZero() {
+			t.Fatalf("the next start waits %s", time.Until(at))
 		}
 	})
 }

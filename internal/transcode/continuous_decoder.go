@@ -110,6 +110,7 @@ func (m *Manager) StartDecoder(ctx context.Context, r DecoderRequest) (Decoder, 
 	if len(r.InputHeaders) > 0 {
 		return nil, errors.New("transcode: grant input headers through the loopback relay before decoding")
 	}
+	m.awaitFirstLook(ctx)
 	u, e := url.Parse(r.InputURL)
 	if e != nil {
 		return nil, errors.New("transcode: invalid decoder input")

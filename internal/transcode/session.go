@@ -203,6 +203,10 @@ type sessionInput struct {
 	decision             core.Decision
 	softwareDecode       bool // decoder failed; retain hardware encoder
 	forceCPU             bool
+	toneOnProcessor      bool // the card could not take the HDR out; it still decodes and encodes
+	cardMisses           int  // starts in a row that the card failed (takeCardAgainLocked)
+	cardRetakenAfter     int  // the last run before the card was taken again
+	cardRetaken          bool // encoders changed, so every piece carries its own headers
 	silentCard           silentCard
 	killedAt             []time.Time // when somebody else killed this film's converter
 	gpuFailover          hardwareFailover

@@ -422,7 +422,7 @@ func (s *Service) screenPlan(c Channel, runner transcode.ContinuousRunner, forma
 var (
 	// errUHDStart marks a tune that was starting a new 4K output.
 	errUHDStart = errors.New("live TV: 4K channel did not start")
-	// errUHDEncoder marks a 4K encoder this server could not run.
+	// errUHDEncoder marks a 4K encoder that did not start.
 	errUHDEncoder = errors.New("live TV: 4K encoder did not start")
 )
 
@@ -434,15 +434,11 @@ func (s *Service) startBroadcastWithRelaySeed(ctx context.Context, ss *session, 
 	if err := ss.live(ctx); err != nil {
 		return err
 	}
-	started := time.Now()
 	failed, err := s.startBroadcastAttempt(ctx, ss, nil, relaySeed)
 	if errors.Is(err, errUHDStart) && ss.live(ctx) == nil {
-		// Whatever went wrong with 4K, this tune still gets its channel. Only an
-		// encoder that does not run says anything about the next one.
+		// Whatever went wrong with 4K, this tune still gets its channel. It says
+		// nothing about the next one.
 		encoder := errors.Is(err, errUHDEncoder)
-		if encoder {
-			s.noteUHDFailure(started)
-		}
 		s.sessionLog(ss).Warn("4K channel could not start; using 1080p", "reason", err, "encoder", encoder)
 		ss.mu.Lock()
 		ss.noUHD = true
@@ -855,9 +851,7 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		b.providerBacked = c.Kind == "iptv"
 		b.channelID, b.sourceID = c.ID, c.SourceID
 		b.picture, b.pictureGrant = l.picture, l.picture.grant
-		started := time.Now()
 		b.uhdWorks = s.noteUHDPicture
-		b.uhdFailed = func() { s.noteUHDFailure(started) }
 		b.picture.grant = nil
 		b.renditionID = renditionID
 		if c.Kind == "virtual" && b.picture.height > 0 {

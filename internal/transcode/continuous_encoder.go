@@ -180,6 +180,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 	if e := validateRaw(r.Source); e != nil {
 		return nil, e
 	}
+	m.awaitFirstLook(ctx)
 	if r.SegmentDuration == 0 {
 		r.SegmentDuration = 4 * time.Second
 	}

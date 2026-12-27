@@ -27,6 +27,10 @@ const (
 	asideSettle = 10 * time.Second
 )
 
+// cardsAreNeverSetAside is the rule of card_rule.go: a card that fails one stream
+// is there for the next one. What is below no longer runs.
+const cardsAreNeverSetAside = true
+
 type cardFault struct {
 	stream string
 	at     time.Time
@@ -53,7 +57,7 @@ func cardGone(stderr string) bool {
 // cardFailed notes that stream failed on hw. It reports whether the hardware that
 // the owner and other nodes see has changed.
 func (m *Manager) cardFailed(hw core.HWAccel, stream string, gone bool) bool {
-	if m == nil || hw.Name == "" || hw.Name == AccelNone {
+	if cardsAreNeverSetAside || m == nil || hw.Name == "" || hw.Name == AccelNone {
 		return false
 	}
 	if owner := m.opts.hardwareSource; owner != nil {
@@ -94,7 +98,7 @@ func (m *Manager) isAside(hw core.HWAccel) bool {
 
 // setCardAside takes hw from everybody until it works again.
 func (m *Manager) setCardAside(hw core.HWAccel) bool {
-	if m == nil || hw.Name == "" || hw.Name == AccelNone {
+	if cardsAreNeverSetAside || m == nil || hw.Name == "" || hw.Name == AccelNone {
 		return false
 	}
 	prev := m.workingHardwareEncoder()

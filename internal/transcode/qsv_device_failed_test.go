@@ -90,7 +90,7 @@ func TestQSVEncodeDeviceFailedKeepsGPUForOtherStreams(t *testing.T) {
 		!strings.Contains(f.diag.sourceVideo, "HDR10") || strings.Contains(f.diag.ffmpegArgs, "10.0.0.5") {
 		t.Fatalf("diagnostics %+v", f.diag)
 	}
-	// A lost device, or another backend's failure, still cools the device.
+	// A lost device, or another backend's failure, is no failure of the encoder alone.
 	for _, tc := range []struct {
 		spec   runSpec
 		stderr string
@@ -105,8 +105,8 @@ func TestQSVEncodeDeviceFailedKeepsGPUForOtherStreams(t *testing.T) {
 		var g hardwareFailover
 		m := &Manager{}
 		g.rejectEncoderFailure(m, tc.spec, nil, tc.stderr, "hardware encoder failed")
-		if len(m.hwSuspect)+len(m.hwFailed) != 1 {
-			t.Fatalf("device fault not recorded for %q", tc.stderr)
+		if !g.failed[routeFor(tc.spec.Accel)] || len(m.hwSuspect)+len(m.hwFailed) != 0 {
+			t.Fatalf("%q: this stream leaves the card = %v, and it alone", tc.stderr, g.failed)
 		}
 	}
 }

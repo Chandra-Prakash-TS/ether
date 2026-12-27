@@ -134,8 +134,8 @@ func TestQSVRateControlFailureKeepsGPUHealthy(t *testing.T) {
 		t.Fatal("a device error skipped the cooldown")
 	}
 	f.rejectEncoderFailure(m, qsv, nil, device, "hardware encoder failed")
-	if len(m.hwSuspect) != 1 {
-		t.Fatalf("device fault not recorded: %v", m.hwSuspect)
+	if len(m.hwSuspect) != 0 {
+		t.Fatalf("one stream's fault is held against the card: %v", m.hwSuspect)
 	}
 }
 

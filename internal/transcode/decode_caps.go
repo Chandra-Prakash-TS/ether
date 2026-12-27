@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -162,29 +163,41 @@ func (f features) decodeAllowed(hw core.HWAccel, v *core.StreamInfo, budget time
 
 // decodeAdmission also reports when software is selected by source format
 // before attempting hardware, so live playback can report a normal CPU tune.
+//
+// The rule, for films and channels: the card decodes everything a graphics card
+// can, unless its own driver has said that it has no decoder for the format. No
+// earlier failure, no measured speed and no missing check keeps a format off the
+// card. A stream that it can't read leaves it by itself (fallbackDecodeLocked).
 func (f features) decodeAdmission(hw core.HWAccel, v *core.StreamInfo, budget time.Duration, live bool) (allowed, softwareFormat bool) {
 	if v == nil {
 		return live, false
 	}
 	if f.decode == nil {
-		softwareFormat := live && sourceDecodeKey(hw, v).codec == "mpeg4"
+		softwareFormat := live && !cardFormat(sourceDecodeKey(hw, v).codec)
 		return live && !softwareFormat, softwareFormat
 	}
 	if c, ok := f.decode.(*decodeProbeCache); ok {
 		k := c.key(hw, v)
 		supported, reason := c.requestDecode(k, budget)
-		if supported || !live {
-			return supported, false
+		switch {
+		case supported:
+			return true, false
+		case !cardFormat(k.codec) || driverHasNoDecoder(reason):
+			return false, live
 		}
-		detail := strings.TrimPrefix(reason, "stored: ")
-		if reason == unsupportedDecodeReason || k.codec == "mpeg4" || unsupportedHardwareDecode(detail) {
-			return false, true
-		}
-		// A format that nobody has tested yet is tried on the real input. The
-		// channel moves to the processor by itself if the card refuses it.
-		return !strings.HasPrefix(detail, decodeFailurePrefix), false
+		return true, false
 	}
 	return f.decode.supports(hw, v), false
+}
+
+// cardFormat reports a video format that ffmpeg can hand to a graphics card at all.
+// MPEG-4 Part 2 is left out: cards take it and then show broken pictures.
+func cardFormat(codec string) bool {
+	switch codec {
+	case "", "h264", "hevc", "h265", "av1", "vp8", "vp9", "vvc", "vc1", "wmv3", "mpeg1video", "mpeg2video", "h263", "mjpeg", "prores":
+		return true
+	}
+	return false
 }
 
 // gpuDecodeRoute returns the API proven by the per-source decode probe. Older
@@ -651,6 +664,19 @@ func (c *decodeProbeCache) route(hw core.HWAccel, v *core.StreamInfo) string {
 	}
 }
 
+// forgetDecodeChecks drops what was found with another driver or other tools.
+func (st *hardwareState) forgetDecodeChecks() {
+	for _, device := range st.devices() {
+		if c, ok := device.feat.decode.(*decodeProbeCache); ok {
+			c.mu.Lock()
+			clear(c.results)
+			clear(c.reasons)
+			clear(c.retries)
+			c.mu.Unlock()
+		}
+	}
+}
+
 func (c *decodeProbeCache) close() {
 	c.mu.Lock()
 	c.cancel()
@@ -887,11 +913,12 @@ func (c *decodeProbeCache) probe(ctx context.Context, k decodeKey) (bool, string
 	}
 	ctx, cancel := context.WithTimeout(ctx, hardwareTestLimit(ctx, 8*time.Second))
 	defer cancel()
-	detail := ""
+	detail, refused := "", true
 	run := func(args []string) bool {
 		var stderr bytes.Buffer
 		err := c.runner.Run(ctx, Command{Path: c.ffmpeg, Args: append([]string{"-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-abort_on", "empty_output", "-threads", "1", "-filter_threads", "1"}, args...), Stderr: &stderr, Background: true, hardwareProbe: true})
 		detail = strings.TrimSpace(stderr.String())
+		refused = refused && ctx.Err() == nil && (!hasHardwareDecode(args) || driverRefusedFormat(detail))
 		if len(detail) > 500 {
 			detail = textclip.Bytes(detail, 500)
 		}
@@ -899,6 +926,12 @@ func (c *decodeProbeCache) probe(ctx context.Context, k decodeKey) (bool, string
 			detail = err.Error()
 		}
 		return err == nil && (contains(args, "libsvtav1") || probeStderrClean(stderr.String()))
+	}
+	failed := func() (bool, string) {
+		if refused {
+			detail = noDecoder + detail
+		}
+		return false, decodeFailurePrefix + detail
 	}
 	size := "256x256"
 	switch {
@@ -1010,7 +1043,7 @@ func (c *decodeProbeCache) probe(ctx context.Context, k decodeKey) (bool, string
 				return true, "hardware decode/download probe passed: " + route.accel
 			}
 		}
-		return false, decodeFailurePrefix + detail
+		return failed()
 	default:
 		return false, "sample encode or profile verification failed"
 	}
@@ -1039,7 +1072,7 @@ func (c *decodeProbeCache) probe(ctx context.Context, k decodeKey) (bool, string
 			return true, "hardware decode/download probe passed: d3d11va"
 		}
 	}
-	return false, decodeFailurePrefix + detail
+	return failed()
 }
 
 // hwDownloadFormat is the system-memory format the decode probe downloads
@@ -1075,6 +1108,34 @@ func decodeInitFailure(stderr string, spec runSpec) bool {
 func sourceDecodeRefused(stderr string) bool {
 	return unsupportedHardwareDecode(stderr) ||
 		!(hardwareInitCheck{device: true}).failed(stderr) && strings.Contains(strings.ToLower(stderr), "failed setup for format")
+}
+
+// noDecoder marks a check that saw the driver refuse the format in all of its output.
+// "Failed setup for format" alone is not that word: ffmpeg writes it for every failed
+// start of a decoder, also of a card that is only busy, and earlier versions kept it.
+const noDecoder = "the driver has no decoder for this format: "
+
+// driverHasNoDecoder reports a check whose card said that it can't decode the format.
+func driverHasNoDecoder(reason string) bool {
+	reason = strings.TrimPrefix(strings.TrimPrefix(reason, "stored: "), decodeFailurePrefix)
+	return strings.HasPrefix(reason, noDecoder) || unsupportedHardwareDecode(reason)
+}
+
+// driverRefusedFormat reads everything that a check of this version wrote.
+func driverRefusedFormat(said string) bool {
+	if unsupportedHardwareDecode(said) {
+		return true
+	}
+	said = strings.ToLower(said)
+	return (strings.Contains(said, "failed setup for format") || strings.Contains(said, "mfx video decoder: unsupported")) &&
+		!strings.Contains(said, "device") && !passingTrouble(said)
+}
+
+// passingTrouble reports what a check can meet on a card that is in use. It says
+// nothing about what the card can do.
+func passingTrouble(said string) bool {
+	said = strings.ToLower(said)
+	return slices.ContainsFunc([]string{"memory", "resource", "timed out", "deadline", "canceled", "killed", "busy", "cuda_error", "too many"}, func(trouble string) bool { return strings.Contains(said, trouble) })
 }
 
 // Match decoder capability diagnostics, rather than generic setup, filter,

@@ -73,6 +73,7 @@ type httpSession struct {
 	gpuFailover         hardwareFailover
 	forceCPU            bool
 	softwareToneMapOnly bool
+	toneOnProcessor     bool // the card could not take the HDR out; it still decodes and encodes
 	delivered           atomic.Bool
 	deliveredEncoder    atomic.Pointer[core.EncoderStatus]
 	lastAccess          time.Time
@@ -720,7 +721,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		spec := runSpec{SoftwareDecode: s.softwareDecode, SilenceAudio: silenceAudio, LiveInput: s.req.LiveInput, CopyTimestamps: s.req.CopyTimestamps, InputHeaders: s.req.InputHeaders, Input: s.req.InputURL, Info: s.req.Info, Decision: s.req.Decision, Start: s.req.StartOffset, Accel: accel, Features: hw.feat, Protocol: core.ProtocolHTTP, InputTimeout: s.m.opts.stallTimeout}
 		spec.TextBurnPath, spec.TextBurnFonts, spec.SubtitleDir = probe.TextBurnPath, probe.TextBurnFonts, s.dir
-		spec.Features.softwareToneMapOnly = s.softwareToneMapOnly
+		spec.Features.softwareToneMapOnly = s.softwareToneMapOnly || s.toneOnProcessor
 		scopeHeaders, err := encoderScopeHeaders(s.req.InputLease, s.req.InputURL)
 		if err != nil {
 			s.mu.Unlock()
@@ -735,7 +736,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			failed := maps.Clone(busy)
 			maps.Copy(failed, s.gpuFailover.failed)
 			hw, spec = s.m.selectRunHardware(root, spec, failed, s.id, func(spec *runSpec, st *hardwareState) {
-				spec.Features.softwareToneMapOnly = s.softwareToneMapOnly
+				spec.Features.softwareToneMapOnly = s.softwareToneMapOnly || s.toneOnProcessor
 				s.m.guardDecode(spec, s.req.ReleaseID)
 			})
 			if spec.Accel.Name == AccelNone && s.gpuFailover.softwareToneOnly {
@@ -885,7 +886,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if hwDecode {
 			reader := &decodePipeReader{PipeReader: pr}
 			input = reader
-			guardDone = watchHTTPDecode(proc, reader, corruption, trackDecodeInput(spec.Input, lease), lease, timeout, stderr)
+			guardDone = watchHTTPDecode(proc, reader, corruption, trackDecodeInput(spec.Input, lease), lease, timeout)
 		} else if timeout > 0 {
 			first, step := make(chan struct{}), min(time.Second, timeout)
 			clock := inputClock{lease: lease, from: time.Now()}
@@ -985,6 +986,10 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		hardwareFailed := streamFailed && spec.usesHardwarePipeline() && procErr != nil && looksLikeEncoderFailure(diagnostics, spec)
 		if outputFailed {
 			s.log.Warn("could not write stream output", "err", procErr)
+		} else if streamFailed && procErr != nil && !s.toneOnProcessor && toneStepFailed(args, diagnostics) {
+			s.toneOnProcessor, hardwareFailed = true, true
+			s.log.Warn("the card could not take the HDR out; the processor does this step", "hwaccel", spec.Accel.Name)
+			s.m.emitTranscodeFallback(s.id, spec.Accel.Name, "software_tonemap", toneStepFallback)
 		} else if streamFailed && procErr != nil && hardwareInit.failed(diagnostics) {
 			spec.Features.rejectOpenCLIfNoPlatforms(stderr.String())
 			if spec.usesHardwarePipeline() {
@@ -996,7 +1001,6 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			hardwareFailed = true
 		} else if streamFailed && procErr != nil && hwDecode && unsupportedHardwareDecode(diagnostics) {
-			s.m.rememberUnsupportedSource(spec, s.req.ReleaseID)
 			s.softwareDecode = true
 			s.m.emitTranscodeFallback(s.id, spec.Accel.Name, "software_decode", unsupportedDecodeReason)
 			hardwareFailed = true

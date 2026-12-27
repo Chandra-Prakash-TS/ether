@@ -70,6 +70,10 @@ func (d hwDetector) probeVAAPIDeinterlace(ctx context.Context, device string) bo
 	return frames > 0 && progressive*4 >= frames*3
 }
 
+// noToneMethod begins the result of a check in which every way to take the HDR
+// out failed on this card.
+const noToneMethod = "no way on this card"
+
 type vaapiToneMethod string
 
 const (
@@ -118,7 +122,7 @@ func vaapiVulkanStateFor(hw core.HWAccel, log *slog.Logger) *vaapiVulkanState {
 }
 
 func (s *vaapiVulkanState) unavailable() bool {
-	return s != nil && s.lost.Load()
+	return false // the next stream opens a device of its own
 }
 
 func vaapiVulkanDeviceLost(line string) bool {
@@ -133,7 +137,7 @@ func (s *vaapiVulkanState) watch(args []string, stderr io.Writer) io.Writer {
 	}
 	return io.MultiWriter(stderr, &lineWriter{fn: func(line string) {
 		if vaapiVulkanDeviceLost(line) && s.lost.CompareAndSwap(false, true) {
-			s.log.Warn("VAAPI Vulkan tone mapping disabled until restart after device loss", "device", s.device)
+			s.log.Warn("VAAPI Vulkan tone mapping lost its device; this stream goes on without it", "device", s.device)
 		}
 	}})
 }
@@ -218,10 +222,7 @@ func (s runSpec) vaapiToneMethod(v *core.StreamInfo, pic picturePlan) vaapiToneM
 		}
 		return method
 	}
-	if !s.Decision.VAAPISDRFallback && s.Features.vaapiMeasured && vaapiCPUToneFilter(s.Features, pic.tenBit) != "" {
-		return ""
-	}
-	if s.Features.vaapiToneMap == nil || s.Accel.NoGPUTonemap {
+	if s.Features.vaapiToneMap == nil || s.Accel.NoGPUTonemap || s.Features.softwareToneMapOnly {
 		return ""
 	}
 	codec := s.Decision.VideoCodec
@@ -305,7 +306,7 @@ func vaapiToneGraph(method vaapiToneMethod, device string, w, h int, decode, ten
 // FFmpeg build. Concurrent sessions requesting the same conversion share it.
 func newVAAPIToneMapper(cache *decodeProbeCache, d hwDetector, f features, hw core.HWAccel, ffprobe, dir string) func(vaapiToneKey) vaapiToneMethod {
 	keys := map[vaapiToneKey]bool{}
-	if hw.Name == AccelVAAPI && !hw.NoGPUTonemap && f.hasEncoder("libx265") && f.hwaccels["vaapi"] {
+	if hw.Name == AccelVAAPI && !hw.NoGPUTonemap && f.hwaccels["vaapi"] {
 		for _, source := range []string{rangeHDR10, rangeHLG} {
 			for _, encoder := range hw.Encoders {
 				for _, tenBit := range []bool{false, true} {
@@ -338,10 +339,7 @@ func newVAAPIToneMapper(cache *decodeProbeCache, d hwDetector, f features, hw co
 		if len(candidates) == 0 {
 			return ""
 		}
-		variant := fmt.Sprintf("%t:%t:%v", key.tenBit, key.full, candidates)
-		if f.drmGraphics(hw).main10Unsafe() {
-			variant += ":software-upload"
-		}
+		variant := vaapiToneVariant(f, hw, key, candidates)
 		legacy := decodeKey{operation: "hdr-to-sdr", accel: AccelVAAPI, device: vaapiDevice(hw),
 			codec: key.encoder, profile: key.source, variant: variant}
 		capKey := legacy
@@ -349,19 +347,38 @@ func newVAAPIToneMapper(cache *decodeProbeCache, d hwDetector, f features, hw co
 			key.probeHeight = capabilitySampleHeight(shape)
 			capKey.variant += fmt.Sprintf(":%dp", key.probeHeight)
 		}
+		// Which way this card takes is not known yet. Try the likely one: a
+		// stream whose card refuses it gets this one step from the processor.
+		likely := candidates[0]
+		if i := slices.IndexFunc(candidates, func(m vaapiToneMethod) bool { return m != vaapiToneVPP }); i > 0 && f.drmGraphics(hw).Vendor == "amd" {
+			likely = candidates[i] // Mesa has no HDR in its video processing
+		}
+		if !f.hasEncoder("libx265") {
+			return likely // no sample to check it with
+		}
 		ok, reason := cache.requestWithLegacy(capKey, legacy, func(ctx context.Context) (bool, string) {
-			method := probeVAAPIToneMap(ctx, d, hw, ffprobe, dir, key, candidates)
+			method, why := probeVAAPIToneMap(ctx, d, hw, ffprobe, dir, key, candidates)
 			if method == "" {
-				return false, "synthetic HDR to SDR encode or BT.709 output validation failed"
+				return false, why
 			}
 			return true, string(method) + ": synthetic HDR to SDR BT.709 probe passed"
 		}, 3*time.Second)
-		method := vaapiToneMethod(capabilityMethod(reason))
-		if !ok || method.usesVulkan() && d.vaapiVulkan.unavailable() {
+		if ok {
+			return vaapiToneMethod(capabilityMethod(reason))
+		}
+		if capabilityMethod(reason) == noToneMethod {
 			return ""
 		}
-		return method
+		return likely
 	}
+}
+
+func vaapiToneVariant(f features, hw core.HWAccel, key vaapiToneKey, candidates []vaapiToneMethod) string {
+	variant := fmt.Sprintf("%t:%t:%v", key.tenBit, key.full, candidates)
+	if f.drmGraphics(hw).main10Unsafe() {
+		variant += ":software-upload"
+	}
+	return variant
 }
 
 func vaapiToneCandidates(f features, hw core.HWAccel, key vaapiToneKey) []vaapiToneMethod {
@@ -384,15 +401,15 @@ func vaapiToneCandidates(f features, hw core.HWAccel, key vaapiToneKey) []vaapiT
 	return candidates
 }
 
-func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffprobe, dir string, key vaapiToneKey, candidates []vaapiToneMethod) vaapiToneMethod {
+func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffprobe, dir string, key vaapiToneKey, candidates []vaapiToneMethod) (vaapiToneMethod, string) {
 	if d.vaapiVulkan.unavailable() && !slices.ContainsFunc(candidates, func(method vaapiToneMethod) bool {
 		return !method.usesVulkan()
 	}) {
-		return ""
+		return "", "no Vulkan device for the check"
 	}
 	tmp, err := os.MkdirTemp(dir, "vaapi-tonemap-")
 	if err != nil {
-		return ""
+		return "", "no folder for the check"
 	}
 	defer os.RemoveAll(tmp)
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -409,7 +426,7 @@ func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffpro
 		"-x265-params", "pools=none:frame-threads=1:log-level=error"+vaapiHDRMetadata(key.source), sample)
 	if err := d.testRun(ctx, args); err != nil {
 		d.log.Debug("VAAPI HDR probe sample failed", "err", err)
-		return ""
+		return "", "no sample for the check"
 	}
 	codec := strings.TrimSuffix(key.encoder, "_vaapi")
 	spec := runSpec{Accel: hw, Rate: rateControl{TargetKbps: 1000}}
@@ -419,6 +436,7 @@ func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffpro
 	if key.tenBit {
 		wantPixel = "yuv420p10le"
 	}
+	inconclusive := false
 	for _, method := range candidates {
 		if method.usesVulkan() && d.vaapiVulkan.unavailable() {
 			continue
@@ -433,8 +451,9 @@ func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffpro
 		args = append(args, "-y", out)
 		if err := d.testRun(ctx, args); err != nil {
 			if errors.Is(err, errCalibrationDeferred) {
-				return ""
+				return "", "the card was in use"
 			}
+			inconclusive = inconclusive || ctx.Err() != nil || passingTrouble(err.Error())
 			d.log.Debug("VAAPI HDR probe failed", "device", hw.Device, "method", method, "err", err)
 			continue
 		}
@@ -443,10 +462,13 @@ func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffpro
 			"-show_entries", "stream=pix_fmt,color_range,color_space,color_transfer,color_primaries", "-of", "csv=p=0", out}, Stdout: &stdout})
 		if err == nil && strings.HasPrefix(strings.TrimSpace(stdout.String())+",", wantPixel+",tv,bt709,bt709,bt709,") {
 			d.log.Debug("VAAPI HDR probe passed", "device", hw.Device, "method", method, "source", key.source, "encoder", key.encoder, "tenBit", key.tenBit)
-			return method
+			return method, ""
 		}
 	}
-	return ""
+	if inconclusive || ctx.Err() != nil {
+		return "", "the check did not come to an end"
+	}
+	return "", noToneMethod + ": synthetic HDR to SDR encode or BT.709 output validation failed"
 }
 
 func vaapiHDRSample(key vaapiToneKey, w, h, seconds int, fps float64) string {

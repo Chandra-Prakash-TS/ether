@@ -546,6 +546,7 @@ func (s *Session) serveSegment(w http.ResponseWriter, r *http.Request, t, n int)
 				if last := s.lastMediaSegLocked(); last >= 0 {
 					startSegment = min(startSegment, last)
 				}
+				s.takeCardAgainLocked()
 				if err := s.tryStartRunWithDemandLocked(waitCtx, startSegment, s.failures > 0, why); err != nil {
 					var stepped *burnWaitError
 					if !errors.As(err, &stepped) {

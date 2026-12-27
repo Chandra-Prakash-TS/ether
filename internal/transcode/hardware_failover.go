@@ -206,11 +206,12 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 	skip := func(st *hardwareState, reason string) {
 		skipped = append(skipped, hardwareDisplayName(st.hw)+": "+reason)
 	}
-	devices := root.devices()
+	devices := m.roomFirst(root.devices(), original.hardwareOwner)
 	if held := original.hardwareReservation; held != nil {
 		if i := slices.IndexFunc(devices, func(st *hardwareState) bool { return routeFor(st.hw) == held.route }); i > 0 {
+			card := devices[i]
 			copy(devices[1:i+1], devices[:i])
-			devices[0] = root.alternatives[i-1]
+			devices[0] = card
 		}
 	}
 	for _, st := range devices {

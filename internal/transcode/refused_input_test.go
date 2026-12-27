@@ -106,7 +106,7 @@ func TestHardwareDecodeWaitsForARefusingSource(t *testing.T) {
 				reader.waitSince.Store(time.Now().UnixNano())
 				lease := &refusedStream{testEncoderInput: newTestEncoderInput("http://127.0.0.1/source", false)}
 				lease.refused.Store(true)
-				ended := watchHTTPDecode(p, reader, &decodeCorruption{ready: make(chan struct{})}, decodeInput{local: true}, lease, timeout, &tailBuffer{})
+				ended := watchHTTPDecode(p, reader, newDecodeCorruption(), decodeInput{local: true}, lease, timeout)
 				running := func(when string) {
 					t.Helper()
 					synctest.Wait()

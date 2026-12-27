@@ -235,10 +235,31 @@ func (c *qsvToneMapCache) methodAt(hw core.HWAccel, f features, wait bool, heigh
 		method, reason := c.probe(ctx, k)
 		return method != qsvToneMapNone, reason
 	}, budget)
-	if !supported {
+	switch {
+	case supported:
+		return qsvToneMapMethod(capabilityMethod(reason))
+	case capabilityMethod(reason) == noToneMethod:
 		return qsvToneMapNone
 	}
-	return qsvToneMapMethod(capabilityMethod(reason))
+	return k.candidates()[0] // not known yet: see newVAAPIToneMapper
+}
+
+// candidates are the ways to try, the best one first. A key has at least one.
+func (k qsvToneMapKey) candidates() []qsvToneMapMethod {
+	var candidates []qsvToneMapMethod
+	if k.vpp {
+		candidates = append(candidates, qsvToneMapVPP)
+	}
+	if k.opencl {
+		candidates = append(candidates, qsvToneMapOpenCL)
+	}
+	if k.upload {
+		candidates = append(candidates, qsvToneMapOpenCLUpload)
+	}
+	if k.d3d11 {
+		candidates = append(candidates, qsvToneMapD3D11)
+	}
+	return candidates
 }
 
 func (c *qsvToneMapCache) probe(ctx context.Context, k qsvToneMapKey) (qsvToneMapMethod, string) {
@@ -319,23 +340,8 @@ func (c *qsvToneMapCache) probe(ctx context.Context, k qsvToneMapKey) (qsvToneMa
 		return qsvToneMapNone, "synthetic PQ sample encode failed: " + detail
 	}
 
-	var candidates []qsvToneMapMethod
-	if k.vpp {
-		candidates = append(candidates, qsvToneMapVPP)
-	}
-	if k.opencl {
-		candidates = append(candidates, qsvToneMapOpenCL)
-	}
-
-	if k.upload {
-		candidates = append(candidates, qsvToneMapOpenCLUpload)
-	}
-	if k.d3d11 {
-		candidates = append(candidates, qsvToneMapD3D11)
-	}
-
 	var failures []string
-	for _, candidate := range candidates {
+	for _, candidate := range k.candidates() {
 		input, filters, ok := qsvToneMapGraph(candidate, k.device, width, height)
 		if !ok {
 			continue
@@ -375,7 +381,11 @@ func (c *qsvToneMapCache) probe(ctx context.Context, k qsvToneMapKey) (qsvToneMa
 	if len(failures) == 0 {
 		return qsvToneMapNone, "no QSV hardware tone-map filters in FFmpeg build"
 	}
-	return qsvToneMapNone, strings.Join(failures, "; ")
+	said := strings.Join(failures, "; ")
+	if ctx.Err() != nil || passingTrouble(said) {
+		return qsvToneMapNone, "the check did not come to an end: " + said
+	}
+	return qsvToneMapNone, noToneMethod + ": " + said
 }
 
 func (c *qsvToneMapCache) verifySDROutput(ctx context.Context, outPath string) (string, bool) {

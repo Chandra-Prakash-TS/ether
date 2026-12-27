@@ -5,6 +5,9 @@ import (
 	"time"
 )
 
+// complainedStall is how long a decoder that complains may bring no picture.
+const complainedStall = 5 * time.Second
+
 // runWatchdog observes actual encoder advancement, not periodic progress
 // reports with the same values. A paused encoder is deliberately excluded.
 // Its state belongs only to the watch goroutine.
@@ -80,7 +83,6 @@ func (w *runWatchdog) check(s *Session, r *run) {
 		default:
 		}
 		err := fmt.Errorf("transcode: hardware DASH startup exceeded %s", budget)
-		coolDownWatchdogDevice(r)
 		if progress.Frame == 0 && decodeFlowing && s.fallbackDecodeLocked(r, stalledDecodeFallback, err.Error()) {
 			stop = r.proc
 			return
@@ -143,7 +145,11 @@ func (w *runWatchdog) check(s *Session, r *run) {
 		s.broadcastLocked()
 		return
 	}
-	if burnPreload || now.Sub(w.at) < timeout {
+	limit := timeout
+	if decodeFlowing && r.decodeCorruption.trigger() != "" {
+		limit = min(limit, complainedStall)
+	}
+	if burnPreload || now.Sub(w.at) < limit {
 		return
 	}
 	select {
@@ -153,7 +159,6 @@ func (w *runWatchdog) check(s *Session, r *run) {
 	}
 	err := fmt.Errorf("transcode: encoder made no progress for %s", timeout)
 	if decodeFlowing && !inputGone(r.inputWait) && s.fallbackDecodeLocked(r, stalledDecodeFallback, err.Error()) {
-		coolDownWatchdogDevice(r)
 		stop = r.proc
 		return
 	}
@@ -162,7 +167,6 @@ func (w *runWatchdog) check(s *Session, r *run) {
 	}
 	r.stalled = true
 	s.log.Warn("stalled encoder; restarting", "run", r.seq, "segment", r.next(), "timeout", timeout)
-	coolDownWatchdogDevice(r)
 	r.proc = failedProc{Process: r.proc, err: err}
 	stop = r.proc
 }
@@ -242,14 +246,6 @@ func (c *inputClock) since(now time.Time) time.Duration {
 		c.from = now
 	}
 	return now.Sub(c.from)
-}
-
-// A timeout can come from the input, muxer or host. Keep the watchdog's
-// playback recovery, but share a cooldown only with explicit device evidence.
-func coolDownWatchdogDevice(r *run) {
-	if r.stderr != nil && r.hardwareInit.failed(r.stderr.String()) {
-		coolDownHardwareProcess(r.proc)
-	}
 }
 
 // takeStallRetry caps even short-progress/repeated-stall cycles.

@@ -47,7 +47,7 @@ func TestVAAPIToneAdmission(t *testing.T) {
 }
 
 func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
-	newMgr := func(entries map[vaapiSpeedKey]vaapiSpeedResult, vulkanUnavailable bool) *Manager {
+	newMgr := func(entries map[vaapiSpeedKey]vaapiSpeedResult) *Manager {
 		m := &Manager{}
 		st := &hardwareState{
 			hw: core.HWAccel{
@@ -59,10 +59,6 @@ func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
 				encoders: map[string]bool{"h264_vaapi": true, "hevc_vaapi": true},
 				filters:  map[string]bool{"tonemapx": true, "scale_vaapi": true},
 			},
-		}
-		if vulkanUnavailable {
-			st.feat.vaapiVulkan = &vaapiVulkanState{}
-			st.feat.vaapiVulkan.lost.Store(true)
 		}
 		st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
 		m.state.Store(st)
@@ -107,7 +103,7 @@ func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
 	}
 
 	t.Run("cold cache steps 4K down through unproven 1080p", func(t *testing.T) {
-		m := newMgr(nil, false)
+		m := newMgr(nil)
 		d := m.Decide(hdrInfo(3840, 2160), sdrCaps, opts)
 		if !d.ToneMap || d.MaxHeight != 720 {
 			t.Fatalf("got ToneMap=%v MaxHeight=%d, want true 720", d.ToneMap, d.MaxHeight)
@@ -115,7 +111,7 @@ func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
 	})
 
 	t.Run("cold HEVC route keeps the negotiated codec at a lower resolution", func(t *testing.T) {
-		m := newMgr(nil, false)
+		m := newMgr(nil)
 		caps := sdrCaps
 		caps.VideoCodecs = []string{"h264", "hevc"}
 		d := m.Decide(hdrInfo(3840, 2160), caps, opts)
@@ -128,7 +124,7 @@ func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
 		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{
 			key2160: {method: vaapiToneOpenCL, cpu: 0.69, gpu: 0.59},
 			key1080: {method: vaapiToneOpenCL, cpu: 1.06, gpu: 1.34},
-		}, false)
+		})
 		d := m.Decide(hdrInfo(3840, 2160), sdrCaps, opts)
 		if !d.ToneMap || d.MaxHeight != 1080 {
 			t.Fatalf("got ToneMap=%v MaxHeight=%d, want true 1080", d.ToneMap, d.MaxHeight)
@@ -139,7 +135,7 @@ func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
 		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{
 			key2160: {method: vaapiToneOpenCL, cpu: 0.69, gpu: 0.59},
 			key1080: {method: vaapiToneOpenCL, cpu: 1.06, gpu: 1.34},
-		}, false)
+		})
 		info := hdrInfo(3840, 1600)
 		d := m.Decide(info, sdrCaps, opts)
 		w, h := displayOutputSize(info.Video(), d.MaxHeight)
@@ -153,7 +149,7 @@ func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
 		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{
 			key2160: {method: vaapiToneOpenCL, cpu: 0.69, gpu: 0.59},
 			key1080: {method: vaapiToneOpenCL, cpu: 0.90, gpu: 0.95},
-		}, false)
+		})
 		d := m.Decide(hdrInfo(3840, 2160), sdrCaps, opts)
 		if !d.ToneMap || d.MaxHeight != 720 {
 			t.Fatalf("got ToneMap=%v MaxHeight=%d, want true 720", d.ToneMap, d.MaxHeight)
@@ -168,7 +164,7 @@ func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
 		slow := vaapiSpeedResult{method: vaapiToneVulkanVPP, cpu: 1.182, gpu: 1.153}
 		key480 := key
 		key480.output = 480
-		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{key: slow, key480: slow}, false)
+		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{key: slow, key480: slow})
 		info := hdrInfo(3840, 2160)
 		d := m.Decide(info, sdrCaps, core.DecideOptions{Protocol: core.ProtocolHLS})
 		if !d.ToneMap || d.MaxHeight != 480 {
@@ -182,7 +178,7 @@ func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
 	t.Run("capable 4K host stays at 2160p", func(t *testing.T) {
 		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{
 			key2160: {method: vaapiToneOpenCL, cpu: 1.46, gpu: 1.81},
-		}, false)
+		})
 		d := m.Decide(hdrInfo(3840, 2160), sdrCaps, opts)
 		if !d.ToneMap || d.MaxHeight != 2160 {
 			t.Fatalf("got ToneMap=%v MaxHeight=%d, want true 2160", d.ToneMap, d.MaxHeight)
@@ -192,7 +188,7 @@ func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
 	t.Run("HDR-capable client keeps 4K HDR without stepping down", func(t *testing.T) {
 		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{
 			key2160: {method: vaapiToneOpenCL, cpu: 0.69, gpu: 0.59},
-		}, false)
+		})
 		hdrCaps := core.ClientCaps{
 			Containers:    []string{"mp4"},
 			HLSContainers: []string{"fmp4"},
@@ -206,42 +202,6 @@ func TestManagerDecideStepsDownSlowVAAPIToneMap(t *testing.T) {
 		}
 		if d.Kind == core.DecisionTranscode && d.MaxHeight != 2160 {
 			t.Fatalf("HDR client stepped down to %d, want 2160", d.MaxHeight)
-		}
-	})
-
-	t.Run("disabled Vulkan measurement still requires a proven CPU route", func(t *testing.T) {
-		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{
-			key2160: {method: vaapiToneVulkanVPP, cpu: 0.69, gpu: 1.8},
-			key1080: {method: vaapiToneVulkanVPP, cpu: 1.5, gpu: 1.8},
-		}, true)
-		d := m.Decide(hdrInfo(3840, 2160), sdrCaps, opts)
-		if !d.ToneMap || d.MaxHeight != 1080 {
-			t.Fatalf("got ToneMap=%v MaxHeight=%d, want true 1080", d.ToneMap, d.MaxHeight)
-		}
-	})
-
-	t.Run("measured 1080p CPU route wins over a slow lower rung", func(t *testing.T) {
-		key720 := key1080
-		key720.output = 720
-		m := newMgr(map[vaapiSpeedKey]vaapiSpeedResult{
-			key720:  {cpu: 1.12},
-			key1080: {method: vaapiToneVulkanVPP, cpu: 1.30, gpu: 1.49, cpuScale: true},
-		}, true)
-		info := hdrInfo(3840, 2160)
-		d := m.Decide(info, sdrCaps, opts)
-		if d.MaxHeight != 1080 {
-			t.Fatalf("measured 1080p route masked by lower rung: %+v", d)
-		}
-		if err := m.AdmitDecision(info, d); err != nil {
-			t.Fatalf("measured 1080p CPU route refused: %v", err)
-		}
-		spec := runSpec{Info: info, Decision: d, Accel: m.hardware().hw}
-		release := m.admitVAAPITone(&spec, "live")
-		if release != nil {
-			defer release(nil)
-		}
-		if got := spec.vaapiToneDecision; got == nil || got.Route != "cpu" || !got.cpuScale || got.GPU != 0 {
-			t.Fatalf("wanted measured hardware scale and CPU tone map, got %+v", got)
 		}
 	})
 }

@@ -391,7 +391,6 @@ type broadcast struct {
 	// which keep a rendition for each limit.
 	ladder       pictureLadder
 	uhdWorks     func()                         // a 4K encoder made its first piece
-	uhdFailed    func()                         // a 4K encoder stopped
 	reduced      atomic.Pointer[libraryPicture] // the 1080p picture a 4K channel went to
 	renditionID  func(height, kbps int, effects core.AudioEffects) string
 	pictureGrant *transcode.ChannelGrant // reserved with the picture, for its first encoder
@@ -825,9 +824,6 @@ func (b *broadcast) startRendition(ctx context.Context, id string, decision core
 			if err != nil {
 				b.logger.Warn("broadcast rendition write stopped", "rendition", id, "reason", err)
 				if b.picture.height > 1080 && decision.MaxHeight > 1080 && lifetime.Err() == nil {
-					if b.uhdFailed != nil {
-						b.uhdFailed()
-					}
 					b.continueReduced(decision)
 				}
 				b.dropRendition(id, r)

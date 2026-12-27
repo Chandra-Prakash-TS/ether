@@ -1,0 +1,108 @@
+package transcode
+
+import (
+	"slices"
+	"strings"
+
+	"github.com/braedonsaunders/ether/internal/config"
+)
+
+// The rule for graphics cards: a card that is there does all of the work, at every
+// start. Nothing is measured first and nothing is remembered from an earlier stream.
+// When a run on the card ends with an error, or brings no picture any more, the
+// step that failed goes to the processor for this stream only: decoding
+// (fallbackDecodeLocked), taking the HDR out (toneStepFailed), or everything
+// (hardwareFailover). The next start takes the card again.
+//
+// What a card can't do at all is no failure: a format that its driver has no
+// decoder for (driverHasNoDecoder), a missing encoder or filter, one chip that
+// hangs the machine (main10Unsafe), and the owner's number of streams.
+
+const toneStepFallback = "hardware tone mapping failed; the processor does this step"
+
+// toneStepFailed reports a run that ended because the card could not take the HDR
+// out of the picture.
+func toneStepFailed(args []string, stderr string) bool {
+	graph := filterGraph(args)
+	if !hardwareToneGraph(videoPlan{graph: graph, inputArgs: args}) {
+		return false
+	}
+	step := []string{"tonemap_", "libplacebo", "vulkan", "vk_error", "radv/amdgpu", "opencl", "cl_platform", "hdr tone", "support hdr"}
+	if strings.Contains(graph, "tonemap=1") {
+		step = append(step, "vpp_qsv")
+	}
+	// Only errors among the last lines say why the run ended. ffmpeg also prints
+	// warnings, and a run may end hours after one for quite another reason.
+	lines := strings.Split(strings.TrimSpace(strings.ToLower(stderr)), "\n")
+	return slices.ContainsFunc(lines[max(0, len(lines)-toneErrorLines):], func(line string) bool {
+		has := func(word string) bool { return strings.Contains(line, word) }
+		return slices.ContainsFunc(step, has) &&
+			slices.ContainsFunc([]string{"error", "fail", "unable", "cannot", "can't", "could not", "not support", "unsupported", "doesn't support", "invalid", "lost", "impossible", "no matching"}, has)
+	})
+}
+
+const toneErrorLines = 20
+
+// chosenBy reports that every card of this state is one that the settings ask for.
+// They may name another family or device than at the last start.
+func (st *hardwareState) chosenBy(cfg config.Transcode) bool {
+	mode, device := normalizeHWAccelMode(cfg.HWAccel), strings.TrimSpace(cfg.VAAPIDevice)
+	return !slices.ContainsFunc(st.devices(), func(card *hardwareState) bool {
+		return mode != "auto" && card.hw.Name != mode ||
+			device != "" && (card.hw.Name == AccelVAAPI || card.hw.Name == AccelQSV) && card.hw.Device != device
+	})
+}
+
+// takeCardAgainLocked makes a jump a start like any other: every step goes to the
+// card again. A film that the card has failed at two starts in a row stays as it is,
+// so that nobody pays the wait of the fallback for each jump.
+func (s *Session) takeCardAgainLocked() {
+	if s.allOnCardLocked() {
+		return
+	}
+	if s.cardMisses++; s.cardMisses > 1 || s.liveInput || s.copyHeaderRecovery {
+		return
+	}
+	s.forceCPU, s.softwareDecode, s.toneOnProcessor, s.softwareToneMapOnly = false, false, false, false
+	s.silentCard, s.cardRetaken, s.cardRetakenAfter = silentCard{}, true, s.runSeq
+	clear(s.gpuFailover.failed)
+	clear(s.failedRungRoutes)
+	clear(s.vaapiRungRetry)
+	s.gpuFailover.softwareToneOnly = false
+}
+
+func (s *Session) allOnCardLocked() bool {
+	return !s.forceCPU && !s.softwareDecode && !s.toneOnProcessor && !s.softwareToneMapOnly &&
+		len(s.gpuFailover.failed) == 0 && len(s.failedRungRoutes)+len(s.vaapiRungRetry) == 0
+}
+
+// cardMadePieceLocked ends a row of misses. Only a piece that the card has made since
+// it was taken again says that it works, not that nothing has failed yet.
+func (s *Session) cardMadePieceLocked(r *run) {
+	if r.hw && r.seq > s.cardRetakenAfter && s.allOnCardLocked() {
+		s.cardMisses = 0
+	}
+}
+
+// roomFirst puts a card whose encoders others already fill behind one with room.
+// It is only the order of several cards: a full one is still asked before the
+// processor, and its driver answers.
+func (m *Manager) roomFirst(cards []*hardwareState, owner hardwareOwner) []*hardwareState {
+	gate := m.hwGate
+	if runner, ok := m.runner.(hardwareRunner); gate == nil && ok {
+		gate = runner.gate
+	}
+	if gate == nil || len(cards) < 2 {
+		return cards
+	}
+	full := func(st *hardwareState) int {
+		device, budget, _ := hardwareCommand(Command{hardwareBackend: st.hw.Name, hardwareDevice: st.hw.Device})
+		if budget > 0 && gate.otherLoad(device, Command{hardwareOwner: owner}) >= budget {
+			return 1
+		}
+		return 0
+	}
+	cards = slices.Clone(cards)
+	slices.SortStableFunc(cards, func(a, b *hardwareState) int { return full(a) - full(b) })
+	return cards
+}

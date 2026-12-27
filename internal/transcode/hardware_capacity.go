@@ -221,20 +221,28 @@ func (s *hardwareDeviceState) usage(key hardwareSlotKey) hardwareUsage {
 	return usage
 }
 
-func (u hardwareUsage) refusal(budget, weight int, uhdDecode bool) error {
+// refusal knows one reason for a stream: the chip that hangs on a second UHD input.
+// How much a card can do at once is for its driver to say, and for the owner's number
+// of streams. A stream that the driver refuses goes to the processor by itself. Ether's
+// own checks are no stream: they keep to our count and wait while the card is in use.
+func (u hardwareUsage) refusal(budget, weight int, uhdDecode, check bool) error {
 	if uhdDecode && u.otherUHDDecode {
 		return errVAAPIUHDDecodeBusy
 	}
-	if u.otherWeight+max(u.ownWeight, weight) > budget {
+	if check && u.otherWeight+max(u.ownWeight, weight) > budget {
 		return errHardwareCapacity
 	}
 	return nil
 }
 
+// checksCard reports one of Ether's own checks and measurements, which no viewer
+// waits for.
+func (c Command) checksCard() bool { return c.hardwareProbe || c.measuring }
+
 // onlyBrief reports that nothing but short jobs stands in the way of weight.
-func (u hardwareUsage) onlyBrief(budget, weight int, uhdDecode bool) bool {
+func (u hardwareUsage) onlyBrief(budget, weight int, uhdDecode, check bool) bool {
 	u.otherWeight -= u.briefWeight
-	return u.refusal(budget, weight, uhdDecode) == nil
+	return u.refusal(budget, weight, uhdDecode, check) == nil
 }
 
 func (u hardwareUsage) logDecision(log *slog.Logger, owner hardwareOwner, device string, budget, weight int, err error) {
@@ -309,7 +317,7 @@ func (g *hardwareCapacity) denial(c Command, log *slog.Logger) *hardwareDenial {
 	st := g.devices[device]
 	key := c.hardwareSlot(device)
 	usage := st.usage(key)
-	err := usage.refusal(budget, weight, c.hardwareLoad.amdUHDDecode && hasHardwareDecode(c.Args))
+	err := usage.refusal(budget, weight, c.hardwareLoad.amdUHDDecode && hasHardwareDecode(c.Args), c.checksCard())
 	if st != nil && time.Now().Before(st.until) {
 		err = errHardwareCoolingDown
 	}
@@ -368,7 +376,7 @@ func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Log
 		usage := state.usage(key)
 		// Concurrent UHD VA-API inputs from different viewers can hang VCN
 		// even when their downscaled outputs fit the encode budget.
-		refusal := usage.refusal(budget, weight, uhdDecode)
+		refusal := usage.refusal(budget, weight, uhdDecode, c.checksCard())
 		if cooling > 0 && c.hardwareTry {
 			refusal = errHardwareCoolingDown
 		}
@@ -389,7 +397,7 @@ func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Log
 			usage.logDecision(log, key.owner, device, budget, weight, nil)
 			return res, nil
 		}
-		waits := !c.hardwareTry || afterBrief > 0 && refusal == errHardwareCapacity && usage.onlyBrief(budget, weight, uhdDecode)
+		waits := !c.hardwareTry || afterBrief > 0 && refusal == errHardwareCapacity && usage.onlyBrief(budget, weight, uhdDecode, c.checksCard())
 		if !waits || refusal == errVAAPIUHDDecodeBusy {
 			g.mu.Unlock()
 			usage.logDecision(log, key.owner, device, budget, weight, refusal)
@@ -404,7 +412,7 @@ func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Log
 			log.Info("Waiting for the graphics processor", "device", device, "requested", weight, "running", used, "limit", budget, "coolingDown", cooling > 0)
 			queued = true
 		}
-		if weight > budget || cooling >= queueLimit {
+		if cooling >= queueLimit {
 			return nil, errHardwareCapacity
 		}
 		waitForHardware(wait, changed, cooling)
@@ -427,14 +435,11 @@ func waitForHardware(ctx context.Context, changed <-chan struct{}, cooling time.
 
 // judgesCard reports work whose failure lets the card rest. Ether's own tests and
 // measurements try what a card may not do, and nobody's film waits for that rest.
-func (c Command) judgesCard() bool { return !c.hardwareProbe && !c.measuring && !c.Background }
+func (c Command) judgesCard() bool { return !c.checksCard() && !c.Background }
 
-func (r *hardwareReservation) coolDown() {
-	r.gate.mu.Lock()
-	r.state.until = time.Now().Add(hardwareCooldown)
-	r.gate.mu.Unlock()
-	r.log.Warn("Graphics processor paused after a conversion failed", "device", r.device, "retryAfter", hardwareCooldown)
-}
+// coolDown takes nothing from anybody: a run that failed says nothing about the
+// next one (card_rule.go).
+func (r *hardwareReservation) coolDown() {}
 
 func (r *hardwareReservation) leaveBehind(gone <-chan struct{}) {
 	r.gate.mu.Lock()
@@ -466,7 +471,7 @@ func (r *hardwareReservation) refusalLocked(c Command, device string, budget, we
 	if r.device != device || r.released || (r.borrowed != 0 && r.key.owner.session == "") {
 		return errHardwareCapacity
 	}
-	return usage.refusal(budget, weight, c.hardwareLoad.amdUHDDecode && hasHardwareDecode(c.Args))
+	return usage.refusal(budget, weight, c.hardwareLoad.amdUHDDecode && hasHardwareDecode(c.Args), c.checksCard())
 }
 
 func (r *hardwareReservation) borrow(c Command) error {

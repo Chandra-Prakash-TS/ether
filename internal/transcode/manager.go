@@ -28,6 +28,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/events"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/subtext"
+	"github.com/braedonsaunders/ether/internal/hoststat"
 	"github.com/braedonsaunders/ether/internal/lru"
 	"github.com/braedonsaunders/ether/internal/ramcache"
 	"github.com/braedonsaunders/ether/internal/textclip"
@@ -387,6 +388,7 @@ type Manager struct {
 	// setup that starts with it.
 	hwReady         chan struct{}
 	hwReadyOnce     sync.Once
+	lookBegan       atomic.Int64 // when the first detection was asked for
 	hwStart         sync.Once
 	rtxGOOS         string
 	retired         []*hardwareState
@@ -536,7 +538,17 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 		}
 		if boot, bootKeys := m.restoreHardware(st, cfg, f); boot != nil {
 			keys, err := m.hardwareInputIdentity(context.Background(), cfg, st)
-			if err == nil && (keys.full == bootKeys.full || keys.compatible != "" && keys.compatible == bootKeys.compatible) {
+			same := err == nil && (keys.full == bootKeys.full || keys.compatible != "" && keys.compatible == bootKeys.compatible)
+			if !same && boot.hw.Name != AccelNone && boot.chosenBy(cfg) {
+				// Something about the card, its driver or the tools has changed.
+				// Use the card that was found last; the detection corrects it.
+				boot.forgetDecodeChecks()
+				boot.unsettled, same = true, true
+				if err != nil {
+					keys = hardwareInputKeys{}
+				}
+			}
+			if same {
 				st, saved, checked = boot, bootKeys, keys
 				verified := keys
 				if keys.full != saved.full || boot.unsettled {
@@ -1157,6 +1169,21 @@ func (m *Manager) groupEncodingCountLocked(group string) int {
 }
 
 func (m *Manager) transcodeFullLocked(group, except string) bool {
+	return m.encodersReachLocked(m.encoderLimitLocked(), group, except)
+}
+
+// crowdedLocked reports that background work gives way to a viewer. With
+// "Automatic" a card has no limit, but downloads and previews still keep to the
+// number that the processor would get. The owner's own number counts for all.
+func (m *Manager) crowdedLocked(group, except string) bool {
+	limit := m.encoderLimitLocked()
+	if limit == 0 && m.cfg.MaxTranscodes == config.AutomaticTranscodes {
+		limit = automaticEncoderLimit(false, hoststat.CPUAllowance().Cores)
+	}
+	return m.encodersReachLocked(limit, group, except)
+}
+
+func (m *Manager) encodersReachLocked(limit int, group, except string) bool {
 	if group != "" {
 		inGroup := m.groupEncodingCountLocked(group)
 		if inGroup >= maxMultiviewGroupEncoders {
@@ -1166,7 +1193,6 @@ func (m *Manager) transcodeFullLocked(group, except string) bool {
 			return false
 		}
 	}
-	limit := m.encoderLimitLocked()
 	return limit > 0 && m.encodingLocked(except) >= limit
 }
 
@@ -1210,6 +1236,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if req.RecoveryStart != nil {
 		return nil, ErrRecoveryUnsupported
 	}
+	m.awaitFirstLook(ctx)
 	hw := m.hardware()
 	var slateData []byte
 	if len(req.SlateText) > 0 {
@@ -1785,13 +1812,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		}
 		if err == nil {
 			_, hardware := picked.videoEncoder()
-			if canUseCopy && hardware {
-				speed := m.measuredEncodeSpeed(picked, continuationCommand(picked))
-				if speed > 0 && speed < 1 {
-					picked.hardwareReservation.release()
-					err = errEncodeTooSlow
-				}
-			} else if canUseCopy && (!exactSoftwareCodec(picked) || graphFailure(picked) != nil) {
+			if canUseCopy && !hardware && (!exactSoftwareCodec(picked) || graphFailure(picked) != nil) {
 				err = errNoContinuation
 			}
 		}

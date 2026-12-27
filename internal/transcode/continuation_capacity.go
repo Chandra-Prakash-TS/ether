@@ -225,8 +225,8 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 	initial, preferMeasured, unmeasured := true, true, false
 	for {
 		allow := func(candidate runSpec, cmd Command) bool {
-			if !smaller {
-				return true
+			if !smaller || candidate.usesHW() {
+				return true // how fast the card was before is not asked
 			}
 			speed := m.measuredEncodeSpeed(candidate, cmd)
 			switch {

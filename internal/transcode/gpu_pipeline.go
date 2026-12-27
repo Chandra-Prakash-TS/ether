@@ -9,7 +9,7 @@ import "fmt"
 // planVideo then retains the software-filter path (including subtitle burn-in).
 func gpuPipeline(s runSpec, accel string, w, h int, toneMap, tenBit, burn bool) (input, filters []string, ok bool) {
 	decodeOK := s.canGPUDecode()
-	if burn || (!decodeOK && !(accel == AccelQSV && toneMap)) || w <= 0 || h <= 0 {
+	if burn || (!decodeOK && !(accel == AccelQSV && toneMap)) || w <= 0 || h <= 0 || toneMap && s.Features.softwareToneMapOnly {
 		return nil, nil, false
 	}
 	format := "nv12"

@@ -358,21 +358,6 @@ func (a *App) resolveUHDPaused() {
 	svc.Recover(ctx, problems.TypeLiveUHDPaused, uhdChannelsSubject, "A 4K channel played again")
 }
 
-// reportUHDPaused tells the owner that Live TV holds new channels at 1080p.
-func (a *App) reportUHDPaused(until time.Time) {
-	svc := a.problemsService()
-	if svc == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	svc.Report(ctx, problems.Occurrence{
-		Type:    problems.TypeLiveUHDPaused,
-		Subject: problems.Subject{Kind: "encoder", ID: uhdChannelsSubject, Name: "4K channels"},
-		Detail:  map[string]string{"until": until.UTC().Format(time.RFC3339)},
-	})
-}
-
 // watchDatabaseReaders raises a problem while a reader keeps the built-in
 // database's write-ahead log from being truncated, so background writers
 // wait for it (store.SetWALHoldReporter), and resolves it when they start

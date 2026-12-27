@@ -106,15 +106,13 @@ func TestHardwareOnlyEncoderDoesNotUseTheProcessor(t *testing.T) {
 	}
 }
 
-// A 4K picture takes all of an integrated graphics card. The title card drawn as
-// the channel starts must not cost it the 4K picture, a film being converted may.
-func TestUHDChannelWaitsForTheTitleCard(t *testing.T) {
+// What else runs on the card costs a channel neither its 4K picture nor a wait.
+func TestUHDChannelStartsBesideOtherWork(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		film, plugin bool
-		onAir, want  bool
+		name                string
+		film, plugin, onAir bool
 	}{
-		{name: "title card", want: true},
+		{name: "title card"},
 		{name: "title card and a film", film: true},
 		{name: "a plugin's long scene", plugin: true},
 		{name: "a channel on air", onAir: true},
@@ -163,7 +161,7 @@ func TestUHDChannelWaitsForTheTitleCard(t *testing.T) {
 					defer enc.Close()
 				}
 			}
-			if (err == nil) != tc.want || waited != tc.want || err != nil && !errors.Is(err, ErrTooManyTranscodes) {
+			if err != nil || waited {
 				t.Fatalf("started: %v, waited: %v", err, waited)
 			}
 		})

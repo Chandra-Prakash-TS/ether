@@ -93,8 +93,8 @@ func TestFilmEndsWithItsCopyAndTheCardStays(t *testing.T) {
 			m.mu.Lock()
 			blamed := len(m.hwSuspect)+len(m.hwFailed) != 0
 			m.mu.Unlock()
-			if blamed != tc.blamed {
-				t.Errorf("the card is blamed: %v", blamed)
+			if blamed {
+				t.Error("one film took the card from everybody")
 			}
 			s.mu.Lock()
 			moved := s.forceCPU
@@ -134,8 +134,7 @@ func TestALongerCopyTakesTheEndBack(t *testing.T) {
 }
 
 // A card that finds no picture after a jump and says nothing, or even ends well: the
-// processor looks at the same place. It goes on when it finds one, and the card is set
-// aside. When it finds none either, or nothing but sound, the card keeps its place and
+// processor looks at the same place. It goes on with this film when it finds one. When it finds none either, or nothing but sound, the card keeps its place and
 // nobody asks for ever.
 func TestTheProcessorLooksWhereACardFoundNothing(t *testing.T) {
 	const nothing, sound, picture = "nothing", "sound", "a picture"
@@ -183,7 +182,9 @@ func TestTheProcessorLooksWhereACardFoundNothing(t *testing.T) {
 					}
 					if finds == picture {
 						rec.WaitFor(t, events.EventPlaybackTranscodeFallback, time.Minute)
-						waitFor(t, "the card is set aside", func() bool { return cardsAside(m) > 0 })
+						if cardsAside(m) != 0 {
+							t.Error("one film took the card from everybody")
+						}
 						if enc := argValue(fr.lastStart(), "-c:v"); enc != "libx264" {
 							t.Errorf("goes on with %s", enc)
 						}

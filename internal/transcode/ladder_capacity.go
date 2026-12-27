@@ -77,6 +77,9 @@ func (c ladderCapacity) route(spec runSpec, st *hardwareState, alternate bool) (
 		Args:           append(plan.inputArgs, "-filter_complex", plan.graph, "-c:v", encoder),
 		hardwareDevice: spec.Accel.Device, hardwareLoad: spec.hardwareLoad(),
 	}
+	if hardwareEncode {
+		return "", true // how fast the card was before is not asked
+	}
 	speed := c.manager.measuredEncodeSpeed(spec, cmd)
 	// The synthetic tone-map sample is Main10 HEVC. Only use its speed
 	// for the route that was actually measured, with the same decode mode
@@ -102,7 +105,7 @@ func (c ladderCapacity) route(spec runSpec, st *hardwareState, alternate bool) (
 		switch {
 		case !hardwareDecode && pic.tonemap && !hardwareTone:
 			return fmt.Sprintf("%s with software decode and CPU tone mapping needs a speed measurement above 1080p", encoder), true
-		case !hardwareEncode:
+		default:
 			return fmt.Sprintf("%s software encode needs a speed measurement above 1080p", encoder), true
 		}
 	}

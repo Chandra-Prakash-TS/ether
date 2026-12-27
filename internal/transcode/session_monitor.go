@@ -169,19 +169,6 @@ func (s *Session) watch(r *run, stderr *lineWriter) {
 	done := r.proc.Done()
 	s.mu.Unlock()
 	var watchdog runWatchdog
-	var decodeReady <-chan struct{}
-	if r.decodeCorruption != nil {
-		decodeReady = r.decodeCorruption.ready
-	}
-	containDecode := func() {
-		s.mu.Lock()
-		kill := s.fallbackDecodeLocked(r, corruptDecodeFallback, r.decodeCorruption.line)
-		proc := r.proc
-		s.mu.Unlock()
-		if kill {
-			proc.Stop()
-		}
-	}
 	collect := func(exited bool) {
 		if r.previewTap != nil && r.previewTap.collect(exited) {
 			r.previewTap = nil
@@ -198,13 +185,16 @@ func (s *Session) watch(r *run, stderr *lineWriter) {
 	}
 	for {
 		select {
-		case <-decodeReady:
-			decodeReady = nil
-			containDecode()
 		case <-done:
 			stderr.Flush()
-			if decodeReady != nil && r.decodeCorruption.trigger() != "" {
-				containDecode()
+			if r.decodeCorruption != nil {
+				if said := r.decodeCorruption.trigger(); said != "" {
+					s.mu.Lock()
+					if r.proc.Err() != nil {
+						s.fallbackDecodeLocked(r, corruptDecodeFallback, said)
+					}
+					s.mu.Unlock()
+				}
 			}
 			if r.releaseArchiveInput != nil {
 				r.releaseArchiveInput()
@@ -241,10 +231,6 @@ func (s *Session) watch(r *run, stderr *lineWriter) {
 			r.removeMuxOutput()
 			return
 		case <-t.C:
-			if decodeReady != nil && r.decodeCorruption.trigger() != "" {
-				decodeReady = nil
-				containDecode()
-			}
 			if r.decodeFallback != "" {
 				continue
 			}
@@ -507,6 +493,7 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		s.preparationLocked("first-segment", t)
 		r.produced++
 		r.cardWorksLocked(s.m)
+		s.cardMadePieceLocked(r)
 		r.maxDone = n
 		r.pollNext = n + 1
 		s.done[t][n] = true
@@ -974,6 +961,16 @@ func (s *Session) finish(r *run) {
 		s.endSeg = r.maxDone
 		return
 	}
+	if err != nil && !r.stalled && !s.toneOnProcessor && !s.measuredArchive && r.decodeFallback == "" && toneStepFailed(r.args, stderr) {
+		s.toneOnProcessor = true
+		s.releaseContinuationLocked()
+		s.log.Warn("the card could not take the HDR out; the processor does this step", "run", r.seq, "hwaccel", r.spec.Accel.Name, "stderr", tail(stderr, 500))
+		s.emitTranscodeFallback(r.spec.Accel.Name, "software_tonemap", toneStepFallback)
+		if retryErr := s.retryRunHardwareLocked(r.next(), r.spec.BigProbe, toneStepFallback); retryErr != nil {
+			s.failErr = retryErr
+		}
+		return
+	}
 	// A timeout can be recorded before the decoder diagnostic arrives.
 	// Use the decode fallback selected by the watcher when both are present.
 	// Otherwise, retry device failures before counting failures against the release.
@@ -1022,7 +1019,6 @@ func (s *Session) finish(r *run) {
 		return
 	}
 	if err != nil && !r.stalled && r.decodeCorruption != nil && unsupportedHardwareDecode(stderr) {
-		s.m.rememberUnsupportedSource(r.spec, r.releaseID)
 		if !s.measuredArchive || r.produced == 0 {
 			s.softwareDecode = true
 			s.releaseContinuationLocked()
@@ -1114,10 +1110,6 @@ func (s *Session) finish(r *run) {
 		s.softwareDecode = true
 		if caps := r.spec.Features.decode; caps != nil {
 			caps.reject(r.spec.Accel, r.spec.Info.Video())
-		}
-		// A device that failed to open says nothing about the source.
-		if sourceChromaAssumed(r.spec.Accel, r.spec.Info.Video()) && sourceDecodeRefused(r.stderr.String()) {
-			s.m.rememberUnsupportedSource(r.spec, r.releaseID)
 		}
 		s.log.Warn("hardware decode failed; retrying with software decode and hardware encode", "hwaccel", r.spec.Accel.Name)
 		s.emitTranscodeFallback(r.spec.Accel.Name, "software_decode", "hardware decode init failed; retrying with software decode")

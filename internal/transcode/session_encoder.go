@@ -991,7 +991,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		Accel:                accel,
 		Features:             s.featuresForLocked(hw),
 		BigProbe:             bigProbe,
-		InBandHeaders:        (s.forceCPU || rampClock || s.sourceLimitKbps > 0) && s.container == ContainerFMP4,
+		InBandHeaders:        (s.forceCPU || s.cardRetaken || rampClock || s.sourceLimitKbps > 0) && s.container == ContainerFMP4,
 		Protocol:             s.proto,
 		FastStart:            rp.fastStart || s.relayCutEncode,
 		Rate:                 rp.rate,
@@ -2070,7 +2070,7 @@ func (s *Session) featuresForLocked(st *hardwareState) features {
 		return features{}
 	}
 	f := st.feat
-	f.softwareToneMapOnly = s.softwareToneMapOnly
+	f.softwareToneMapOnly = s.softwareToneMapOnly || s.toneOnProcessor
 	if len(s.deniedFilters) == 0 {
 		return f
 	}

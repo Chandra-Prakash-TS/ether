@@ -190,7 +190,7 @@ func (c *vaapiSpeedCache) probeLiveSDRVulkan(ctx context.Context) (vaapiToneMeth
 	}
 	commands := &calibrationCommands{load: hardwareLoad{width: 160, height: 120}, device: st.hw.Device}
 	d := hwDetector{runner: c.m.runner, ffmpeg: st.ffmpeg, log: c.m.log, background: true, vaapiVulkan: st.feat.vaapiVulkan, calibration: commands}
-	method := probeVAAPIToneMap(ctx, d, st.hw, st.ffprobe, c.m.tempDir, liveSDRKey.vaapiToneKey, candidates)
+	method, _ := probeVAAPIToneMap(ctx, d, st.hw, st.ffprobe, c.m.tempDir, liveSDRKey.vaapiToneKey, candidates)
 	if commands.deferred {
 		return "", errCalibrationDeferred
 	}

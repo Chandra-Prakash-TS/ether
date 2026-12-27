@@ -43,8 +43,6 @@ type ChannelTier struct {
 type ChannelCapability struct {
 	Tiers []ChannelTier `json:"tiers"`
 	Cores float64       `json:"cores"` // processor allowance it was measured with
-	// Sessions is the measured NVENC session limit when one was checked.
-	Sessions int `json:"sessions,omitempty"`
 	// Checked is the full identity of the check, which includes the Ether
 	// release. Another one asks for a new check; the result stays usable.
 	Checked string `json:"checked"`
@@ -352,8 +350,7 @@ func (m *Manager) settleChannelCheck(ctx context.Context, path string, id channe
 	usable := err == nil && !retest && storedKey == key && len(stored.Tiers) > 0 && stored.Cores <= hoststat.CPUAllowance().Cores*1.05
 	if usable && m.channelIdentity().hardware == id.hardware {
 		m.channelCheck.result.Store(&verifiedCapability{id.hardware, stored})
-		tier, _ := stored.Tier("h264", 1080)
-		if stored.Checked == id.check && !outgrown(stored) && stored.UHD == uhdCheckVersion && (tier.Backend != AccelNVENC || stored.Sessions > 0) {
+		if stored.Checked == id.check && !outgrown(stored) && stored.UHD == uhdCheckVersion {
 			return true
 		}
 	}
@@ -546,7 +543,6 @@ func (m *Manager) measureChannelsOnce(ctx context.Context) (ChannelCapability, e
 		}
 		result.Tiers = append(result.Tiers, tier)
 	}
-	result.Sessions = m.measureEncoderSessions(ctx, result.Tiers[len(result.Tiers)-1].Backend)
 	tier, err := m.measureUHD(ctx, dir, result)
 	switch {
 	case err == nil:

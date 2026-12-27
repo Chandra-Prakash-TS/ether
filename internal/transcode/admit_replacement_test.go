@@ -6,9 +6,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// A change that this server can't convert is refused before the film that runs has to
-// end for it, and one that it can convert is not. The film's own place on the card
-// counts as free: with room for one film it can still be changed.
+// A change of a film is admitted before the film that runs has to end for it, however
+// much of the card others use, and the question reserves nothing.
 func TestReplacementIsAdmittedBeforeTheFilmEnds(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -18,8 +17,8 @@ func TestReplacementIsAdmittedBeforeTheFilmEnds(t *testing.T) {
 		refused  bool
 	}{
 		{name: "room for one film, which runs", occupied: integratedEncodeBudget - 4, runs: true},
-		{name: "others have the card", occupied: integratedEncodeBudget, change: func(r *core.HLSRequest) { r.QualityPinned = true }, refused: true},
-		{name: "others have the card, any size will do", occupied: integratedEncodeBudget, refused: true},
+		{name: "others have the card", occupied: integratedEncodeBudget, change: func(r *core.HLSRequest) { r.QualityPinned = true }},
+		{name: "others have the card, any size will do", occupied: integratedEncodeBudget},
 		{name: "a smaller size fits beside the others", occupied: integratedEncodeBudget - 4},
 		{name: "a picture that is only copied", occupied: integratedEncodeBudget, change: func(r *core.HLSRequest) { r.Decision.VideoCopy = true }},
 	} {

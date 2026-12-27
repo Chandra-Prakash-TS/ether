@@ -2115,7 +2115,7 @@ func planFilterChain(s runSpec, v *core.StreamInfo, pic picturePlan, accel strin
 			return inputArgs, chain, false
 		}
 		hwFrames = true
-	case accel == AccelVideoToolbox && decodeOK && pic.tonemap && !dv5 && !gpuOff && !burn && s.Features.hasFilter("scale_vt") &&
+	case accel == AccelVideoToolbox && decodeOK && pic.tonemap && !s.Features.softwareToneMapOnly && !dv5 && !gpuOff && !burn && s.Features.hasFilter("scale_vt") &&
 		(!s.startupAVCHybrid() || s.Features.scaleVTFormat):
 		// Decode, tone-map and scale on the GPU.
 		inputArgs = append(inputArgs, "-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld")

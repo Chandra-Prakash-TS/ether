@@ -53,6 +53,37 @@ func (m *Manager) hardware() *hardwareState {
 	return m.currentHardware()
 }
 
+// firstLook is how long a stream waits for a graphics card that is not known yet.
+const firstLook = 5 * time.Second
+
+// awaitFirstLook is for the start of a stream only. The first one ever, or one
+// after the card was changed, waits for the first look at the hardware, and never
+// longer than firstLook after it began. The caller holds no lock.
+func (m *Manager) awaitFirstLook(ctx context.Context) {
+	if m == nil || m.HardwareDetected() || m.currentHardware().hw.Name != AccelNone {
+		return
+	}
+	began := m.lookBegan.Load()
+	if began == 0 {
+		return // nobody looks yet
+	}
+	m.mu.Lock()
+	wanted := m.graphicsEnabled(m.cfg)
+	m.mu.Unlock()
+	left := time.Until(time.Unix(0, began).Add(firstLook))
+	if !wanted || left <= 0 {
+		return
+	}
+	limit := time.NewTimer(left)
+	defer limit.Stop()
+	select {
+	case <-m.hwReady:
+	case <-limit.C:
+	case <-ctx.Done():
+	case <-m.stop:
+	}
+}
+
 // currentHardware is the state as it stands, without waiting for a
 // detection: the executables are known from the start, the probed
 // features and devices only once the first detection has published.
@@ -106,6 +137,7 @@ func (m *Manager) StartHardwareDetection() {
 		return
 	}
 	m.hwStart.Do(func() {
+		m.lookBegan.Store(time.Now().UnixNano())
 		m.mu.Lock()
 		cfg := m.cfg
 		// A settings change may already have scheduled the first one.
@@ -407,8 +439,9 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			current := !m.closed && epoch == w.epoch && ctx.Err() == nil
 			compatible := m.HardwareCompatibilityKey()
 			if current && compatible != "" && compatible != keys.compatible {
-				m.invalidateHardwareFactsLocked()
-				prev = m.currentHardware()
+				// The card that was found last stays in use. The detection below
+				// runs beside it and corrects what has changed.
+				m.hardwareKeys.Store(nil)
 			}
 			matched := current && compatible != "" && compatible == keys.compatible && keys.full == w.savedKey && !prev.unsettled && !forceDecode
 			m.mu.Unlock()
@@ -1053,8 +1086,9 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 		}
 	}
 	if (hw.Name == AccelQSV && feat.hasEncoder("libx265")) || feat.vaapiToneMap != nil {
-		st.feat.vaapiMeasured = hw.Name == AccelVAAPI
-		st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
+		// The card takes the HDR out wherever it can, however fast it or the
+		// processor would be (card_rule.go), so neither is measured.
+		st.feat.vaapiMeasured = false
 	}
 	if restored == nil {
 		m.loadHardwareMeasurements(ctx, st, decode)

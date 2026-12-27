@@ -128,7 +128,7 @@ type Service struct {
 	broadcasts            broadcastRegistry
 	broadcastReclaimMu    sync.Mutex
 	libraryStartMu        sync.Mutex
-	uhdFailures           uhdFailures // 4K encoders that stopped or did not start
+	uhdPlayed             sync.Once // a 4K channel has made its first piece
 	libraryStarts         map[broadcastKey]*libraryStart
 	broadcastProviders    map[string]map[string]string
 	providerWait          providerWaitQueue

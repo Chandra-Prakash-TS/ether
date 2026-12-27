@@ -113,6 +113,7 @@ export type Hardware = {
 
 export function automaticEncoderLimitText(data: Hardware | null): string | undefined {
   if (!data?.videoEncoderLimitAutomatic || typeof data.videoEncoderLimit !== "number") return;
+  if (!data.videoEncoderLimit) return `${t("Automatic")} (${t("No limit")})`;
   return t("Automatic ({count})", { count: data.videoEncoderLimit });
 }
 

@@ -1491,13 +1491,13 @@ processor cores. A channel picks its picture when it starts.
 For 4K, the first person to tune in needs an app that plays it, at least four
 videos must be allowed to convert at once, and there must be enough free memory:
 about 16 GB in the server, or a container with at least 10 GB. If the server is
-busy, or 4K fails while the channel is on, the channel goes on at 1080p. After two
-failures in a short time, new channels start at 1080p for an hour, and
-**Problems** says so.
+busy, or 4K fails while the channel is on, the channel goes on at 1080p. The next
+channel starts in 4K again.
 
 **Playback › Streams & transcoding › Simultaneous transcodes** limits how many
-videos are converted at once. **Automatic** takes the number from the same
-measurement and uses 2 until there is a result.
+videos are converted at once. **Automatic** sets no limit for a graphics card, and
+one for a processor by the number of its cores. When a card has no room for one more
+video, the processor converts that one.
 
 If Ether keeps its files on a slow hard disk and channels sometimes fail to
 start, put the **Temporary folder** in the same settings on a faster disk.

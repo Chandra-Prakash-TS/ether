@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -571,16 +572,17 @@ func (e *continuousEncoder) startOrdinaryChild(startSeq, startTick, tsOffsetTick
 	var enc string
 	var hardware bool
 	var accel core.HWAccel
-	candidates := append(hw.devices(), emptyHardwareState)
+	cards := e.m.roomFirst(hw.devices(), hardwareOwner{})
+	candidates := append(slices.Clone(cards), emptyHardwareState)
 	wait := len(candidates)
 	if e.req.HardwareOnly {
-		candidates = hw.devices()
+		candidates = slices.Clone(cards)
 		if startTick == 0 {
 			// 4K can take a whole graphics card, so a title card or a check in
 			// progress is enough to refuse it. Without a free card, wait for
 			// that. On air every moment counts, and 1080p goes on at once.
 			wait = len(candidates)
-			candidates = append(candidates, hw.devices()...)
+			candidates = append(candidates, cards...)
 		}
 		err = errors.New("transcode: no graphics card can encode this picture")
 	}

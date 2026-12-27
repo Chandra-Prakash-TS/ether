@@ -29,16 +29,15 @@ func (r talkingRunner) Start(cmd Command) (Process, error) {
 }
 
 // A channel that the card can't process goes on on the processor. The log and the
-// owner's problem have what ffmpeg said, without the address and the channel's name. Only
-// a fault of the card itself counts against it.
+// owner's problem have what ffmpeg said, without the address and the channel's name. The
+// next channel takes the card again.
 func TestLiveHardwareFaultTellsWhatFFmpegSaid(t *testing.T) {
 	for name, tc := range map[string]struct {
 		stderr, said string
-		failed       bool // the card, for everybody
 	}{
-		"this picture": {"    service_name    : Channel Five Error\n[in#0] Opening 'http://tv.example/live/user/secret/5.ts' failed once\nImpossible to convert between the formats supported by the filter 'Parsed_scale_cuda_0' and the filter 'auto_scale_0'\n[vf#0:0] Error reinitializing filters!", "Parsed_scale_cuda_0", false},
-		"no memory":    {"[vf#0:0] Error while filtering: Cannot allocate memory", "Cannot allocate memory", true},
-		"the card":     {"[h264] Device setup failed for decoder on input stream #0:0: Cannot allocate memory", "Cannot allocate memory", true},
+		"this picture": {"    service_name    : Channel Five Error\n[in#0] Opening 'http://tv.example/live/user/secret/5.ts' failed once\nImpossible to convert between the formats supported by the filter 'Parsed_scale_cuda_0' and the filter 'auto_scale_0'\n[vf#0:0] Error reinitializing filters!", "Parsed_scale_cuda_0"},
+		"no memory":    {"[vf#0:0] Error while filtering: Cannot allocate memory", "Cannot allocate memory"},
+		"the card":     {"[h264] Device setup failed for decoder on input stream #0:0: Cannot allocate memory", "Cannot allocate memory"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fr := newFakeRunner()
@@ -70,8 +69,8 @@ func TestLiveHardwareFaultTellsWhatFFmpegSaid(t *testing.T) {
 			if !strings.Contains(fallback.SourceVideo, "1920x1080") || !strings.Contains(fallback.FFmpegArgs, "-hwaccel") || strings.Contains(fallback.FFmpegArgs, "secret") || !strings.Contains(log.String(), "hardware="+hw.Name) {
 				t.Errorf("told %+v, log %s", fallback, log.String())
 			}
-			if _, failed := m.hardwareFailedUntil(hw); failed != tc.failed {
-				t.Errorf("the card counts as failed: %t", failed)
+			if _, failed := m.hardwareFailedUntil(hw); failed {
+				t.Error("one channel took the card from everybody")
 			}
 		})
 	}

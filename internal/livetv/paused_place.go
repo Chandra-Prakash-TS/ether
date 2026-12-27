@@ -36,6 +36,9 @@ func (s *Service) takePlaceBack(ss *session) bool {
 		return true
 	}
 	if err := reserve(); err != nil {
+		if d, ok := limiter.(interface{ Draining() bool }); ok && d.Draining() {
+			return true // before a restart it takes nobody new, and ends nobody
+		}
 		s.sessionLog(ss).Info("paused live session ended", "reason", "its place is taken", "error", err)
 		s.endPaused(ss)
 		return false
@@ -64,24 +67,38 @@ func (s *Service) endPaused(ss *session) {
 }
 
 // yieldPaused ends the channel on this provider account that has been paused
-// longest. It reports whether one ended, so that the caller can ask again.
+// longest. It reports whether one ended, so that the caller can ask again. While
+// somebody else watches the same channel its end would free nothing.
 func (s *Service) yieldPaused(account, exceptChannel string) bool {
 	if account == "" {
 		return false
 	}
 	now := s.clockNow()
-	var longest *session
-	var since time.Time
+	type pause struct {
+		ss    *session
+		since time.Time
+	}
+	var paused []pause
+	watched := map[string]bool{}
 	s.mu.Lock()
 	for _, ss := range s.sessions {
 		if !ss.mu.TryLock() {
+			watched[ss.info.Channel.ID] = true // it is starting or stopping
 			continue
 		}
-		if s.pausedLocked(ss, now) && s.sessionLivenessLocked(ss, now).Expired && ss.holdsAccountLocked(account) &&
-			(longest == nil || ss.last.Before(since)) {
-			longest, since = ss, ss.last
+		if !s.pausedLocked(ss, now) || !s.sessionLivenessLocked(ss, now).Expired {
+			watched[ss.info.Channel.ID] = true
+		} else if ss.holdsAccountLocked(account) {
+			paused = append(paused, pause{ss, ss.last})
 		}
 		ss.mu.Unlock()
+	}
+	var longest *session
+	var since time.Time
+	for _, p := range paused {
+		if !watched[p.ss.info.Channel.ID] && (longest == nil || p.since.Before(since)) {
+			longest, since = p.ss, p.since
+		}
 	}
 	if longest != nil {
 		delete(s.sessions, longest.info.ID)

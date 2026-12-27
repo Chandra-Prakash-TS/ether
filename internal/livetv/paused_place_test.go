@@ -16,14 +16,17 @@ import (
 // oneStream is a limit of one stream in all, for channels and films alike.
 type oneStream struct {
 	*fakePlayback
-	mu    sync.Mutex
-	taken string
+	mu       sync.Mutex
+	taken    string
+	draining atomic.Bool
 }
+
+func (o *oneStream) Draining() bool { return o.draining.Load() }
 
 func (o *oneStream) BeginChannel(_ *core.User, _ core.ClientCaps, id string) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.taken != "" && o.taken != id {
+	if o.draining.Load() || o.taken != "" && o.taken != id {
 		return core.ErrStreamLimit
 	}
 	o.taken = id
@@ -43,15 +46,17 @@ func (o *oneStream) EndChannel(id string) {
 func TestAPausedChannelGivesWay(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "#EXTM3U\n#EXTINF:4,\npart.ts\n") }))
 	defer up.Close()
-	for _, limit := range []string{"one connection at the provider", "one stream on the server", "one stream for the viewer"} {
+	for _, limit := range []string{"one connection at the provider", "one connection, the app reports", "one stream on the server", "one stream for the viewer"} {
 		t.Run(limit, func(t *testing.T) {
+			report := func(string, string) {} // Vela says what it does all the time
 			var passed atomic.Int64
 			start := time.Now()
 			o := Options{HTTPClient: up.Client(), Now: func() time.Time { return start.Add(time.Duration(passed.Load())) }}
 			connections, viewer := 0, &core.User{ID: 1}
+			restarting := func(bool) {}         // Ether waits for its restart
 			film := func() error { return nil } // somebody starts a film
 			switch limit {
-			case "one connection at the provider":
+			case "one connection at the provider", "one connection, the app reports":
 				connections = 1
 			case "one stream for the viewer":
 				viewer.StreamLimit = 1
@@ -59,6 +64,7 @@ func TestAPausedChannelGivesWay(t *testing.T) {
 			case "one stream on the server":
 				server := &oneStream{fakePlayback: &fakePlayback{}}
 				o.Playback = server
+				restarting = server.draining.Store
 				film = func() error { return server.BeginChannel(nil, core.ClientCaps{}, "film") }
 			}
 			s := testService(t, o)
@@ -87,7 +93,13 @@ func TestAPausedChannelGivesWay(t *testing.T) {
 				for at := time.Duration(0); at < d; at += 4 * time.Second {
 					passed.Add(int64(4 * time.Second))
 					s.ServePlaylist(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/index.m3u8", nil), id, viewer)
+					report(id, "paused")
 					s.expireSessions()
+				}
+			}
+			if limit == "one connection, the app reports" {
+				report = func(id, state string) {
+					_ = s.TouchLiveSession(core.WithVelaLivePlayback(t.Context(), core.VelaLivePlayback{State: state}), viewer, id)
 				}
 			}
 			watch := func(device string, channel int) string {
@@ -115,6 +127,24 @@ func TestAPausedChannelGivesWay(t *testing.T) {
 				t.Fatalf("somebody took the place of a viewer who plays on: %v", err)
 			}
 
+			if limit == "one connection, the app reports" {
+				// It plays, and its next piece is slow to come.
+				for range 15 {
+					passed.Add(int64(4 * time.Second))
+					report(first, "playing")
+					s.expireSessions()
+				}
+				if _, err := tune("second", 1); !errors.Is(err, core.ErrStreamLimit) {
+					t.Fatalf("somebody took the place of an app that says it plays: %v", err)
+				}
+			}
+
+			pause(first, time.Minute)
+			restarting(true)
+			if err := piece(first); err != nil {
+				t.Fatalf("playing on just before a restart ended the channel: %v", err)
+			}
+			restarting(false)
 			pause(first, time.Minute)
 			second := watch("second", 1)
 			if err := piece(first); err == nil {
@@ -122,6 +152,30 @@ func TestAPausedChannelGivesWay(t *testing.T) {
 			}
 			if err := piece(second); err != nil {
 				t.Errorf("the second viewer lost the channel: %v", err)
+			}
+
+			if connections == 1 {
+				// Two on one channel share its connection. While one watches, the
+				// other one's end would free nothing.
+				third := watch("third", 1)
+				for range 15 {
+					pause(second, 4*time.Second)
+					if err := piece(third); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if _, err := tune("fourth", 0); !errors.Is(err, core.ErrStreamLimit) {
+					t.Errorf("somebody took the connection of a viewer who watches: %v", err)
+				}
+				if err := piece(second); err != nil {
+					t.Errorf("a pause ended for a connection that did not get free: %v", err)
+				}
+				for range 15 {
+					pause(second, 4*time.Second)
+					pause(third, 4*time.Second)
+				}
+				watch("fourth", 0)
+				return
 			}
 
 			pause(second, time.Minute)

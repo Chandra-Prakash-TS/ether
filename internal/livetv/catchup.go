@@ -781,7 +781,12 @@ func (s *Service) TouchLiveSession(ctx context.Context, u *core.User, id string)
 		if s.acceptVelaLivePlayback(ctx, ss) {
 			observed = ss.velaLive
 		}
-		ss.lastControl = s.clockNow()
+		if report, ok := core.ObservedVelaLivePlayback(ctx); ok && report.State == "paused" && ss.mediaStarted && archive == nil {
+			// It keeps the channel as asking for the playlist does (pausedPlace).
+			ss.paused.asked.Store(s.clockNow().UnixNano())
+		} else {
+			ss.lastControl = s.clockNow()
+		}
 		if report := core.LiveAudioShaping(ctx); report != nil && (ss.audioShaping == nil || report.Sequence > ss.audioShaping.Sequence) {
 			ss.audioShaping = report
 			ss.observedAudioEffects |= report.State.Effects()

@@ -490,7 +490,7 @@ func TestDirectStreamSingleUseMasterReusedAcrossSteadyHandoffAndReopen(t *testin
 	}
 	defer link.close(s)
 
-	if _, _, err := s.probeSteadyLink(context.Background(), 2*time.Second, time.Minute, ss.info.Channel, link, true); err != nil {
+	if _, _, err := s.probeSteadyLink(context.Background(), 2*time.Second, time.Minute, ss.info.Channel, link, func() bool { return true }); err != nil {
 		t.Fatalf("probeSteadyLink failed: %v", err)
 	}
 	linkInput, err := s.relayInputLive(link.ss)
@@ -572,7 +572,7 @@ func TestLiveTVChannelSteadyAdmissionReusesSingleUseMaster(t *testing.T) {
 	}
 	defer link.close(s)
 
-	if _, _, err := s.probeSteadyLink(context.Background(), 2*time.Second, time.Minute, ch, link, true); err != nil {
+	if _, _, err := s.probeSteadyLink(context.Background(), 2*time.Second, time.Minute, ch, link, func() bool { return true }); err != nil {
 		t.Fatalf("probeSteadyLink failed: %v", err)
 	}
 	// Decoder opens link.ss after probeSteadyLink transferred the cached master via retainProbedTap.

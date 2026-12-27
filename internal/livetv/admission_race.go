@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -36,6 +37,9 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 		info        *core.MediaInfo
 		startBudget time.Duration
 		err         error
+		// It sent without a keyframe that Ether can see, and is counted in left
+		// already. The last input is tried all the same.
+		gaveWay, last bool
 
 		sourceOpenElapsed, probeElapsed, pictureElapsed time.Duration
 	}
@@ -63,6 +67,10 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 		deadlineMu.Unlock()
 	}
 
+	// The inputs that have not failed. The last one is tried even without a
+	// keyframe that Ether can see.
+	var left atomic.Int32
+	left.Store(int32(len(candidates)))
 	results := make(chan result, 3)
 	pending := append([]StreamSource(nil), candidates...)
 	active := map[string]int{}
@@ -75,8 +83,17 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 	var full []StreamSource
 	var waitUntil time.Time
 	waited, faulty := false, false
-	for len(pending) > 0 || running > 0 || len(full) > 0 && !waited && winner == nil && ctx.Err() == nil {
-		if len(pending) == 0 && running == 0 {
+	var unseen *StreamSource // the first that gave way
+	lastTried := false
+	for len(pending) > 0 || running > 0 || (len(full) > 0 && !waited || unseen != nil && !lastTried) && winner == nil && ctx.Err() == nil {
+		if len(pending) == 0 && running == 0 && (len(full) == 0 || waited) {
+			// The others don't work, so it is the last one after all.
+			pending = []StreamSource{*unseen}
+			failures = slices.DeleteFunc(failures, func(f TuneInputFailure) bool { return f.Input == unseen.ID })
+			unseen = nil
+			left.Store(1)
+			restoreProbe(steadyProbeBudget)
+		} else if len(pending) == 0 && running == 0 {
 			waited = true
 			pending, full = full, nil
 			waitUntil = time.Now().Add(s.longestSlotWait(ctx, c, pending))
@@ -135,6 +152,7 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 				var link *steadyLink
 				var sourceOpenElapsed, probeElapsed, pictureElapsed, startBudget time.Duration
 				var info *core.MediaInfo
+				gaveWay, last := false, false
 				defer func() {
 					if recover() != nil {
 						link.close(s)
@@ -191,7 +209,10 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 					rem = remainingProbe()
 					probeStarted := time.Now()
 					var waited time.Duration
-					info, waited, err = s.probeSteadyLink(life, sniffBudget, probeBudget, c, link, len(candidates) == 1)
+					info, waited, err = s.probeSteadyLink(life, sniffBudget, probeBudget, c, link, func() bool {
+						gaveWay, last = true, left.Add(-1) == 0
+						return last
+					})
 					probeElapsed += time.Since(probeStarted) - waited
 					restoreProbe(rem - probeElapsed)
 					if err != nil {
@@ -206,7 +227,7 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 					return err
 				}()
 				s.logger().Debug("live admission input finished", "channel", c.ID, "input", src.ID, "elapsed", time.Since(started), "source_open_elapsed", sourceOpenElapsed, "probe_elapsed", probeElapsed, "first_picture_elapsed", pictureElapsed, "success", err == nil)
-				results <- result{src: src, account: account, link: link, info: info, startBudget: startBudget, err: err,
+				results <- result{src: src, account: account, link: link, info: info, startBudget: startBudget, err: err, gaveWay: gaveWay, last: last,
 					sourceOpenElapsed: sourceOpenElapsed, probeElapsed: probeElapsed, pictureElapsed: pictureElapsed}
 			}(src, account, serial)
 		}
@@ -239,6 +260,13 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 			ours = known && h.sending() && endedByOurLimit(Diagnose("source_start", r.err), len(candidates) == 1)
 		}
 		r.link.close(s)
+		lastTried = lastTried || r.last
+		if r.gaveWay && !r.last && unseen == nil {
+			unseen = &r.src
+		}
+		if !r.gaveWay && (r.err == nil || !errors.Is(r.err, ErrProviderBusy) || waited) {
+			left.Add(-1)
+		}
 		if r.err == nil && r.info != nil && len(r.info.Streams) > 0 {
 			if r.info.Video() == nil {
 				radio = true
@@ -253,12 +281,16 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 		if errors.Is(r.err, ErrProviderBusy) {
 			if !waited {
 				full = append(full, r.src)
+				if r.gaveWay {
+					left.Add(1)
+				}
 				continue
 			}
 			// The others of this account wait for the same place.
 			pending = slices.DeleteFunc(pending, func(src StreamSource) bool {
 				same := r.account != "" && cmp.Or(src.AuthSourceID, c.SourceID) == r.account
 				if same {
+					left.Add(-1)
 					failures = append(failures, inputFailure(src.ID, r.err))
 				}
 				return same

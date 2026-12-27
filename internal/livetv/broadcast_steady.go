@@ -413,9 +413,9 @@ func formatCores(v float64) string {
 // stream's probe still shares the link's one provider connection (the tap).
 //
 // waited is the time the input took to its first keyframe. It does not count
-// against budget. Without one the probe is only worth a try if there is no
-// other input.
-func (s *Service) probeSteadyLink(life context.Context, sniffBudget, budget time.Duration, c Channel, link *steadyLink, only bool) (_ *core.MediaInfo, waited time.Duration, _ error) {
+// against budget. Without one, last tells whether this is the last input that is
+// left: ffmpeg may play what Ether finds no keyframe in.
+func (s *Service) probeSteadyLink(life context.Context, sniffBudget, budget time.Duration, c Channel, link *steadyLink, last func() bool) (_ *core.MediaInfo, waited time.Duration, _ error) {
 	ctx, stop := context.WithTimeout(life, budget)
 	defer stop()
 	began := time.Now()
@@ -466,7 +466,7 @@ func (s *Service) probeSteadyLink(life context.Context, sniffBudget, budget time
 		if err := life.Err(); err != nil {
 			return nil, waited, err
 		}
-		if !found && !only {
+		if !found && !last() {
 			return nil, waited, errNoKeyframe()
 		}
 		var again context.CancelFunc

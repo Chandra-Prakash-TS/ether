@@ -1501,8 +1501,10 @@ func (s *Service) Failover(ctx context.Context, id string, u *core.User) error {
 // use signed extensionless URLs). Other HTTP streams are remuxed through
 // ffmpeg, whose existing input layer reconnects on network errors with bounded
 // delay. Probing runs under sniffBudget/probeBudget; once the input proves
-// alive, relay/timeline startup gets its own bounded startDeadline.
-func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget, probeBudget time.Duration, deferSilent, singleInput bool) error {
+// alive, relay/timeline startup gets its own bounded startDeadline. last is asked
+// about an input that sends without a keyframe Ether can see: the last one that is
+// left is tried all the same.
+func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget, probeBudget time.Duration, deferSilent, singleInput bool, last func() bool) error {
 	if ss.closed {
 		return core.ErrNotFound
 	}
@@ -1550,7 +1552,7 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if !singleInput {
+				if !last() {
 					return errNoKeyframe()
 				}
 			}

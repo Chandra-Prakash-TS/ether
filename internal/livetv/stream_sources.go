@@ -1071,6 +1071,9 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 	var full []fullInput
 	var admitted *fullInput
 	waited := false
+	// An input that sent without a keyframe Ether can see and left the turn to others.
+	var unseen *StreamSource
+	lastTried := false
 	noWait := context.WithValue(ctx, providerWaitKey{}, time.Time{})
 	grantInput := func(ctx context.Context, in fullInput) error {
 		ss.inputURL, ss.inputSource = in.grant.URL, in.grant
@@ -1111,7 +1114,13 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			}
 		}
 		if index >= len(candidates) {
-			break
+			if unseen == nil || lastTried || ctx.Err() != nil {
+				break
+			}
+			// The inputs behind it don't work, so it is the last one after all.
+			candidates = append(candidates, *unseen)
+			failures = slices.DeleteFunc(failures, func(f TuneInputFailure) bool { return f.Input == unseen.ID })
+			remaining = iptvProbeBudget
 		}
 		src := candidates[index]
 		if relaySeed != nil && (index > 0 || src.ID != relaySeed.src.ID) {
@@ -1193,7 +1202,14 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		admissionElapsed := time.Since(admissionStarted)
 		if err == nil {
 			probeStarted := time.Now()
-			err = s.startIPTVSource(ctx, ss, sniffBudget, probeBudget, !only && index < primaryCount, only)
+			err = s.startIPTVSource(ctx, ss, sniffBudget, probeBudget, !only && index < primaryCount, only, func() bool {
+				if index == len(candidates)-1 && (waited || len(full) == 0) {
+					lastTried = true
+				} else if unseen == nil {
+					unseen = &candidates[index]
+				}
+				return lastTried
+			})
 			spent = time.Since(probeStarted)
 			if err == nil {
 				openingStarted := time.Now()

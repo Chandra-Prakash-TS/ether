@@ -209,6 +209,12 @@ func (p *pacedInputs) RoundTrip(r *http.Request) (*http.Response, error) {
 	p.mu.Lock()
 	p.opened[path] = time.Now()
 	p.mu.Unlock()
+	if path == "/late.ts" && !sleepCtx(r.Context(), copyCutWait+2*time.Second) {
+		return nil, r.Context().Err()
+	}
+	if path == "/gone.ts" || path == "/late.ts" {
+		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+	}
 	body, feed := io.Pipe()
 	go func() {
 		gen := &tsGen{cc: map[int]byte{}, gop: 1 << 30, dts: 900000}
@@ -285,6 +291,63 @@ func TestTheWaitForAKeyframeEndsForTheBackupAndTheViewer(t *testing.T) {
 				}
 				if took > 17*time.Second {
 					t.Fatalf("started after %s", took)
+				}
+			})
+		})
+	}
+}
+
+// A channel can keep its keyframes in a way that Ether does not see, on every one of
+// its inputs. FFmpeg may play it all the same, so the last input that works is not
+// given up, wherever it stands in the list.
+func TestTheLastInputIsTriedWithoutAKeyframe(t *testing.T) {
+	for name, tc := range map[string]struct {
+		shared        bool
+		first, second string
+	}{
+		"own output":                           {first: "none", second: "none2"},
+		"own output, the second is gone":       {first: "none", second: "gone"},
+		"own output, the first is gone":        {first: "gone", second: "none"},
+		"shared output":                        {shared: true, first: "none", second: "none2"},
+		"shared output, the second is gone":    {shared: true, first: "none", second: "gone"},
+		"shared output, the first is gone":     {shared: true, first: "gone", second: "none"},
+		"shared output, the second dies later": {shared: true, first: "none", second: "late"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, err := store.OpenMemory(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			synctest.Test(t, func(t *testing.T) {
+				inputs := &pacedInputs{opened: map[string]time.Time{}, ended: map[string]time.Time{}}
+				o := Options{DB: db, HTTPClient: &http.Client{Transport: inputs}, Transcoder: &startingTranscoder{}, Now: time.Now}
+				if tc.shared {
+					o.Transcoder = probedAdmission{probed: make(chan struct{}, 9)}
+				}
+				s := testService(t, o)
+				defer func() {
+					s.Close()
+					time.Sleep(time.Minute)
+				}()
+				s.inputRelay.host = "127.0.0.1:1"
+				s.inputRelay.grants = map[[sha256.Size]byte]*inputGrant{}
+				s.inputRelay.bySess = map[*session]*inputGrant{}
+				c, err := s.SaveChannel(context.Background(), Channel{Name: name, Number: "1", Kind: "iptv", Enabled: true, PlaybackMode: PlaybackCopyFirst, StreamSources: []StreamSource{
+					{ID: "one", URL: "http://p.invalid/" + tc.first + ".ts", Enabled: true}, {ID: "two", URL: "http://p.invalid/" + tc.second + ".ts", Enabled: true}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.shared {
+					admitted, code, _, err := s.admitSteady(context.Background(), c)
+					if err != nil || code != "" || admitted == nil || admitted.link == nil {
+						t.Fatalf("does not start: %v %s", err, code)
+					}
+					admitted.link.close(s)
+					return
+				}
+				if _, err := s.Tune(context.Background(), &core.User{ID: 1, IsOwner: true}, c.ID, core.ClientCaps{ClientID: "x", VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}}); err != nil {
+					t.Fatalf("does not start: %v", err)
 				}
 			})
 		})

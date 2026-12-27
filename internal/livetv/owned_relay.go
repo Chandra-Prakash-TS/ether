@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -117,8 +118,12 @@ type relayProducer struct {
 	churnAt   []time.Time
 	slateRuns int
 	producing atomic.Bool
-	// longest is the longest piece cut so far (run loop only).
-	longest time.Duration
+	// pieces are the lengths of the last few pieces cut, pieceNext the oldest of
+	// them (run loop only); gop is the input's distance between full pictures, as
+	// far as it was known when the producer started.
+	pieces    [8]time.Duration
+	pieceNext int
+	gop       time.Duration
 	// openingBusy lets the tune deadline report local encoder admission.
 	openingBusy atomic.Bool
 	// damaged is set when copy segments failed their decode check: the
@@ -444,7 +449,11 @@ func (p *relayProducer) adopt(id string, hls core.HLSSession, cancel context.Can
 	p.tl.producerStarted(p.startedAt)
 	p.tl.setPicture(info, dec)
 	p.updateOutputDeadline(info, dec)
-	p.setHandOver(info, dec, 0)
+	p.gop = 0
+	if ss := p.inputSession(); p.s != nil && ss != nil && dec.VideoCopy && keyframeRelayOpening(info) {
+		p.gop = p.s.relayCopyGOP(ss, info)
+	}
+	p.setHandOverLocked(0)
 	origin := &localRelayOrigin{hls: hls, name: id}
 	if p.ingest.origin == nil {
 		p.ingest.origin = origin
@@ -472,21 +481,35 @@ func (p *relayProducer) adopt(id string, hls core.HLSSession, cancel context.Can
 // that; kept back in Ether it would only cover it once the app has run dry.
 func handOver(target, piece time.Duration) time.Duration { return target + piece + time.Second }
 
-// setHandOver lets the reader of the input and the playlist run ahead by whole pieces
-// while the picture is copied. An encoder cuts where it likes and needs none of it.
-func (p *relayProducer) setHandOver(info core.MediaInfo, dec core.Decision, cut time.Duration) {
+// inputSession is the session whose input the producer reads.
+func (p *relayProducer) inputSession() *session {
 	ss := p.sess.Load()
+	if ss != nil {
+		if owner := ss.sharedInput.Load(); owner != nil {
+			return owner
+		}
+	}
+	return ss
+}
+
+// setHandOverLocked lets the reader of the input and the playlist run ahead by whole
+// pieces of the given length while the picture is copied. An encoder cuts where it
+// likes and needs none of it.
+func (p *relayProducer) setHandOverLocked(cut time.Duration) {
+	ss := p.inputSession()
 	if p.s == nil || ss == nil {
 		return
-	}
-	if owner := ss.sharedInput.Load(); owner != nil {
-		ss = owner
 	}
 	g := p.s.sessionGrant(ss)
 	var lead time.Duration
 	pieces := 0
-	if dec.VideoCopy && keyframeRelayOpening(info) {
-		piece := max(p.s.relayCopyGOP(ss, info), cut)
+	if p.dec.VideoCopy && keyframeRelayOpening(p.info) {
+		// One late full picture must not empty the store into the app for good.
+		piece := cut
+		if piece == 0 {
+			piece = p.gop
+		}
+		piece = min(piece, relayCopyTargetLimit)
 		lead = handOver(p.tl.expectedTarget(), piece)
 		if browserRelayStartup(p.caps) {
 			// These players only get a list that holds this many.
@@ -730,17 +753,17 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			return false
 		}
 	}
-	if !opened {
-		p.longest = 0 // of this producer
-	}
-	if seg.dur > p.longest || !p.tl.started() {
-		p.longest = max(p.longest, seg.dur)
-		p.mu.Lock()
-		info, dec := p.info, p.dec
-		p.mu.Unlock()
-		p.setHandOver(info, dec, p.longest)
-	}
 	p.mu.Lock()
+	if !opened {
+		p.pieces = [len(p.pieces)]time.Duration{len(p.pieces) - 1: p.gop} // of this producer
+		p.pieceNext = 0
+	}
+	before := slices.Max(p.pieces[:])
+	p.pieces[p.pieceNext] = seg.dur
+	p.pieceNext = (p.pieceNext + 1) % len(p.pieces)
+	if longest := slices.Max(p.pieces[:]); longest != before || !p.tl.started() {
+		p.setHandOverLocked(longest)
+	}
 	p.openedMedia = true
 	p.mu.Unlock()
 	return true

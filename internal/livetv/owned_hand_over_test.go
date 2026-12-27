@@ -217,3 +217,42 @@ func TestACopiedChannelOpensWithWhatTheProviderSentAhead(t *testing.T) {
 		})
 	}
 }
+
+// One full picture that comes late must not empty the store into the app for the rest
+// of the evening: the next stumble would find nothing on Ether's side.
+func TestOneLatePieceIsForgotten(t *testing.T) {
+	s, ss := &Service{}, &session{}
+	g := &inputGrant{ctx: t.Context()}
+	s.inputRelay.bySess = map[*session]*inputGrant{ss: g}
+	p := &relayProducer{s: s, cut: 2 * time.Second, gop: 2 * time.Second, dec: core.Decision{VideoCopy: true},
+		info: core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}},
+		tl:   newOwnedTimeline("late", slog.New(slog.DiscardHandler), nil, 12*time.Second, nil)}
+	p.bind(ss)
+	p.tl.expectStart(1, 2*time.Second)
+	cut := func(d time.Duration) time.Duration {
+		seg := &ownedSegment{ext: "m4s", dur: d}
+		if p.accept(seg) {
+			p.tl.ingest(seg)
+		}
+		return time.Duration(g.handOver.Load())
+	}
+	usual := cut(2 * time.Second)
+	if usual != handOver(2*time.Second, 2*time.Second) {
+		t.Fatalf("runs %v ahead", usual)
+	}
+	if d := cut(6 * time.Second); d != handOver(2*time.Second, 6*time.Second) {
+		t.Fatalf("runs %v ahead after a piece of 6 s", d)
+	}
+	for range len(p.pieces) {
+		cut(2 * time.Second)
+	}
+	if d := time.Duration(g.handOver.Load()); d != usual {
+		t.Fatalf("still runs %v ahead eight pieces later, want %v", d, usual)
+	}
+	p.mu.Lock()
+	p.setHandOverLocked(30 * time.Second)
+	p.mu.Unlock()
+	if d := time.Duration(g.handOver.Load()); d > handOver(2*time.Second, relayCopyTargetLimit) {
+		t.Fatalf("runs %v ahead after a gap of 30 s", d)
+	}
+}

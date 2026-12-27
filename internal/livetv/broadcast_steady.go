@@ -321,9 +321,10 @@ type steadyAdmission struct {
 	shape       steadyShape
 	link        *steadyLink
 	info        *core.MediaInfo
-	class       string        // allocation class of its source
-	startBudget time.Duration // post-probe output startup window
-	outage      bool          // every candidate returned a confirmed source failure
+	class       string                  // allocation class of its source
+	startBudget time.Duration           // post-probe output startup window
+	outage      bool                    // every candidate returned a confirmed source failure
+	grant       *transcode.ChannelGrant // the output's first encoder; nil if the transcoder reserves none
 
 	sourceOpenElapsed, probeElapsed, pictureElapsed time.Duration
 }
@@ -346,10 +347,10 @@ func confirmedSteadyOutage(candidates int, failures []TuneInputFailure) bool {
 // bytes the probe already read on the same provider connection. It returns
 // a refusal reason when the tune must take a direct path.
 func (s *Service) admitSteady(ctx context.Context, c Channel) (*steadyAdmission, string, string, error) {
-	return s.admitSteadySeed(ctx, c, nil, nil, nil)
+	return s.admitSteadySeed(ctx, c, "", nil, nil, nil)
 }
 
-func (s *Service) admitSteadySeed(ctx context.Context, c Channel, direct *directStreamState, manifest *cachedManifest, relaySeed **steadyLink) (*steadyAdmission, string, string, error) {
+func (s *Service) admitSteadySeed(ctx context.Context, c Channel, multiviewGroup string, direct *directStreamState, manifest *cachedManifest, relaySeed **steadyLink) (admitted *steadyAdmission, _, _ string, _ error) {
 	if _, ok := s.transcoder().(continuousBudget); !ok {
 		return nil, steadyRefusedNoTranscoder, "transcoder runs no continuous outputs", nil
 	}
@@ -363,6 +364,21 @@ func (s *Service) admitSteadySeed(ctx context.Context, c Channel, direct *direct
 	if ok, load, budget := s.steadyCapacity(smallest); !ok && !rockSolid {
 		return nil, steadyRefusedCapacity, "encode capacity in use (" + formatCores(load) + " of " + formatCores(budget) + " cores)", nil
 	}
+	grant, err := s.reserveSteadyEncoder(ctx, multiviewGroup, smallest)
+	if err != nil {
+		if errors.Is(err, transcode.ErrTooManyTranscodes) && !c.Transcode {
+			return nil, steadyRefusedCapacity, "every encoder is in use", nil
+		}
+		// The direct path of a channel that is always converted needs one as well.
+		return nil, "", "", err
+	}
+	defer func() {
+		if admitted != nil {
+			admitted.grant = grant
+		} else {
+			grant.Release()
+		}
+	}()
 	candidates := s.runningFirst(ctx, c, s.orderedSourceCandidates(c))
 	probed, failures, silent, radio, last := s.raceSteadyInputsSeed(ctx, c, candidates, direct, manifest)
 	if radio && probed == nil {
@@ -412,6 +428,23 @@ func (s *Service) admitSteadySeed(ctx context.Context, c Channel, direct *direct
 		s.emitSourceFailover(c, candidates[0].ID, probed.link.src.ID, "admission failover", "broadcast")
 	}
 	return probed, "", "", nil
+}
+
+// reserveSteadyEncoder takes the encoder of a new output before a line at the
+// provider is opened for it. The grant is nil if the transcoder reserves none.
+func (s *Service) reserveSteadyEncoder(ctx context.Context, multiviewGroup string, f transcode.RawFormat) (*transcode.ChannelGrant, error) {
+	source, ok := s.transcoder().(interface {
+		ReserveChannelEncoder(context.Context, transcode.ChannelWork, string) (*transcode.ChannelGrant, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	work := transcode.ChannelWork{Codec: "h264", Height: f.Height, WorkingHeight: f.Height, FPSNum: f.FPSNum, FPSDen: f.FPSDen}
+	grant, err := source.ReserveChannelEncoder(ctx, work, multiviewGroup)
+	if errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil && s.broadcasts.makeRoom(ctx, nil) {
+		grant, err = source.ReserveChannelEncoder(ctx, work, multiviewGroup)
+	}
+	return grant, err
 }
 
 func formatCores(v float64) string {

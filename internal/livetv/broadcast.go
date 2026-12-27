@@ -393,7 +393,7 @@ type broadcast struct {
 	uhdWorks     func()                         // a 4K encoder made its first piece
 	reduced      atomic.Pointer[libraryPicture] // the 1080p picture a 4K channel went to
 	renditionID  func(height, kbps int, effects core.AudioEffects) string
-	pictureGrant *transcode.ChannelGrant // reserved with the picture, for its first encoder
+	pictureGrant *transcode.ChannelGrant // reserved with the picture or before the input was opened, for the first encoder
 	// airedProgramme latches at the first programme picture. Before it, a
 	// cold programme holds the opening look until coldHoldUntil rather
 	// than falling to the screen (whose styled card is the off-air scene).
@@ -711,7 +711,7 @@ func (b *broadcast) closeEncoder(r *broadcastRendition) {
 
 // reserveRendition takes the reservation a new encoder runs under.
 func (b *broadcast) reserveRendition(step pictureStep) (*transcode.ChannelGrant, error) {
-	if step.height == b.steps().full.height {
+	if !b.shared() || step.height == b.steps().full.height {
 		b.mu.Lock()
 		grant := b.pictureGrant
 		b.pictureGrant = nil

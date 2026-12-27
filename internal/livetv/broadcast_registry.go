@@ -157,8 +157,7 @@ func (r *broadcastRegistry) acquireOutput(ctx context.Context, key broadcastKey,
 	}
 	rendition, reused, err := b.attachRendition(ctx, id, decision, caps...)
 	if errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil {
-		reclaimed := r.reclaimViewers != nil && r.reclaimViewers("")
-		if r.yieldIdleForCapacity(ctx, b) || reclaimed {
+		if r.makeRoom(ctx, b) {
 			rendition, reused, err = b.attachRendition(ctx, id, decision, caps...)
 		}
 		if errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil && len(caps) > 0 {
@@ -484,6 +483,12 @@ func (r *broadcastRegistry) yieldIdle(except *broadcast) bool {
 		}()
 	}
 	return len(idle) > 0 || r.yielding.Load() > 0
+}
+
+// makeRoom ends what holds an encoder for nobody, and reports whether it found any.
+func (r *broadcastRegistry) makeRoom(ctx context.Context, except *broadcast) bool {
+	reclaimed := r.reclaimViewers != nil && r.reclaimViewers("")
+	return r.yieldIdleForCapacity(ctx, except) || reclaimed
 }
 
 // yieldIdleForCapacity synchronously reclaims idle broadcasts (ignoring the

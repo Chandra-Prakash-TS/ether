@@ -513,7 +513,7 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 			direct := ss.direct
 			inputURL := ss.inputURL
 			ss.mu.Unlock()
-			admitted, code, detail, admissionErr = s.admitSteadySeed(ctx, c, direct, ss.cachedMasterFor(inputURL), relaySeed)
+			admitted, code, detail, admissionErr = s.admitSteadySeed(ctx, c, caps.MultiviewGroup, direct, ss.cachedMasterFor(inputURL), relaySeed)
 			if admissionErr != nil {
 				return nil, admissionErr
 			}
@@ -525,6 +525,7 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 				return nil, fmt.Errorf("%w: %s", errSteadyRefused, detail)
 			}
 			format, full = admitted.shape.format, admitted.shape.bitrateKbps
+			picture.grant = admitted.grant
 		}
 		outputHeight, bitrate = steadyRendition(format, full, caps)
 	} else {
@@ -589,6 +590,14 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 		lease, info, err = s.launchBroadcast(startCtx, ss, launch)
 	}
 	started()
+	if c.Kind == "iptv" && !c.Transcode && errors.Is(err, transcode.ErrTooManyTranscodes) && ctx.Err() == nil {
+		// Whoever can take the picture as it is needs no encoder.
+		s.sessionLog(ss).Info("live playback path selected", "path", "direct", "reason", steadyRefusedCapacity, "detail", "every encoder is in use")
+		ss.mu.Lock()
+		ss.steadyRefused = steadyRefusedCapacity
+		ss.mu.Unlock()
+		return nil, fmt.Errorf("%w: every encoder is in use", errSteadyRefused)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -747,7 +756,7 @@ type broadcastLaunch struct {
 	outputHeight int
 	bitrate      int
 	admitted     *steadyAdmission
-	picture      libraryPicture // library channels only
+	picture      libraryPicture // of a library channel; a provider's channel has only the grant
 	logAttrs     []any
 	late         bool // the viewer is already tuned; do not wait for media within a new limit
 }

@@ -662,32 +662,44 @@ var copyInsteadWait = 6 * time.Second
 func (s *Server) openCopyInstead(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string, err error) *frontend.PlaySession {
 	ctx, cancel := context.WithTimeout(ctx, copyInsteadWait)
 	defer cancel()
-	copies := s.copiesInsteadOf(ctx, pr, t, caps, selector)
-	for _, tier := range []struct {
-		ids []string
-		max int
-	}{{copies.same, maxCopiesInstead}, {copies.lower, 1}} {
-		failed := 0
-		for _, id := range tier.ids {
-			if failed == tier.max {
-				break
-			}
-			ps, other := s.openReleaseChoice(ctx, pr, t, caps, releaseChoicePrefix+id, copies.languages)
-			if other == nil {
-				s.log.Info("plex: listed release unavailable, playing another copy", "key", t.Key, "selector", selector, "copy", id, "err", err)
-				return ps
-			}
-			if errors.Is(other, errCopyLanguage) {
-				s.log.Info("plex: copy has no audio in the wanted languages", "key", t.Key, "copy", id, "languages", copies.languages)
-			} else {
-				failed++
-			}
-			if ctx.Err() != nil {
-				return nil
+	dead := make(map[string]bool)
+	open := func(copies copiesInstead) *frontend.PlaySession {
+		for _, tier := range []struct {
+			ids []string
+			max int
+		}{{copies.same, maxCopiesInstead}, {copies.lower, 1}} {
+			failed := 0
+			for _, id := range tier.ids {
+				if failed == tier.max || ctx.Err() != nil {
+					break
+				}
+				if dead[id] {
+					continue
+				}
+				ps, other := s.openReleaseChoice(ctx, pr, t, caps, releaseChoicePrefix+id, copies.languages)
+				if other == nil {
+					s.log.Info("plex: listed release unavailable, playing another copy", "key", t.Key, "selector", selector, "copy", id, "err", err)
+					return ps
+				}
+				if errors.Is(other, errCopyLanguage) {
+					s.log.Info("plex: copy has no audio in the wanted languages", "key", t.Key, "copy", id, "languages", copies.languages)
+				} else {
+					failed, dead[id] = failed+1, true
+				}
 			}
 		}
+		return nil
 	}
-	return nil
+	copies := s.copiesInsteadOf(ctx, pr, t, caps, selector, "")
+	if ps := open(copies); ps != nil {
+		return ps
+	}
+	// No copy speaks the viewer's language: the one the title was made in is
+	// better than Auto's file, which this device may not play at all.
+	if t.Language == "" || len(copies.languages) == 0 || slices.Contains(copies.languages, t.Language) || ctx.Err() != nil {
+		return nil
+	}
+	return open(s.copiesInsteadOf(ctx, pr, t, caps, selector, t.Language))
 }
 
 // copiesInstead are the known copies to try when the picked release cannot be
@@ -698,17 +710,19 @@ type copiesInstead struct {
 	languages   []string // the audio a copy needs one of
 }
 
-func (s *Server) copiesInsteadOf(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string) copiesInstead {
+// copiesInsteadOf lists them by the viewer's languages, and by also unless it is empty.
+func (s *Server) copiesInsteadOf(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector, also string) copiesInstead {
 	source, ok := s.svc().variants.(frontend.ReleaseChoiceSource)
 	if !ok {
 		return copiesInstead{}
 	}
 	id, picked := strings.TrimPrefix(selector, releaseChoicePrefix), 0
 	var pickedInfo frontend.MediaInfo
+	named := false // the picked release's own name tells its languages
 	if offer, issued := s.issuedVersion(s.playIdentityFor(pr, t.Key), selector); issued {
-		picked, pickedInfo = offer.Release.Info.ResolutionTier(), offer.Info
+		picked, pickedInfo, named = offer.Release.Info.ResolutionTier(), offer.Info, len(offer.Release.Info.Languages) > 0
 	} else if release, found := source.LookupReleaseChoice(ctx, t.Key, id); found {
-		picked = release.Info.ResolutionTier()
+		picked, named = release.Info.ResolutionTier(), len(release.Info.Languages) > 0
 	}
 	choices, err := source.ReleaseChoices(frontend.WithLocalResponse(ctx), frontend.ResolveRequest{Title: t, Client: caps, User: pr.User}, false)
 	if picked == 0 || err != nil {
@@ -720,13 +734,17 @@ func (s *Server) copiesInsteadOf(ctx context.Context, pr *Request, t *frontend.T
 		}
 	}
 	out := copiesInstead{languages: slices.Clone(s.audioLanguages(pr.User))}
-	if !speaksOneOf(pickedInfo, out.languages) {
-		// The viewer picked another language on purpose: that one will do too.
+	if (named || !pickedInfo.Estimated) && !speaksOneOf(pickedInfo, out.languages) {
+		// The viewer picked another language on purpose: that one will do too. A
+		// name that tells none only lets us guess the original one.
 		for _, st := range pickedInfo.Streams {
 			if st.Type == "audio" {
 				out.languages = append(out.languages, st.Language)
 			}
 		}
+	}
+	if also != "" {
+		out.languages = append(out.languages, also)
 	}
 	lower := 0
 	for _, choice := range choices {

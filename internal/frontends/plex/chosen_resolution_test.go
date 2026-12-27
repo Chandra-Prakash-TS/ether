@@ -65,7 +65,6 @@ func (v listedCopies) LookupReleaseChoice(_ context.Context, key core.RatingKey,
 // Auto itself plays as ever.
 func TestPlexPlaysThePickedResolutionFromAnotherCopy(t *testing.T) {
 	wait := copyInsteadWait
-	copyInsteadWait = 200 * time.Millisecond
 	defer func() { copyInsteadWait = wait }()
 	uhd := mobileSlotRelease("uhd", "Fjord.Harbor.1999.2160p.WEB-DL.H.265.DDP5.1-AAA", 20)
 	gone := mobileSlotRelease("gone", "Fjord.Harbor.1999.1080p.BluRay.H.264.DDP5.1-BBB", 12)
@@ -79,7 +78,11 @@ func TestPlexPlaysThePickedResolutionFromAnotherCopy(t *testing.T) {
 	multiSD := mobileSlotRelease("multisd", "Fjord.Harbor.1999.MULTi.720p.BluRay.H.264.DDP5.1-JJJ", 5)
 	untagged := mobileSlotRelease("untagged", "Fjord.Harbor.1999.1080p.WEB-DL.H.264.DDP5.1-KKK", 7)
 	audio := map[string][]string{"hindi": {"hin"}, "hindi2": {"hin"}, "tamil": {"tam"}, "multi": {"hin", "tam"},
-		"multi2": {"tel", "kan"}, "multisd": {"hin", "tam"}, "untagged": {""}}
+		"multi2": {"tel", "kan"}, "multisd": {"hin", "tam"}, "untagged": {""}, "japanese": {"jpn"}, "japanese2": {"jpn"}, "japanesesd": {"jpn"}}
+	japanese := mobileSlotRelease("japanese", "Fjord.Harbor.1999.1080p.BluRay.H.264.DDP5.1-LLL", 9)
+	english := mobileSlotRelease("english", "Fjord.Harbor.1999.ENGLISH.1080p.BluRay.H.264.DDP5.1-OOO", 7)
+	japanese2 := mobileSlotRelease("japanese2", "Fjord.Harbor.1999.JAPANESE.1080p.BluRay.H.264.DDP5.1-MMM", 8)
+	japaneseSD := mobileSlotRelease("japanesesd", "Fjord.Harbor.1999.720p.BluRay.H.264.DDP5.1-NNN", 4)
 	for _, tc := range []struct {
 		name, pick, plays string
 		releases          []core.Release
@@ -100,8 +103,19 @@ func TestPlexPlaysThePickedResolutionFromAnotherCopy(t *testing.T) {
 		{"Auto when the others are dubs", "gone", "uhd", []core.Release{uhd, gone, hindi, multi, multiSD}, map[string]error{"gone": errCopyGone}, nil},
 		{"another dub for a dub", "hindi", "hindi2", []core.Release{hindi, hindi2}, map[string]error{"hindi": errCopyGone}, nil},
 		{"a copy whose audio has no language", "gone", "untagged", []core.Release{uhd, gone, untagged, sd}, map[string]error{"gone": errCopyGone}, nil},
+		{"a Japanese film in Japanese", "gone", "japanese", []core.Release{uhd, gone, japanese, japaneseSD}, map[string]error{"gone": errCopyGone}, nil},
+		{"a Japanese film in Japanese, named as such", "gone", "japanese2", []core.Release{uhd, gone, hindi, japanese2, multi}, map[string]error{"gone": errCopyGone}, nil},
+		{"a Japanese film in English where one is", "gone", "english", []core.Release{uhd, gone, japanese, japanese2, english}, map[string]error{"gone": errCopyGone}, nil},
+		{"a Japanese film in 720p rather than Auto's 4K", "gone", "japanesesd", []core.Release{uhd, gone, hindi, japaneseSD}, map[string]error{"gone": errCopyGone}, nil},
+		{"a Japanese film in Japanese when the only English copy is gone", "english", "japanese", []core.Release{uhd, english, hindi, japanese}, map[string]error{"english": errCopyGone}, nil},
+		{"a Japanese film with foreign dubs only", "gone", "uhd", []core.Release{uhd, gone, hindi, multi, multiSD}, map[string]error{"gone": errCopyGone}, nil},
 	} {
 		playPicked := func(t *testing.T, direct bool) {
+			// Only the copies that hang use the wait up.
+			copyInsteadWait = time.Hour
+			if tc.hangs != nil {
+				copyInsteadWait = 200 * time.Millisecond
+			}
 			cfg := config.Defaults(t.TempDir())
 			db, err := store.Open(t.Context(), t.TempDir())
 			if err != nil {
@@ -142,6 +156,11 @@ func TestPlexPlaysThePickedResolutionFromAnotherCopy(t *testing.T) {
 			f.srv.setVariants(listedCopies{testEditions{src: plezySlotVariants{rs, mgr}}, rs})
 			f.srv.setTestPolicy(testReleaseChoicePolicy{})
 			key := fightClub.Key
+			if strings.HasPrefix(tc.name, "a Japanese film") {
+				film := fightClub
+				film.Language = "ja"
+				f.catalog.titles[key] = film
+			}
 			path := "/library/metadata/" + key.String()
 			headers := []string{"X-Plex-Product", "Plex Web", "X-Plex-Client-Identifier", "viewer-app", "X-Plex-Platform", "Chrome"}
 			// A search has run, so the list holds the single copies.

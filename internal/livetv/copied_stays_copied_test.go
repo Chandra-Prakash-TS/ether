@@ -51,6 +51,13 @@ func (c *scriptedCopy) ServePlaylist(w http.ResponseWriter, _ *http.Request) {
 	}
 }
 
+// brokenEncoder starts producers that never bring a picture.
+type brokenEncoder struct{ decisionTranscoder }
+
+func (*brokenEncoder) StartHLS(context.Context, core.HLSRequest) (core.HLSSession, error) {
+	return &scriptedCopy{ext: "ts"}, nil
+}
+
 // Once a copied channel has shown its first picture it stays copied while the
 // provider sends. A change of the picture's format under a running player stood
 // still for four seconds on a tablet, and for good on a TV box.
@@ -63,17 +70,18 @@ func TestARunningCopyStaysCopied(t *testing.T) {
 		cuts      []float64
 		silent    bool // the provider has stopped sending
 		copyFirst bool
-		converts  time.Duration // how long after the last cut, 0 = never
+		restarts  bool // Ether's own producer, once it has brought nothing for producerHangs
 		aired     int
+		cards     int // how often the reconnect screen came
 	}{
 		{name: "TS, a cut after 3.9 s", cuts: with(3.9, 2, 2), aired: 8},
 		{name: "MP4, a cut of 2.56 s", container: transcode.ContainerFMP4, cuts: with(2.56, 2, 2), aired: 8},
 		{name: "MP4, a cut of 4 s", container: transcode.ContainerFMP4, cuts: with(4, 2, 2), aired: 8},
 		{name: "a gap of 5 s between keyframes, three times", cuts: with(5, 2, 5, 2, 5, 2), aired: 11},
-		{name: "a keyframe every 10 s", cuts: with(10, 10, 10, 2), aired: 9},
-		{name: "a keyframe every 10.4 s", cuts: with(10.4, 10.4, 10.4, 2), aired: 9},
-		{name: "a keyframe every 12 s", cuts: with(12, 12, 12, 2), aired: 9},
-		{name: "no keyframe any more", cuts: steady, converts: copyCutWait, aired: 5},
+		{name: "a keyframe every 10 s", cuts: with(10, 10, 10, 2), aired: 9, cards: 1},
+		{name: "a keyframe every 10.4 s", cuts: with(10.4, 10.4, 10.4, 2), aired: 9, cards: 1},
+		{name: "a keyframe every 12 s", cuts: with(12, 12, 12, 2), aired: 9, cards: 1},
+		{name: "no keyframe any more", cuts: steady, restarts: true, aired: 5},
 		{name: "no keyframe any more, Copy first", cuts: steady, copyFirst: true, aired: 5},
 		{name: "the provider is silent", cuts: steady, silent: true, aired: 5},
 	} {
@@ -82,12 +90,14 @@ func TestARunningCopyStaysCopied(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				s := &Service{ctx: ctx, o: Options{Logger: slog.New(slog.DiscardHandler), Now: time.Now}}
-				s.setTranscoder(&decisionTranscoder{})
+				s.setTranscoder(&brokenEncoder{})
 				ss := &session{ctx: ctx, ready: true, copyFirst: tc.copyFirst, info: SessionInfo{ID: "copied", Channel: Channel{ID: directChannelPrefix + "1", Kind: "iptv"}}}
 				h := UpstreamHealth{Kind: "ts", Connected: true, LiveSocket: true}
-				g := &inputGrant{ctx: ctx}
+				g := &inputGrant{ctx: ctx, cancel: func() {}}
 				g.snap.Store(&healthSnap{h: h})
 				s.inputRelay.health.Store(ss, g)
+				g.resources = map[string]*relayResource{"0": {name: "input.ts"}}
+				s.inputRelay.bySess = map[*session]*inputGrant{ss: g}
 				info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
 				dec := core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true, AudioCopy: true}
 				relay := &scriptedCopy{start: time.Now(), cuts: tc.cuts, ext: "ts"}
@@ -128,27 +138,48 @@ func TestARunningCopyStaysCopied(t *testing.T) {
 						aired++
 					}
 				}
-				target := p.tl.target
+				target, cards := p.tl.target, p.tl.slateRuns
 				p.tl.mu.Unlock()
+				if cards != tc.cards {
+					t.Errorf("the reconnect screen came %d times, want %d", cards, tc.cards)
+				}
 				if aired != tc.aired || target != 2*time.Second {
 					t.Errorf("%d cuts aired at a target of %s, want %d at 2s", aired, target, tc.aired)
 				}
-				if tc.converts > 0 {
-					time.Sleep(tc.converts - time.Second)
-					if escalated, _ := state(); escalated {
-						t.Fatalf("converted before %s without a cut", tc.converts)
+				producer := func() int {
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					return p.gen
+				}
+				if tc.restarts {
+					time.Sleep(producerHangs - time.Second)
+					if producer() != 0 {
+						t.Fatalf("another producer before %s without a cut", producerHangs)
 					}
 					time.Sleep(1200 * time.Millisecond)
-					if escalated, _ := state(); !escalated {
-						t.Errorf("still copied %s after its last cut", tc.converts)
-					}
-				} else if tc.silent || tc.copyFirst {
-					time.Sleep(11 * time.Second)
-					if escalated, _ := state(); escalated {
-						t.Error("converted")
+					if escalated, _ := state(); escalated || producer() != 1 {
+						t.Errorf("%d producers started, converted %t, want the copy started anew", producer(), escalated)
 					}
 				}
-				if _, asked := state(); asked {
+				if tc.restarts || tc.silent || tc.copyFirst {
+					// The channel stays for silentChannelEnd, and its producer is
+					// started anew at most once in producerHangs.
+					time.Sleep(time.Until(relay.start.Add(last + silentChannelEnd - time.Second)))
+					if p.tl.relayFailure() != nil {
+						t.Error("the channel ended early")
+					}
+					if n := producer(); n > int(silentChannelEnd/producerHangs) {
+						t.Errorf("%d producers in %s", n, silentChannelEnd)
+					}
+					if escalated, _ := state(); escalated != tc.restarts {
+						t.Errorf("converted %t", escalated)
+					}
+					time.Sleep(5 * time.Second)
+					if p.tl.relayFailure() == nil {
+						t.Errorf("the channel goes on without a picture after %s", silentChannelEnd)
+					}
+				}
+				if _, asked := state(); asked && !tc.restarts {
 					t.Error("asked for another encoder")
 				}
 			})

@@ -68,8 +68,10 @@ func (s *Service) endPaused(ss *session) {
 
 // yieldPaused ends the channel on this provider account that has been paused
 // longest. It reports whether one ended, so that the caller can ask again. While
-// somebody else watches the same channel its end would free nothing.
-func (s *Service) yieldPaused(account, exceptChannel string) bool {
+// somebody else watches the same channel its end would free nothing. A channel
+// whose provider has brought no picture for iptvStartMax gives way like a paused
+// one, but only to a viewer: another channel's recovery is no better off.
+func (s *Service) yieldPaused(account, exceptChannel string, viewer bool) bool {
 	if account == "" {
 		return false
 	}
@@ -86,7 +88,8 @@ func (s *Service) yieldPaused(account, exceptChannel string) bool {
 			watched[ss.info.Channel.ID] = true // it is starting or stopping
 			continue
 		}
-		if !s.pausedLocked(ss, now) || !s.sessionLivenessLocked(ss, now).Expired {
+		silent := viewer && ss.owned != nil && ss.info.Channel.ID != exceptChannel && ss.owned.tl.silentFor() >= iptvStartMax
+		if !silent && (!s.pausedLocked(ss, now) || !s.sessionLivenessLocked(ss, now).Expired) {
 			watched[ss.info.Channel.ID] = true
 		} else if ss.holdsAccountLocked(account) {
 			paused = append(paused, pause{ss, ss.last})

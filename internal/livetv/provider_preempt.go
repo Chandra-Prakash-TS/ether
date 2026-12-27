@@ -20,7 +20,8 @@ func (s *Service) withProviderCapacity(ctx context.Context, c Channel, src Strea
 		return err
 	}
 	err := admit(ctx)
-	for errors.Is(err, ErrProviderBusy) && ctx.Err() == nil && s.yieldPaused(providerSourceID(c, src), c.ID) {
+	viewer := ctx.Value(deviceSwitchKey{}) != nil
+	for errors.Is(err, ErrProviderBusy) && ctx.Err() == nil && s.yieldPaused(providerSourceID(c, src), c.ID, viewer) {
 		err = admit(ctx)
 	}
 	if !errors.Is(err, ErrProviderBusy) {

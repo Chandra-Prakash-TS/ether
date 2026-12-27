@@ -658,9 +658,12 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 const brokenAfterSegments = 3
 
 // copyCutWait is how long a running copy may go without a cut while the input
-// sends: longer than the longest cut it takes. Its viewers see the reconnect
-// screen by then.
+// sends: longer than the longest cut it takes.
 const copyCutWait = relayCopyTargetLimit + time.Second
+
+// producerHangs is how long Ether's own producer may bring nothing while the
+// input sends. Copying from the middle of a long GOP takes up to two of them.
+const producerHangs = 30 * time.Second
 
 // copyFits reserves the target for the entire cut before its parts can
 // publish. A cut that came out longer than the target still airs as it is.
@@ -812,7 +815,7 @@ func (p *relayProducer) run(ctx context.Context) {
 			p.dropHedge()
 			if input.advanceProgram() {
 				failures = 0
-				p.restartProgram(ctx)
+				p.restartEncoder(ctx, "program change")
 				continue
 			}
 		}
@@ -867,10 +870,9 @@ func (p *relayProducer) run(ctx context.Context) {
 		since := now.Sub(from)
 		// Keyframe starvation: input has kept arriving for this long
 		// without a copy segment being cut. A cold start gets the tune
-		// budget, a running stream copyCutWait (and always a second past
-		// the longest segment seen, so a healthy GOP never reaches it),
-		// measured from when input resumed, so a source returning from a
-		// stall first gets to its next keyframe.
+		// budget, a running stream producerHangs. Measured from when input
+		// resumed, so a source returning from a stall first gets to its
+		// next keyframe.
 		starvedFor := time.Duration(0)
 		if !flowing.IsZero() {
 			starvedFor = now.Sub(later(from, flowing))
@@ -883,7 +885,7 @@ func (p *relayProducer) run(ctx context.Context) {
 		// starvation window below the target.
 		lastDur := max(p.tl.lastSegmentDuration(), td)
 		skewSlack := time.Duration(droppedSkewed) * max(cut, 2*time.Second)
-		starveLimit := max(lastDur+time.Second, copyCutWait)
+		starveLimit := producerHangs
 		hedgeDelay := max(cut, 2*time.Second) + time.Second + skewSlack
 		if started {
 			// Its viewers have a picture, or had one.
@@ -932,8 +934,15 @@ func (p *relayProducer) run(ctx context.Context) {
 			if p.churn(now) {
 				p.wantSteady(ctx, "format")
 			}
+		case started && cold && copyMode && !p.copyFirst && !escalated && !h.silent() &&
+			(ended && starvedFor > copyCutWait || starvedFor > producerHangs):
+			// A copy that was started anew brings nothing either while the
+			// input sends: there is no keyframe to cut at.
+			p.escalate(ctx, "copy cannot cut segments from this source")
+			failures = 0
 		case ended:
 			p.recover(ctx, "relay ended")
+			failures = 0
 		case programEnding:
 			// Give the old producer time to reload the ended playlist
 			// and flush its last segment. A stuck drain needs a fresh
@@ -961,16 +970,20 @@ func (p *relayProducer) run(ctx context.Context) {
 			// has capacity, sharing one encode across viewers.
 			p.wantSteady(ctx, "damage")
 			p.escalate(ctx, "input damage: re-encoding conceals it")
-		case !p.copyFirst && copyMode && !escalated && (started || !mediaTimedCopy) && starvedFor > starveLimit && !h.silent():
+		case !p.copyFirst && copyMode && !escalated && !started && !mediaTimedCopy && starvedFor > starveLimit && !h.silent():
 			// Copy cannot cut where the source has no keyframe (lost, or a
 			// GOP far longer than the target). Re-encode, which cuts on its
-			// own keyframes. A running copy only gets here when its viewers
-			// have lost the picture anyway: any sooner, one late or missing
-			// keyframe would change the picture's format for good.
-			if !started {
-				p.wantSteady(ctx, "keyframe")
-			}
+			// own keyframes.
+			p.wantSteady(ctx, "keyframe")
 			p.escalate(ctx, "copy cannot cut segments from this source")
+		case started && starvedFor > starveLimit && !h.silent():
+			// The input sends and Ether's own producer brings nothing more:
+			// it hangs. Start it anew on the same input, copied as before.
+			if cold {
+				p.recover(ctx, "relay ended")
+			} else {
+				p.restartEncoder(ctx, "no segment while the input sends")
+			}
 		case since > limit:
 			switch {
 			case healthy && h.Failed:
@@ -1395,6 +1408,9 @@ func isBenignSegmentStderrLine(lower string) bool {
 	}
 }
 
+// refusedInputPause is how long inputs that did not open are left alone.
+const refusedInputPause = 15 * time.Second
+
 // backupRest lets an input that only stumbles ask backups that did not open once
 // in 15 seconds at most. An input that failed for good does not ask it.
 type backupRest struct{ until time.Time }
@@ -1404,7 +1420,7 @@ func (b *backupRest) ready(now time.Time) bool { return !now.Before(b.until) }
 func (b *backupRest) asked(now time.Time, switched bool) {
 	b.until = time.Time{}
 	if !switched {
-		b.until = now.Add(15 * time.Second)
+		b.until = now.Add(refusedInputPause)
 	}
 }
 
@@ -1452,17 +1468,17 @@ func (p *relayProducer) escalate(ctx context.Context, why string) {
 	}
 }
 
-func (p *relayProducer) restartProgram(ctx context.Context) {
+func (p *relayProducer) restartEncoder(ctx context.Context, why string) {
 	p.mu.Lock()
 	info, dec, cut := p.info, p.dec, p.cut
 	p.mu.Unlock()
-	p.log.Info("owned relay restarting live encoder", "reason", "program change")
+	p.log.Info("owned relay restarting live encoder", "reason", why)
 	p.tl.producerChanging()
 	sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := p.start(sctx, info, dec, cut, false, false); err != nil && ctx.Err() == nil {
-		p.log.Warn("owned relay program restart failed", Diagnose("relay_program_restart", err).LogAttrs()...)
-		p.recover(ctx, "program restart failed")
+		p.log.Warn("owned relay encoder restart failed", Diagnose("relay_program_restart", err).LogAttrs()...)
+		p.recover(ctx, "encoder restart failed")
 	}
 }
 
@@ -1510,7 +1526,11 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 	p.mu.Lock()
 	p.startedAt = time.Now()
 	p.mu.Unlock()
-	sleepCtx(ctx, time.Second)
+	pause := time.Second
+	if p.tl.silentFor() >= iptvStartMax {
+		pause = refusedInputPause
+	}
+	sleepCtx(ctx, pause)
 }
 
 func (s *Service) resolveSessionSource(ctx context.Context, ss *session, c Channel, src *StreamSource) (raw string, rawHdrs map[string]string, hdrs http.Header, err error) {

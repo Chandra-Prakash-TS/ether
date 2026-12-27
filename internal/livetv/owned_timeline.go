@@ -601,7 +601,7 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			t.recoverySince = time.Time{}
 		case t.recoverySince.IsZero() && !now.Before(t.lastAt.Add(t.nextDueLocked())):
 			t.recoverySince = now
-		case !t.recoverySince.IsZero() && now.Sub(t.recoverySince) >= iptvStartMax:
+		case !t.recoverySince.IsZero() && now.Sub(t.recoverySince) >= silentChannelEnd:
 			t.recoveryFailed = ownedStartError("timeout", context.DeadlineExceeded, nil)
 			t.err = t.recoveryFailed
 			t.wakeLocked()
@@ -632,10 +632,11 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			// Recheck at the playlist deadline before inserting another.
 			outputLate = elapsed >= t.target+250*time.Millisecond
 		}
-		if sending && t.slating == 0 && elapsed < lateSegmentTargets*t.target {
+		if sending && t.slating == 0 && elapsed < max(lateSegmentTargets*t.target, t.lastDur+t.target) {
 			// The provider is still sending, so the next segment is only
 			// late. A player waits for it. Slate changes the picture
 			// format twice, and some players never show a picture again.
+			// A segment longer than the target gives it more to play.
 			outputLate = false
 			inputFailed = inputFailed && !encoderOnly
 		}
@@ -649,6 +650,23 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 	if changed {
 		t.wakeLocked()
 	}
+}
+
+// silentChannelEnd is how long a channel that had a picture may go without one.
+// The reconnect screen stands meanwhile and the inputs are asked again and again.
+const silentChannelEnd = 5 * time.Minute
+
+// silentFor is how long the channel's next picture has been due.
+func (t *ownedTimeline) silentFor() time.Duration {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.recoverySince.IsZero() {
+		return 0
+	}
+	return t.now().Sub(t.recoverySince)
 }
 
 func (t *ownedTimeline) noteInputFailure() {

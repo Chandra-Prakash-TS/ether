@@ -174,7 +174,31 @@ func TestAPausedChannelGivesWay(t *testing.T) {
 					pause(second, 4*time.Second)
 					pause(third, 4*time.Second)
 				}
-				watch("fourth", 0)
+				fourth := watch("fourth", 0)
+
+				// Its provider falls silent. The reconnect screen keeps the
+				// channel, but not from somebody who needs the connection.
+				ss, err := s.getSession(t.Context(), fourth, viewer)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tl := newOwnedTimeline("silent", s.o.Logger, o.Now, 0, nil)
+				tl.recoverySince = o.Now()
+				ss.mu.Lock()
+				ss.owned = &ownedLease{tl: tl, release: ss.owned.close}
+				ss.mu.Unlock()
+				passed.Add(int64(8 * time.Second))
+				if _, err := tune("fifth", 1); !errors.Is(err, core.ErrStreamLimit) {
+					t.Errorf("somebody took the connection after 8 seconds of silence: %v", err)
+				}
+				if s.yieldPaused("provider", "", false) {
+					t.Error("another channel's recovery took the connection")
+				}
+				passed.Add(int64(4 * time.Second))
+				if err := piece(fourth); err != nil {
+					t.Errorf("a silent channel ended although nobody needs its place: %v", err)
+				}
+				watch("fifth", 1)
 				return
 			}
 

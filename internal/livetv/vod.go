@@ -989,7 +989,7 @@ func (v *VODIndexer) HasDirectSources() bool { return v.hasVOD() }
 // reserveVODForViewer takes the place of a paused channel when somebody needs it.
 func (s *Service) reserveVODForViewer(ctx context.Context, id string, limit int, background bool) (func(), error) {
 	release, err := s.reserveVODProvider(ctx, id, limit, background)
-	for !background && errors.Is(err, ErrProviderBusy) && ctx.Err() == nil && s.yieldPaused(id, "") {
+	for !background && errors.Is(err, ErrProviderBusy) && ctx.Err() == nil && s.yieldPaused(id, "", true) {
 		release, err = s.reserveVODProvider(ctx, id, limit, background)
 	}
 	return release, err

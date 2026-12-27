@@ -205,7 +205,14 @@ export function TitleTextControls({
   const title = { ...TITLE_TEXT_DEFAULT, ...layers?.titleText };
   const sectionLabel = t("Title when a logo is unavailable");
   const set = (patch: TitleText) =>
-    onChange(withLayerSection(layers, "titleText", { ...title, ...patch }));
+    onChange(
+      withLayerSection(layers, "titleText", {
+        ...title,
+        // A size of its own takes the title out of the logo's box.
+        ...("size" in patch ? { height: undefined } : {}),
+        ...patch,
+      }),
+    );
   const fractions = [
     { key: "size", label: t("Size") },
     { key: "lineHeight", label: t("Line height") },

@@ -94,7 +94,7 @@ func (s *Service) planWideLook(dst *image.RGBA, set landscapelook.Settings, c wi
 	if where == "" {
 		where = "left"
 	}
-	top := strings.HasPrefix(where, "top-")
+	top := set.LogoTop || strings.HasPrefix(where, "top-")
 	side := strings.TrimPrefix(where, "top-")
 	if err := s.fitWideLogo(l, c, top, side); err != nil {
 		return nil, err
@@ -397,7 +397,7 @@ func (s *Service) fitWideBadge(l *wideLook, c wideContent, top bool, side string
 	inX, inY := int(math.Round(l.set.BadgeX*float64(l.b.Dx()))), int(math.Round(l.set.BadgeY*float64(l.b.Dy())))
 	const apart = 25
 	x, y := l.px(wideMargin)+inX, l.px(42)+inY
-	if anchor == "logo" {
+	if l.set.BadgeByLogo {
 		anchor = "top-left"
 		if !l.logoRect.Empty() {
 			anchor = "bottom-" + side

@@ -126,17 +126,14 @@ export type LandscapeLook = {
   tintChroma?: number;
   badge?: "on" | "off";
   badgeShape?: "pill" | "chip";
-  badgeAnchor?:
-    | "top-left"
-    | "top-center"
-    | "top-right"
-    | "bottom-left"
-    | "bottom-center"
-    | "bottom-right"
-    | "logo";
+  badgeAnchor?: "top-left" | "top-right" | "bottom-left" | "bottom-right";
+  /** The badge stands at the logo instead of in its corner. */
+  badgeByLogo?: boolean;
   badgeScale?: number;
   badgeLabelScale?: number;
-  logoAnchor?: "left" | "center" | "right" | "top-left" | "top-center" | "top-right";
+  logoAnchor?: "left" | "center" | "right" | "top-left";
+  /** The logo stands in the top row, not the bottom one. */
+  logoTop?: boolean;
   logoScale?: number;
   logoWidth?: number;
   logoHeight?: number;
@@ -518,7 +515,7 @@ function marqueePresets(): StudioPreset[] {
     font: "bebasneue",
     uppercase: true,
     maxLines: 2,
-    size: 0.25,
+    size: 0.1427,
     lineHeight: 0.832,
     bottom: 0.28,
     shadow: 0.0053,

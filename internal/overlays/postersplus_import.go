@@ -675,7 +675,7 @@ func mapPostersPlusDesign(params map[string]string) postersPlusImport {
 				Anchor:    anchor,
 			}
 			style := defaultTitleTextStyle()
-			style.Size, style.Height, style.Bottom = .25, logoDefaultCapHeight, layers().Logo.Bottom
+			style.Height, style.Bottom = logoDefaultCapHeight, layers().Logo.Bottom
 			layers().TitleText = &style
 			m.row("Logo size and position", "ready", "")
 			if kind := m.get("logo_shadow", "off"); logoShadows[kind][0] > 0 {

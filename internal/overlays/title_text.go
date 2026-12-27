@@ -27,7 +27,8 @@ type TitleTextStyle struct {
 	Bottom     float64 `json:"bottom"`
 	Shadow     float64 `json:"shadow"`
 	// Height is the tallest the whole title may be. It then stands centred
-	// in the box of that height over Bottom, where a logo would.
+	// in the box of that height over Bottom, where a logo would, as large as
+	// fits it. Size says nothing then.
 	Height float64 `json:"height,omitempty"`
 }
 
@@ -57,7 +58,7 @@ func (v *TitleTextStyle) normalize() {
 
 func (v TitleTextStyle) valid() bool {
 	return (v.Font == "anton" || v.Font == "bebasneue" || labelFontKnown(v.Font)) &&
-		v.MaxLines >= 1 && v.MaxLines <= 4 && inRange(v.Size, .02, .25) && inRange(v.Height, 0, .5) &&
+		v.MaxLines >= 1 && v.MaxLines <= 4 && inRange(v.Size, .02, .2) && inRange(v.Height, 0, .5) &&
 		inRange(v.LineHeight, .7, 1.5) && inRange(v.Bottom, 0, .85) && inRange(v.Shadow, 0, .03)
 }
 
@@ -155,6 +156,10 @@ func wrapTitle(words []string, join string, face font.Face, width int) []string 
 	return append(lines, line)
 }
 
+// titleBoxType is the type size, against the height of its box, that one line
+// of capitals starts from.
+const titleBoxType = 1.103
+
 func renderTitleText(title string, style TitleTextStyle, bounds image.Rectangle) (*image.RGBA, error) {
 	if style.Uppercase {
 		title = strings.ToUpper(title)
@@ -169,6 +174,9 @@ func renderTitleText(title string, style TitleTextStyle, bounds image.Rectangle)
 	height := float64(bounds.Dy())
 	bottom := bounds.Max.Y - int(math.Round(height*style.Bottom))
 	maxSize := max(1, height*style.Size)
+	if style.Height > 0 {
+		maxSize = max(1, height*style.Height*titleBoxType)
+	}
 	size := maxSize
 	addedFitMargin := false
 	for {

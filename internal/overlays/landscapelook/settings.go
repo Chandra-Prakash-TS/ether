@@ -9,6 +9,10 @@ import (
 
 // Settings is a design's wide card. Zero values draw the standard card: the
 // logo bottom left, "Genre • Year • Score" bottom right, the badge top left.
+//
+// v0.4.2 refuses a design with a value it does not know in shade, badgeAnchor,
+// logoAnchor or detailsAlign, and skips fields it does not know. What came
+// after it has a field of its own, so that going back keeps the posters.
 type Settings struct {
 	// Artwork is the wide card's own kind of picture, "original" or
 	// "textless"; empty follows the poster's.
@@ -52,8 +56,11 @@ type Settings struct {
 	// BadgeOwnColor keeps the badge on the art's colour behind it when the
 	// shade is coloured; otherwise the badge takes the shade's.
 	BadgeOwnColor bool `json:"badgeOwnColor,omitempty"`
+	// BadgeByLogo stands the badge at the logo instead of in its corner.
+	BadgeByLogo bool `json:"badgeByLogo,omitempty"`
 
 	LogoAnchor string  `json:"logoAnchor,omitempty"`
+	LogoTop    bool    `json:"logoTop,omitempty"` // in the top row, not the bottom one
 	LogoScale  float64 `json:"logoScale,omitempty"`
 	LogoWidth  float64 `json:"logoWidth,omitempty"`
 	LogoHeight float64 `json:"logoHeight,omitempty"`
@@ -78,10 +85,10 @@ func (s Settings) Validate() error {
 		one(s.Artwork, "original", "textless"),
 		one(s.Shade, "off", "black", "colored"), one(s.TopShade, "off", "black", "colored"),
 		one(s.TintRegion, "whole", "bands"), one(s.TintStyle, "shade", "muted", "exact"),
-		one(s.Badge, "on", "off"), one(s.BadgeAnchor, append(sixPlaces, "logo")...),
+		one(s.Badge, "on", "off"), one(s.BadgeAnchor, "top-left", "top-right", "bottom-left", "bottom-right"),
 		one(s.BadgeStyle, "glass", "black", "silver", "gold"), one(s.BadgeShape, "pill", "chip"),
 		one(s.BadgeCase, "upper", "mixed"),
-		one(s.LogoAnchor, "left", "center", "right", "top-left", "top-center", "top-right"),
+		one(s.LogoAnchor, "left", "center", "right", "top-left"),
 		one(s.DetailsPos, sixPlaces...), one(s.DetailsAlign, "left", "center", "right"),
 		one(s.DetailsMark, "bullet", "pip"), one(s.ScoreMark, "bullet", "pip", "star", "bullet-star", "pip-star"),
 		between(s.ShadeReach, 0, 1), between(s.ShadeOpacity, 0, 1), between(s.TopShadeReach, 0, 1), between(s.TopShadeOpacity, 0, 1),

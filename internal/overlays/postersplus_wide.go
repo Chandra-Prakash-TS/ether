@@ -130,7 +130,8 @@ func (m *postersPlusMapper) mapWide(font string) (*landscapelook.Settings, *Info
 	look.Badge = "off"
 	if w.get("sash_mode", "") != "hidden" {
 		look.Badge = "on"
-		look.BadgeAnchor = place("badge_pos", "top-left", append(corners, "logo")...)
+		look.BadgeAnchor = place("badge_pos", "top-left", corners...)
+		look.BadgeByLogo = w.get("badge_pos", "") == "logo"
 		look.BadgeStyle = place("badge_style", "glass", "glass", "black", "silver", "gold")
 		look.BadgeShape = place("badge_shape", "pill", "pill", "chip")
 		if v := w.get("badge_case", "auto"); v == "upper" || v == "mixed" {
@@ -165,7 +166,8 @@ func (m *postersPlusMapper) mapWide(font string) (*landscapelook.Settings, *Info
 		m.row("Wide card: no badge", "ready", "")
 	}
 
-	look.LogoAnchor = place("logo_pos", "left", "left", "center", "right", "top-left", "top-center", "top-right")
+	logo := place("logo_pos", "left", "left", "center", "right", "top-left", "top-center", "top-right")
+	look.LogoAnchor, look.LogoTop = strings.CutPrefix(logo, "top-")
 	look.LogoScale = w.num("logo_scale", 1, .5, 1.5)
 
 	hidden := map[string]bool{"genre": w.flag("hide_genre", "false"), "year": w.flag("hide_year", "false"), "rating": w.flag("hide_rating", "false")}

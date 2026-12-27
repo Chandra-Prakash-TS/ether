@@ -194,7 +194,7 @@ func marqueePresets() []Preset {
 			Layers: &DesignLayers{
 				Font:        "inter",
 				Logo:        &LogoBox{MaxWidth: .75, MaxHeight: .25, Bottom: .28, Anchor: "center", CapHeight: .2267},
-				TitleText:   &TitleTextStyle{Font: "bebasneue", Uppercase: true, MaxLines: 2, Size: .25, LineHeight: .832, Bottom: .28, Shadow: .0053, Height: .2267},
+				TitleText:   &TitleTextStyle{Font: "bebasneue", Uppercase: true, MaxLines: 2, Size: .1427, LineHeight: .832, Bottom: .28, Shadow: .0053, Height: .2267},
 				TopShade:    &ShadeBand{Height: .4, Opacity: .86, Curve: 1},
 				BottomShade: &ShadeBand{Height: .5, Opacity: .88, Curve: 1.5},
 			},

@@ -92,7 +92,7 @@ func TestPostersPlusLinkForEitherShapeCarriesBoth(t *testing.T) {
 		t.Fatalf("link holds a poster and a wide card: %+v", both)
 	}
 	if look.Shade != "black" || look.ShadeReach != .38 || look.LogoScale != 1.3 || look.Artwork != "original" ||
-		look.LogoAnchor != "top-right" || strings.Join(look.Details, ",") != "genre,year" {
+		look.LogoAnchor != "right" || !look.LogoTop || strings.Join(look.Details, ",") != "genre,year" {
 		t.Fatalf("wide card = %+v", look)
 	}
 	if both.Design.Layers.BottomShade != nil {

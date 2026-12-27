@@ -30,10 +30,11 @@ func TestWideCardPartsNeverOverlap(t *testing.T) {
 		"one word":   {title: "Donaudampfschifffahrtsgesellschaftskapitän", genre: "Krimi", year: 2020},
 	}
 	for _, logo := range []string{"", "center", "right", "top-left", "top-center", "top-right"} {
-		for _, badge := range []string{"", "top-right", "bottom-left", "bottom-right", "logo"} {
+		for _, badge := range []string{"", "top-right", "bottom-left", "bottom-right", "by the logo"} {
 			for _, details := range []string{"", "bottom-left", "bottom-center", "bottom-right", "top-left", "top-right"} {
 				for name, c := range contents {
-					set := landscapelook.Settings{LogoAnchor: logo, BadgeAnchor: badge, DetailsPos: details, LogoScale: 1.5, DetailsScale: 1.4}
+					set := landscapelook.Settings{BadgeAnchor: badge, BadgeByLogo: badge == "by the logo", DetailsPos: details, LogoScale: 1.5, DetailsScale: 1.4}
+					set.LogoAnchor, set.LogoTop = strings.CutPrefix(logo, "top-")
 					l, err := s.planWideLook(art, set, c, nil)
 					if err != nil {
 						t.Fatal(err)

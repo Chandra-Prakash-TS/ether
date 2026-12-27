@@ -69,7 +69,7 @@ export const TITLE_TEXT_DEFAULT: Required<Omit<TitleText, "height">> = {
 
 export const TITLE_TEXT_LIMITS = {
   maxLines: [1, 4],
-  size: [0.02, 0.25],
+  size: [0.02, 0.2],
   lineHeight: [0.7, 1.5],
   bottom: [0, 0.85],
   shadow: [0, 0.03],

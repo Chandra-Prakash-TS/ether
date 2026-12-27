@@ -71,6 +71,7 @@ func (m *Manager) checkStartupStarvation(s *session, g *generation, b core.Recov
 	if !s.pickSearched && blocked >= pickSilentTime && now.Sub(lastByte) >= pickSilentTime && s.pickCanGiveWayLocked() {
 		s.pickSearched = true
 		s.mu.Unlock()
+		m.noteUnansweredRead(g, read) // the next start asks for it before it takes this copy
 		m.recoverStartup(s, g, b.Position, startupStallDeadline, failoverOpts{
 			reason: "the picked copy sends nothing", startup: true, followPlayer: true, quietFailure: true,
 			stillNeeded: func() bool { return s.current() == g && !m.startupHasOutput(s) },

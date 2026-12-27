@@ -970,7 +970,7 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 		s.serveRelayManifest(w, g, raw, res.Request.URL, body, hls)
 		return
 	}
-	if b, _ := body.Peek(min(body.Buffered(), 512)); root && !g.finite && textAnswer(b) != nil {
+	if b, _ := body.Peek(min(body.Buffered(), 512)); root && !g.finite && textAnswer(b, raw) != nil {
 		http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		return
 	}
@@ -1707,7 +1707,7 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 			return nil, context.DeadlineExceeded
 		}
 		if opening != "" && err == nil && res.StatusCode < 400 {
-			res.Body = &openingBody{ReadCloser: res.Body, door: door, key: opening, opened: time.Now(), data: time.Now()}
+			res.Body = &openingBody{ReadCloser: res.Body, door: door, key: opening, input: raw, opened: time.Now()}
 		} else if opening != "" && err == nil {
 			door.failed(opening, providerResponseError(res.StatusCode))
 		}

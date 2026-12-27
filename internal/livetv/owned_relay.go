@@ -1544,14 +1544,14 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 			return
 		}
 		if err := p.switchSource(ctx, ss, c, src, src.ID != cur.ID); err != nil {
-			if !errors.Is(err, context.Canceled) {
-				p.s.recordSourceHealth(c.ID, src, err, false)
-			}
 			var tune *TuneError
 			if errors.As(err, &tune) && tune.early {
+				// It was not asked, which says nothing against it.
 				if at := time.Now().Add(tune.RetryAfter); due.IsZero() || at.Before(due) {
 					due = at
 				}
+			} else if !errors.Is(err, context.Canceled) {
+				p.s.recordSourceHealth(c.ID, src, err, false)
 			}
 			p.log.Warn("owned relay source unavailable", append(Diagnose("relay_failover", err).LogAttrs(), "input", src.ID)...)
 			continue

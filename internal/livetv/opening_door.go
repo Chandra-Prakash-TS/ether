@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/logredact"
 )
 
 // An input is opened at its provider at most once in openingGap, and once
@@ -160,73 +164,128 @@ func (g *inputGrant) openingKey(raw string) string {
 	return key
 }
 
-// openingBody watches what an opening brings.
+// openingBody watches what an opening brings. The connection may be closed
+// while it is read.
 type openingBody struct {
 	io.ReadCloser
 	door   *openingDoor
 	key    string
+	input  string // its address
 	opened time.Time
-	data   time.Time // when media last came, or the answer
-	begun  bool
-	done   bool // it plays, or it is no stream that is opened again and again
-	ended  bool // by the provider, or it sent text
+
+	mu    sync.Mutex
+	head  []byte    // what came first, until it is known what it is
+	media bool      // it is no text and no blanks
+	data  time.Time // when something last came
+	over  bool      // nothing more can be learned: it plays, ended or refused
 }
 
 func (b *openingBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if b.done {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.over {
 		return n, err
 	}
 	now := time.Now()
-	if n > 0 && !b.begun {
-		b.begun = true
-		head := trimManifestHead(p[:n])
-		if len(head) == 0 || head[0] == '#' || head[0] == '<' || n > 1 && p[0] == 0x1f && p[1] == 0x8b {
-			// A playlist is read again all the time. An error page is no
-			// playlist and is refused where it is read (textAnswer).
-			b.done = textAnswer(p[:n]) == nil
-		} else if why := textAnswer(p[:n]); why != nil {
-			b.door.failed(b.key, why)
-			b.ended = true
-			return n, err
-		}
-	}
 	if n > 0 {
 		b.data = now
+		if !b.media {
+			b.head = append(b.head, p[:min(n, openingHead-len(b.head))]...)
+			b.look()
+		}
 	}
-	b.ended = b.ended || err != nil
-	if n > 0 && !b.ended && now.Sub(b.opened) >= openingPlays {
-		b.done = true
+	if b.media && n > 0 && now.Sub(b.opened) >= openingPlays {
+		b.plays()
 	}
-	if b.done {
-		b.door.plays(b.key)
-	}
+	b.over = b.over || err != nil
 	return n, err
 }
 
-// Close by a reader that has had enough says nothing against an input that has
-// not been silent.
-func (b *openingBody) Close() error {
-	if !b.done && !b.ended && time.Since(b.data) < time.Second {
-		b.door.plays(b.key)
+// look decides what the first bytes are.
+func (b *openingBody) look() {
+	head := trimManifestHead(b.head)
+	switch {
+	case len(head) < 8:
+		// Blanks, or too little to tell.
+	case bytes.HasPrefix(head, []byte("#EXTM3U")), bytes.HasPrefix(head, []byte("<MPD")), bytes.HasPrefix(head, []byte{0x1f, 0x8b}):
+		b.plays() // a list is read again all the time
+	case bytes.HasPrefix(head, []byte("<?xml")):
+		if bytes.Contains(head, []byte("<MPD")) {
+			b.plays()
+		}
+	default:
+		if why := textAnswer(b.head, b.input); why != nil {
+			b.door.failed(b.key, why)
+			b.over = true
+			return
+		}
+		b.media = true
 	}
+}
+
+func (b *openingBody) plays() {
+	b.over = true
+	b.head = nil
+	b.door.plays(b.key)
+}
+
+// Close by a reader that has had enough says nothing against an input whose
+// media flows. Where nothing had come yet the opening counts.
+func (b *openingBody) Close() error {
+	b.mu.Lock()
+	if !b.over && b.media && time.Since(b.data) < time.Second {
+		b.plays()
+	}
+	b.over = true
+	b.mu.Unlock()
 	return b.ReadCloser.Close()
 }
+
+// openingHead is how much of an answer is looked at.
+const openingHead = 1024
 
 // textAnswer is the refusal in an answer of plain text or a web page where a
 // stream or a playlist was asked for; nil for anything else. The first bytes
 // of a stream may look like text, so a very short head proves nothing, nor
-// does one that begins like a transport stream.
-func textAnswer(head []byte) error {
+// does one that begins like a transport stream or is no valid text.
+func textAnswer(head []byte, input string) error {
 	trimmed := trimManifestHead(head)
-	if len(head) < 8 || head[0] == 0x47 && len(head) <= tsPacket || bytes.HasPrefix(trimmed, []byte("#EXTM3U")) || bytes.HasPrefix(trimmed, []byte("<?xml")) || bytes.HasPrefix(trimmed, []byte("<MPD")) ||
-		len(trimmed) < 7 && len(trimmed) > 0 && (trimmed[0] == '#' || trimmed[0] == '<') ||
-		!strings.HasPrefix(http.DetectContentType(head), "text/") || len(trimmed) == 0 {
+	if len(trimmed) < 8 || head[0] == 0x47 && len(head) <= tsPacket ||
+		bytes.HasPrefix(trimmed, []byte("#EXTM3U")) || bytes.HasPrefix(trimmed, []byte("<?xml")) || bytes.HasPrefix(trimmed, []byte("<MPD")) ||
+		!utf8.Valid(head) && !utf8.Valid(head[:len(head)-1]) && !utf8.Valid(head[:len(head)-2]) && !utf8.Valid(head[:len(head)-3]) ||
+		!strings.HasPrefix(http.DetectContentType(head), "text/") {
 		return nil
 	}
-	words := strings.Join(strings.Fields(string(head[:min(len(head), 160)])), " ")
 	return &TuneError{Code: "provider_rate_limited", Stage: "upstream_headers", UpstreamStatus: http.StatusOK, cause: core.ErrNotAvailable,
-		ownerCause: fmt.Errorf("the provider answered with text instead of a stream: %q", words)}
+		ownerCause: fmt.Errorf("the provider answered with text instead of a stream: %q", providerWords(head, input))}
+}
+
+// providerWords is what a provider wrote, for the log. Reports carry logs, so
+// what names the account or an address is left out: everything the input's own
+// address holds, and every word with a digit, an @ or an address in it.
+func providerWords(text []byte, input string) string {
+	secret := map[string]bool{}
+	if u, err := url.Parse(input); err == nil {
+		parts := strings.Split(u.Path, "/")
+		for _, values := range u.Query() {
+			parts = append(parts, values...)
+		}
+		if password, ok := u.User.Password(); ok {
+			parts = append(parts, password)
+		}
+		for _, part := range append(parts, u.User.Username()) {
+			secret[strings.ToLower(part)] = true
+		}
+	}
+	words := strings.Fields(strings.ToValidUTF8(logredact.String(string(text[:min(len(text), 160)])), ""))
+	for i, word := range words {
+		bare := strings.ToLower(strings.TrimFunc(word, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }))
+		if secret[bare] || strings.ContainsAny(word, "0123456789@") || strings.Contains(word, "://") {
+			words[i] = "…"
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // refusedInText reports whether a start failed on such an answer.

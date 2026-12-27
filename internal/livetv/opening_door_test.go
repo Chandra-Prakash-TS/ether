@@ -3,9 +3,11 @@ package livetv
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -125,5 +127,99 @@ func TestTextAnswerIsARefusal(t *testing.T) {
 				t.Fatalf("%d openings in %s", n, time.Since(began))
 			}
 		})
+	}
+}
+
+// openAgain asks for an input at once each time an answer is over, as some
+// players do, and returns how often the provider was opened in a minute.
+func openAgain(t *testing.T, stays time.Duration, answer ...string) (opened int) {
+	synctest.Test(t, func(t *testing.T) {
+		var d openingDoor
+		for end := time.Now().Add(time.Minute); time.Now().Before(end); {
+			if d.enter(t.Context(), "c\x00one") != nil {
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+			opened++
+			r, w := io.Pipe()
+			b := &openingBody{ReadCloser: r, door: &d, key: "c\x00one", input: "http://panel.invalid/live/john/secretword/7.ts", opened: time.Now()}
+			go func() {
+				for _, part := range answer {
+					_, _ = w.Write([]byte(part))
+				}
+				if stays == 0 {
+					_ = w.Close()
+				}
+			}()
+			go io.Copy(io.Discard, b)
+			// The reader stands in Read when the connection is closed.
+			time.Sleep(stays)
+			synctest.Wait()
+			_ = b.Close()
+			_ = w.Close()
+			synctest.Wait()
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	return opened
+}
+
+func TestOnlyAPictureClearsTheOpenings(t *testing.T) {
+	media := "G\x40\x11\x10" + strings.Repeat("\xff", 400)
+	for _, tc := range []struct {
+		name   string
+		stays  time.Duration
+		answer []string
+		often  bool
+	}{
+		{"silent and left after half a second", time.Second / 2, nil, false},
+		{"nothing and closed", 0, nil, false},
+		{"blanks and closed", 0, []string{"\r\n", " \r\n        "}, false},
+		{"a text", 0, []string{"Too many", " connections"}, false},
+		{"a text and left at once", time.Second / 2, []string{"Too many connections"}, false},
+		{"an error page in XML", 0, []string{"<?xml version=\"1.0\"?><error>full</error>"}, false},
+		{"a little media and closed", 0, []string{media}, false},
+		{"media, and the viewer goes on to another channel", time.Second / 2, []string{media}, true},
+		{"a playlist", 0, []string{"#EXT", "M3U\n#EXTINF:2,\n1.ts\n"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if n := openAgain(t, tc.stays, tc.answer...); n > 8 != tc.often {
+				t.Fatalf("%d openings in a minute", n)
+			}
+		})
+	}
+}
+
+func TestTextAnswerAndItsWords(t *testing.T) {
+	const input = "http://panel.invalid/live/john/secretword/7.ts?pin=blue"
+	for _, stream := range []string{
+		"\xff\xf1\x50\x80\x2e\x7f\xfc\x21", // ADTS
+		"\xff\xf1PLAINLETTERS",
+		"\xff\xfb\x90dINFOINFO", // MP3
+		"G@@@@@@@@@@@",
+		"#EXTM3U\n#EXTINF:2,\n",
+		"\r\n",
+		"",
+	} {
+		if err := textAnswer([]byte(stream), input); err != nil {
+			t.Errorf("%q is taken for a refusal", stream)
+		}
+	}
+	err := textAnswer([]byte("Hello John, blue line http://panel.invalid/x mail@john.invalid 10.1.2.3: Zu viele Verbindungen für secretword token=abcdef"), input)
+	if err == nil {
+		t.Fatal("no refusal")
+	}
+	var tune *TuneError
+	if !errors.As(err, &tune) {
+		t.Fatal(err)
+	}
+	words := fmt.Sprint(tune.LogAttrs())
+	for _, secret := range []string{"John", "john", "blue", "panel", "mail", "10.1", "secretword", "abcdef"} {
+		if strings.Contains(words, secret) {
+			t.Errorf("%q is in the log: %s", secret, words)
+		}
+	}
+	if !strings.Contains(words, "viele Verbindungen") {
+		t.Errorf("the provider's words are gone: %s", words)
 	}
 }

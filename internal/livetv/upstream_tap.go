@@ -1747,7 +1747,7 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 	// reserve can index and splice; anything else is relayed as before.
 	ts := !g.finite && tsPrefixWithType(body, ctype)
 	if b, _ := body.Peek(min(body.Buffered(), 512)); !ts && !g.finite {
-		if t.openErr = textAnswer(b); t.openErr != nil {
+		if t.openErr = textAnswer(b, raw); t.openErr != nil {
 			idle.Stop()
 			closer.Close()
 			t.close(nil)

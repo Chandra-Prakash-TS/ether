@@ -51,7 +51,10 @@ const (
 	tsHeldStep = 250 * time.Millisecond
 	// tsNoPicture is how long a new connection may go on without the start of a
 	// picture before it is entered with its sound.
-	tsNoPicture  = time.Second
+	tsNoPicture = time.Second
+	// tsNearby is how far a time may be from the newest sound or picture and
+	// still say something about the stream. Half a wrap away, past is future.
+	tsNearby     = 10 * tsClockHz
 	tsSeekLimit  = 24 << 20      // give up waiting for a keyframe after this much
 	tsPCRMaxStep = 2 * tsClockHz // a larger PCR step is a discontinuity, not playtime
 	// tsSameClock is how close two connections' clocks must be to count as
@@ -97,7 +100,8 @@ type tsSplicer struct {
 	pmtPID, pcrPID, videoPID int
 	videoType                byte
 	pesPIDs                  map[int]bool
-	pat, pmt                 [][]byte // latest PAT/PMT section packets
+	textPIDs                 map[int]bool // of those, neither sound nor picture
+	pat, pmt                 [][]byte     // latest PAT/PMT section packets
 	patSection, pmtSection   tsSection
 	pmtSig                   string // version and streams of the current PMT
 	format                   int    // bumped whenever pmtSig changes
@@ -121,6 +125,8 @@ type tsSplicer struct {
 	dropPES   map[int]bool  // dropping the rest of a PES that failed the guard
 	lastDTS   map[int]int64 // last committed PES DTS (or PTS) per PID, output timeline
 	lastStep  map[int]int64 // last positive DTS step per PID
+	newest    int64         // DTS of the last committed sound or picture, output timeline; -1 none
+	behind    int64         // where the timeline goes on after a reconnect, from sound and picture; -1 none
 	maxPTS    int64         // highest committed video PTS, output timeline; -1 none
 	rebasePTS bool          // first video PTS committed after a splice starts a new high-water mark
 	frameDur  int64         // estimated video frame duration, 90 kHz
@@ -155,7 +161,7 @@ type tsSplicer struct {
 func newTSSplicer() *tsSplicer {
 	return &tsSplicer{pmtPID: tsNoPID, pcrPID: tsNoPID, videoPID: tsNoPID, pesPIDs: map[int]bool{},
 		ccOff: map[int]byte{}, lastCC: map[int]byte{}, guard: map[int]int64{}, dropPES: map[int]bool{},
-		lastDTS: map[int]int64{}, lastStep: map[int]int64{}, maxPTS: -1, lastPCR: -1, lastPAT: -1, frameDur: 3600,
+		lastDTS: map[int]int64{}, lastStep: map[int]int64{}, newest: -1, behind: -1, maxPTS: -1, lastPCR: -1, lastPAT: -1, frameDur: 3600,
 		inputCC: map[int]byte{}, lastKey: -1, prevVideo: tsNoPID}
 }
 
@@ -177,6 +183,9 @@ func looksTS(b []byte) bool {
 // short) is dropped. dedupe says whether readers can afford to wait for
 // re-sent content to pass rather than see it again.
 func (s *tsSplicer) reconnect(dedupe bool) {
+	if !s.seeking {
+		s.forgetOld()
+	}
 	s.dedupe = dedupe
 	s.pend = s.pend[:0]
 	s.held, s.heldFor, s.pieceAt = s.held[:0], 0, 0
@@ -197,6 +206,32 @@ func (s *tsSplicer) reconnect(dedupe bool) {
 	s.dropPES = map[int]bool{}
 	s.inputCC = map[int]byte{}
 	s.lastKey = -1
+}
+
+// forgetOld drops the times that are far from the store's newest, and notes where
+// the timeline goes on. Text has times of its own.
+func (s *tsSplicer) forgetOld() {
+	s.behind = -1
+	if s.newest < 0 {
+		return
+	}
+	far := func(v int64) bool {
+		d := (v - s.newest + tsWrap) % tsWrap
+		return min(d, tsWrap-d) > tsNearby
+	}
+	for p, last := range s.lastDTS {
+		if far(last) {
+			delete(s.lastDTS, p)
+			delete(s.lastStep, p)
+			continue
+		}
+		if end := (last + s.stepOf(p)) % tsWrap; !s.textPIDs[p] && (s.behind < 0 || (end-s.behind+tsWrap)%tsWrap < tsWrap/2) {
+			s.behind = end
+		}
+	}
+	if s.haveOrig && far((s.lastOrig+s.lastVideoOff)%tsWrap) {
+		s.haveOrig, s.maxPTS = false, -1
+	}
 }
 
 // arrive tells when the bytes of the next feed came.
@@ -394,7 +429,7 @@ func (s *tsSplicer) packet(in []byte, queue func([]byte, bool)) {
 		s.seeking, s.tsOff = false, 0
 		// Raw timestamps may start a different timeline. A later splice can
 		// only anchor against timestamps committed from here on.
-		s.maxPTS, s.haveOrig = -1, false
+		s.maxPTS, s.haveOrig, s.newest, s.behind = -1, false, -1, -1
 		clear(s.lastDTS)
 		clear(s.lastStep)
 		clear(s.guard)
@@ -608,7 +643,7 @@ func (s *tsSplicer) parsePMT(b []byte) bool {
 		return false
 	}
 	video, vtype := tsNoPID, byte(0)
-	pes := map[int]bool{}
+	pes, text := map[int]bool{}, map[int]bool{}
 	for i := start; i < len(b); {
 		if len(b)-i < 5 {
 			return false
@@ -621,13 +656,16 @@ func (s *tsSplicer) parsePMT(b []byte) bool {
 			return false
 		}
 		pes[ep] = true
+		if tsTextType(st, b[i+5:next]) {
+			text[ep] = true
+		}
 		if video == tsNoPID && tsVideoType(st) {
 			video, vtype = ep, st
 		}
 		i = next
 	}
 	s.pcrPID = int(b[8]&0x1f)<<8 | int(b[9])
-	s.pesPIDs = pes
+	s.pesPIDs, s.textPIDs = pes, text
 	s.videoPID, s.videoType = video, vtype
 	// A changed program (codec, PIDs, version) starts a new format.
 	if sig := string(b[5:6]) + string(b[start:]); sig != s.pmtSig {
@@ -649,6 +687,24 @@ func tsDescriptors(b []byte) bool {
 		b = b[2+int(b[1]):]
 	}
 	return true
+}
+
+// tsTextType reports a stream that is neither sound nor picture: private data
+// with a teletext or subtitle descriptor, sections, metadata, splice points,
+// Blu-ray subtitles.
+func tsTextType(t byte, descriptors []byte) bool {
+	switch t {
+	case 0x05, 0x15, 0x86, 0x90, 0x92:
+		return true
+	case 0x06:
+		for d := descriptors; len(d) >= 2; d = d[2+int(d[1]):] {
+			switch d[0] {
+			case 0x45, 0x46, 0x56, 0x59:
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func tsVideoType(t byte) bool {
@@ -757,7 +813,7 @@ func writePCR(b []byte, v int64) {
 // anchor sets the new epoch's offset from its first packet, id's, so a keyframe
 // displays one frame after the last committed picture and decodes after the
 // last committed frame. Where the sound went on without the picture, or the
-// epoch starts with it, it also comes after everything else. It reports false
+// epoch starts with it, it also comes after all sound. It reports false
 // when the packet carries no timestamp to anchor on.
 func (s *tsSplicer) anchor(pkt []byte, pl, id int) bool {
 	pts, dts := pesTimes(pkt, pl)
@@ -781,10 +837,8 @@ func (s *tsSplicer) anchor(pkt []byte, pl, id int) bool {
 			after(s.maxPTS+s.frameDur, readTS(pkt[pts:]))
 		}
 	}
-	if s.loose || id != s.videoPID {
-		for p, last := range s.lastDTS {
-			after(last+s.stepOf(p), readTS(pkt[dts:]))
-		}
+	if s.behind >= 0 && (s.loose || id != s.videoPID || !s.haveOrig) {
+		after(s.behind, readTS(pkt[dts:]))
 	}
 	s.tsOff = off
 	return true
@@ -906,6 +960,9 @@ func (s *tsSplicer) observe(pkt []byte, video bool) {
 		}
 	}
 	s.lastDTS[id] = v
+	if video || !s.textPIDs[id] {
+		s.newest = v
+	}
 	if video {
 		p := readTS(pkt[pts:])
 		if s.rebasePTS || !s.haveOrig || id != s.lastVideo || (p-s.maxPTS+tsWrap)%tsWrap < tsWrap/2 {

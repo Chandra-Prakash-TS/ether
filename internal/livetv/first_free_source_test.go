@@ -29,7 +29,7 @@ func TestATuneTakesTheFirstFreeSource(t *testing.T) {
 		t.Run(fmt.Sprintf("steady=%t", steady), func(t *testing.T) {
 			setup := func(t *testing.T, wait time.Duration, full string) (*Service, Channel, map[string]func()) {
 				client := &http.Client{Transport: lifecycleTransport(func(r *http.Request) (*http.Response, error) {
-					body := "transport stream fixture"
+					body := "transport\x00stream fixture"
 					h := http.Header{}
 					if steady {
 						h.Set("Content-Type", "application/vnd.apple.mpegurl")

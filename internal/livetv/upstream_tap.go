@@ -1746,6 +1746,14 @@ func (s *Service) openTap(t *upstreamTap, g *inputGrant, raw string, hdr http.He
 	// its initial DATA frame) decide whether this is a transport stream the
 	// reserve can index and splice; anything else is relayed as before.
 	ts := !g.finite && tsPrefixWithType(body, ctype)
+	if b, _ := body.Peek(min(body.Buffered(), 512)); !ts && !g.finite {
+		if t.openErr = textAnswer(b); t.openErr != nil {
+			idle.Stop()
+			closer.Close()
+			t.close(nil)
+			return
+		}
+	}
 	if !g.finite {
 		closer = t.trackMediaClose(closer)
 		openingBody = closer
@@ -2642,6 +2650,9 @@ func (s *Service) reconnectTap(t *upstreamTap, raw string, cause error, decision
 					"silence", decision.silence, "threshold", decision.threshold, "minDepth", decision.minDepth)
 			}
 			return body, nil
+		}
+		if waitForOpening(ctx, err) {
+			continue
 		}
 		if ctx.Err() != nil {
 			return nil, io.EOF

@@ -195,7 +195,7 @@ func TestFFmpegArgvCarriesNoProviderURLOrHeaders(t *testing.T) {
 		}
 		hits.Add(1)
 		w.Header().Set("Content-Type", "video/mp2t")
-		io.WriteString(w, "TS-FIXTURE")
+		io.WriteString(w, "TS\x00FIXTURE")
 	}))
 	defer up.Close()
 	dir := t.TempDir()
@@ -288,7 +288,7 @@ func TestFFmpegArgvCarriesNoProviderURLOrHeaders(t *testing.T) {
 		t.Fatalf("tools did not read the authenticated upstream: %q hits=%d", bodies, hits.Load())
 	}
 	for _, body := range bodies {
-		if body != "200 TS-FIXTURE" {
+		if body != "200 TS\x00FIXTURE" {
 			t.Fatalf("tool read unexpected relay content: %q", bodies)
 		}
 	}

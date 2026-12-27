@@ -1538,6 +1538,7 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 		candidates = append([]StreamSource{cur}, candidates[:len(candidates)-1]...)
 	}
 	p.log.Warn("owned relay recovering", "reason", why, "input", cur.ID, "candidates", len(candidates))
+	var due time.Time // when an input may be opened again
 	for _, src := range candidates {
 		if ctx.Err() != nil {
 			return
@@ -1545,6 +1546,12 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 		if err := p.switchSource(ctx, ss, c, src, src.ID != cur.ID); err != nil {
 			if !errors.Is(err, context.Canceled) {
 				p.s.recordSourceHealth(c.ID, src, err, false)
+			}
+			var tune *TuneError
+			if errors.As(err, &tune) && tune.early {
+				if at := time.Now().Add(tune.RetryAfter); due.IsZero() || at.Before(due) {
+					due = at
+				}
 			}
 			p.log.Warn("owned relay source unavailable", append(Diagnose("relay_failover", err).LogAttrs(), "input", src.ID)...)
 			continue
@@ -1560,11 +1567,7 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 	p.mu.Lock()
 	p.startedAt = time.Now()
 	p.mu.Unlock()
-	pause := time.Second
-	if p.tl.silentFor() >= iptvStartMax {
-		pause = refusedInputPause
-	}
-	sleepCtx(ctx, pause)
+	sleepCtx(ctx, max(time.Second, time.Until(due)))
 }
 
 func (s *Service) resolveSessionSource(ctx context.Context, ss *session, c Channel, src *StreamSource) (raw string, rawHdrs map[string]string, hdrs http.Header, err error) {

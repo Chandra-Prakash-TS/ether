@@ -106,7 +106,7 @@ func TestStalledPrimaryLeavesBudgetForBackupAndUsesSelectedRelayInput(t *testing
 			}
 			return nil, context.DeadlineExceeded
 		}
-		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("transport stream fixture")), Request: r}, nil
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("transport\x00stream fixture")), Request: r}, nil
 	})}
 	tc := &fakeTranscoder{}
 	s := testService(t, Options{HTTPClient: client, Transcoder: tc})
@@ -130,7 +130,7 @@ func TestStalledPrimaryLeavesBudgetForBackupAndUsesSelectedRelayInput(t *testing
 	}
 	body, _ := io.ReadAll(res.Body)
 	res.Body.Close()
-	if string(body) != "transport stream fixture" {
+	if string(body) != "transport\x00stream fixture" {
 		t.Fatalf("relay served %q", body)
 	}
 	s.Stop(context.Background(), info.ID, u)

@@ -117,7 +117,7 @@ func exerciseProviderLoginHTTPFailover(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "video/mp2t")
 		for {
-			if _, err := w.Write([]byte("shared-provider-media")); err != nil {
+			if _, err := w.Write([]byte("shared\x00provider-media")); err != nil {
 				return
 			}
 			w.(http.Flusher).Flush()
@@ -148,7 +148,7 @@ func exerciseProviderLoginHTTPFailover(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	body, _, err := s.sniffInput(ctx, ss, 8)
-	if err != nil || string(body) != "shared-p" {
+	if err != nil || string(body) != "shared\x00p" {
 		t.Fatalf("HTTP login failover: %q %v", body, err)
 	}
 	if g := s.sessionGrant(ss); g == nil || g.provider.provider.LoginID != "second" {

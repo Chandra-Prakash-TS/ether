@@ -1070,7 +1070,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 	}
 	var full []fullInput
 	var admitted *fullInput
-	waited := false
+	waited, refused := false, 0
 	// An input that sent without a keyframe Ether can see and left the turn to others.
 	var unseen *StreamSource
 	lastTried := false
@@ -1119,10 +1119,10 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			}
 			// The inputs behind it don't work, so it is the last one after all.
 			// It gets this one turn more, however that ends.
-			again := *unseen
+			turn := *unseen
 			unseen, lastTried = nil, true
-			candidates = append(candidates, again)
-			failures = slices.DeleteFunc(failures, func(f TuneInputFailure) bool { return f.Input == again.ID })
+			candidates = append(candidates, turn)
+			failures = slices.DeleteFunc(failures, func(f TuneInputFailure) bool { return f.Input == turn.ID })
 			remaining = iptvProbeBudget
 		}
 		src := candidates[index]
@@ -1256,8 +1256,17 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			log.Info("live silent source deferred", "reason", "trying other candidates before silent fallback")
 			continue
 		}
+		if refusedInText(err) && unseen == nil && refused < openingBurst && remaining > openingGap && ctx.Err() == nil {
+			// The account is full, often only until the place of the channel
+			// watched before is free. Ask again after the other inputs, unless
+			// one of them sends.
+			refused++
+			candidates = append(candidates, candidates[index])
+			log.Info("live source refused the stream in plain text; asking again", Diagnose("source_start", err).LogAttrs()...)
+			continue
+		}
 		attempt := Diagnose("source_start", err)
-		if opened == nil && !errors.Is(err, ErrProviderBusy) {
+		if opened == nil && !attempt.early && !errors.Is(err, ErrProviderBusy) {
 			opened = attempt
 		}
 		ours := known && h.sending() && endedByOurLimit(attempt, only)
@@ -1266,7 +1275,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		}
 		last = attempt
 		failures = append(failures, inputFailure(src.ID, last))
-		if !ours && !errors.Is(ctx.Err(), context.Canceled) {
+		if !ours && !attempt.early && !errors.Is(ctx.Err(), context.Canceled) {
 			s.recordSourceHealth(c.ID, src, err, false)
 		}
 		health := s.sourceStatus(c.ID, src)

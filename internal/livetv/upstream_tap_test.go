@@ -38,7 +38,7 @@ func TestOneProviderConnectionPerChannel(t *testing.T) {
 		total.Add(1)
 		w.Header().Set("Content-Type", "video/mp2t")
 		for i := 0; ; i++ {
-			if _, err := fmt.Fprintf(w, "PKT%05d", i); err != nil {
+			if _, err := fmt.Fprintf(w, "PKT\x00%04d", i); err != nil {
 				return
 			}
 			w.(http.Flusher).Flush()
@@ -90,7 +90,7 @@ func TestOneProviderConnectionPerChannel(t *testing.T) {
 		head := make([]byte, 8)
 		_, err = io.ReadFull(res.Body, head)
 		res.Body.Close()
-		if err != nil || string(head) != "PKT00000" {
+		if err != nil || string(head) != "PKT\x000000" {
 			t.Fatalf("reader started at %q: %v", head, err)
 		}
 	}

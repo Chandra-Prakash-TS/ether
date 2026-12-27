@@ -44,6 +44,7 @@ type TuneError struct {
 	Stage          string
 	UpstreamStatus int
 	RetryAfter     time.Duration
+	early          bool // the provider was not asked (opening_door.go)
 	cause          error
 	ownerCause     error
 }

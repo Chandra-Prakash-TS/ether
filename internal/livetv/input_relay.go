@@ -59,6 +59,7 @@ var (
 
 type inputRelay struct {
 	taps       tapRegistry // shared provider connections (upstream_tap.go)
+	door       openingDoor // how often each input is opened (opening_door.go)
 	mu         sync.Mutex
 	host       string // 127.0.0.1:port; "" until first use
 	srv        *http.Server
@@ -969,6 +970,10 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 		s.serveRelayManifest(w, g, raw, res.Request.URL, body, hls)
 		return
 	}
+	if b, _ := body.Peek(min(body.Buffered(), 512)); root && !g.finite && textAnswer(b) != nil {
+		http.Error(w, "upstream unavailable", http.StatusBadGateway)
+		return
+	}
 	if h := g.hlsIfAny(); h != nil {
 		h.servedSegment(raw)
 	}
@@ -1661,6 +1666,13 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 				req.Header.Set(name, v)
 			}
 		}
+		door, opening := &s.inputRelay.door, ""
+		if !segment && g.opens(raw) {
+			opening = g.openingKey(raw)
+			if err := door.enter(ctx, opening); err != nil {
+				return nil, err
+			}
+		}
 		if !segment && !g.reserveUpstreamAttempt(ctx) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -1693,6 +1705,11 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 				res.Body.Close()
 			}
 			return nil, context.DeadlineExceeded
+		}
+		if opening != "" && err == nil && res.StatusCode < 400 {
+			res.Body = &openingBody{ReadCloser: res.Body, door: door, key: opening, opened: time.Now(), data: time.Now()}
+		} else if opening != "" && err == nil {
+			door.failed(opening, providerResponseError(res.StatusCode))
 		}
 		if err == nil && res.StatusCode < 500 && res.StatusCode != 429 {
 			return res, nil

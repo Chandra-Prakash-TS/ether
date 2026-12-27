@@ -1540,6 +1540,14 @@ func (m MediaInfo) HasPlayableMedia() bool {
 	return false
 }
 
+// UnknownDolbyVision reports Dolby Vision whose profile nobody has read. Radarr and Sonarr
+// never name it, and without it one can't tell which devices show the picture, nor convert
+// it: a play reads the file itself.
+func (m MediaInfo) UnknownDolbyVision() bool {
+	v := m.Video()
+	return v != nil && v.DolbyVision && v.DolbyVisionProfile == 0
+}
+
 func (m MediaInfo) Video() *StreamInfo {
 	for i := range m.Streams {
 		if m.Streams[i].Type == "video" {

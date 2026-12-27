@@ -2194,7 +2194,7 @@ func (r *Runner) ProbeDeferredRelease(ctx context.Context, rel core.Release, pla
 	}
 	if f.ArrManaged() {
 		info, ok := r.svc.ReleaseMediaInfo(ctx, rel)
-		return info, ok, nil
+		return info, ok && !info.UnknownDolbyVision(), nil
 	}
 	_, root, f, err := r.svc.playbackFilePath(ctx, fileID)
 	if err != nil {

@@ -178,3 +178,53 @@ func TestConnectionsReadAChangedSchemaInTurn(t *testing.T) {
 		t.Errorf("%d changes counted for none", now-before)
 	}
 }
+
+// The others are told of a change before its commit. Whoever reads the schema in between
+// has read the old one, and is not up to date.
+func TestASchemaReadBeforeTheCommitIsTheOldOne(t *testing.T) {
+	ctx := t.Context()
+	db, gate, _ := openHoldDB(t)
+	pool := sqlitePoolOf(db)
+	conn, err := pool.take(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pool.put(conn, true) }()
+	looks := func() bool {
+		conn.lookAtSchema(ctx)
+		return conn.schemaRead()
+	}
+	if !looks() {
+		t.Fatal("nothing has changed, and it is not up to date")
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE another(x)`); err != nil {
+		t.Fatal(err)
+	}
+	version, ok := conn.schemaVersion(ctx)
+	if !ok {
+		t.Fatal("no number")
+	}
+	// What Commit does first (changedSchema).
+	gate.schemaVersion.Store(version + 1)
+	gate.schemaCount.Add(1)
+	if looks() {
+		t.Error("up to date with the schema from before the commit")
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if !looks() {
+		t.Error("not up to date after the commit")
+	}
+	// A commit that fails leaves the old one.
+	gate.schemaCount.Add(1)
+	gate.schemaVersion.Store(0)
+	if !looks() {
+		t.Error("not up to date after a commit that failed")
+	}
+}

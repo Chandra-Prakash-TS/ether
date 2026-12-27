@@ -120,6 +120,7 @@ func openSQLiteConnector(connector *sqlitePoolConnector, connections int) *sql.D
 	if gate := gateFor(dsn); gate != nil && !readOnly {
 		// database/sql does not limit the checkouts: a checkout is not a
 		// connection until it runs something, and connections bounds those.
+		gate.schemaVersion.Store(0) // It can be another file at this place, with a lower one.
 		connector.conns = newSQLiteConns(connector.open, gate, connections)
 		db := sql.OpenDB(connector)
 		key := weak.Make(db)
@@ -465,6 +466,7 @@ func (p *sqliteConns) beginOpening(w *connWaiter, entry *list.Element, first fun
 			p.coming--
 			p.takeWaiter(entry).ready <- conn
 			p.mu.Unlock()
+			p.gate.kickReclaim() // While it opened it read the schema, see below.
 			return
 		}
 		conn.coming = true // until put has it

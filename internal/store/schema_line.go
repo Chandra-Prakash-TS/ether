@@ -192,7 +192,12 @@ func (c *sqliteConn) lookAtSchema(ctx context.Context) {
 		return
 	}
 	defer rows.Close()
-	if err := rows.Next(make([]driver.Value, 1)); err == nil || err == io.EOF {
+	if err := rows.Next(make([]driver.Value, 1)); err != nil && err != io.EOF {
+		return
+	}
+	// The count rises before the commit. Whoever had stood in the line too long, and read
+	// beside it, can have read the old schema still.
+	if version, ok := c.schemaVersion(ctx); ok && version >= c.gate.schemaVersion.Load() {
 		c.schemaSeen = seen
 	}
 }

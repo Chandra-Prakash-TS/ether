@@ -143,6 +143,7 @@ newznab.searchFlight.done lane Independent Keep search and recent-answer keys.
 newznab.sqliteBudgetWrites.idle quota Shared daily request accounting.
 overlays.posterCache.decoding outside Poster decoding runs only during artwork rendering.
 resolver.QualitySyncer.sem outside No acquisition, health race, refill or background discovery.
+resolver.RankedWindowConfig.Wake outside It wakes only the one source search it belongs to; no other work waits on it.
 resolver.Service.bookkeepingIdle outside No acquisition, health race, refill or background discovery.
 resolver.Service.refills outside No acquisition, health race, refill or background discovery.
 resolver.Service.releaseTitleIdle outside No acquisition, health race, refill or background discovery.

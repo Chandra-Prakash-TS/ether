@@ -223,7 +223,8 @@ func showAiredBackfill(ctx context.Context, tx *sql.Tx, cursor string, pg bool) 
 	if pg {
 		_, err = tx.ExecContext(ctx, `SELECT catalog_show_aired_refresh(ARRAY(SELECT key FROM catalog_titles WHERE key>? AND key<=? AND type='show' ORDER BY key))`, after, last)
 	} else {
-		_, err = tx.ExecContext(ctx, `INSERT INTO catalog_show_aired(key,aired_at) SELECT key,aired_at FROM catalog_show_aired_source WHERE key>? AND key<=?
+		_, err = tx.ExecContext(ctx, `INSERT INTO catalog_show_aired(key,aired_at) SELECT key,aired_at FROM catalog_show_aired_source WHERE key IN (
+			SELECT key FROM catalog_titles`+store.ByRowid(ctx)+` WHERE key>? AND key<=? AND type='show')
 			ON CONFLICT(key) DO UPDATE SET aired_at=excluded.aired_at WHERE catalog_show_aired.aired_at IS NOT excluded.aired_at`, after, last)
 	}
 	if err != nil {

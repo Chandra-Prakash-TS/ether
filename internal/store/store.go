@@ -291,9 +291,7 @@ func RegisterSQLiteChunks(component string, version int, chunk func(context.Cont
 			if chunk == nil || m.sqliteChunk != nil || m.sqliteApply != nil {
 				panic("store: invalid SQLite chunk registration")
 			}
-			m.sqliteChunk = func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
-				return chunk(context.WithValue(ctx, sqliteChunkKey{}, true), tx, cursor)
-			}
+			m.sqliteChunk = chunk
 			return
 		}
 	}

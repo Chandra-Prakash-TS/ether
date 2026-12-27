@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -22,13 +23,14 @@ const packedCatalogTitle = `tmdb_id>0 AND (type='movie' AND key=1000000000000000
 
 // packedTitlesAfter reads the next keys of packed titles. SQLite is told to walk the
 // table: its two kinds look like two short searches to a planner with statistics of a
-// smaller library, which then sorts all titles for each batch.
+// smaller library, which then sorts all titles for each batch. The end of the series'
+// keys keeps the last batch, which finds too few, out of the seasons and episodes.
 func packedTitlesAfter(d store.Dialect) string {
 	walk := " NOT INDEXED"
 	if d == store.Postgres {
 		walk = ""
 	}
-	return `SELECT key FROM catalog_titles` + walk + ` WHERE key>? AND ` + packedCatalogTitle + ` ORDER BY key LIMIT ?`
+	return `SELECT key FROM catalog_titles` + walk + ` WHERE key>? AND key<` + strconv.FormatInt(showKeyEnd, 10) + ` AND ` + packedCatalogTitle + ` ORDER BY key LIMIT ?`
 }
 
 func packedWriteKeys(titles []core.Title) []core.RatingKey {

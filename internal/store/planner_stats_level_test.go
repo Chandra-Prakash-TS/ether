@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 )
 
 // levelTestDB is a table with an old index and one that was built when it had 28 times as
@@ -209,37 +208,5 @@ func TestNextKeyRangeNamesTheOrder(t *testing.T) {
 	}
 	if named, err := KeyOrder(chunk, tx, "grown", "year"); err != nil || named != "" {
 		t.Errorf("an index that is not unique is named: %q (%v)", named, err)
-	}
-}
-
-// chunksOf runs chunks that hold on for held(rows) until rows are done.
-func chunksOf(pace *chunkPace, rows, ceiling int, held func(rows int) time.Duration) (chunks int, longest time.Duration) {
-	ctx := withChunkPace(context.Background(), pace)
-	for rows > 0 && chunks < 100000 {
-		n := ChunkRows(ctx, ceiling)
-		h := held(n)
-		pace.observe(h)
-		longest = max(longest, h)
-		rows -= n
-		chunks++
-	}
-	return chunks, longest
-}
-
-func TestChunksDoNotShrinkForWhatTheirRowsDoNotCost(t *testing.T) {
-	const row = 100 * time.Microsecond
-	plain, _ := chunksOf(&chunkPace{}, 200_000, 2000, func(n int) time.Duration { return time.Duration(n) * row })
-	fixed, longest := chunksOf(&chunkPace{}, 200_000, 2000, func(n int) time.Duration { return 800*time.Millisecond + time.Duration(n)*row })
-	if fixed > 2*plain {
-		t.Errorf("%d chunks when each costs 0.8 s whatever its size, %d without that", fixed, plain)
-	}
-	if longest > 800*time.Millisecond+2*chunkTarget {
-		t.Errorf("a chunk held on for %s", longest)
-	}
-	// A row that costs much still makes the chunks small, up to the floor.
-	pace := &chunkPace{}
-	chunksOf(pace, 2000, 2000, func(n int) time.Duration { return time.Duration(n) * 20 * time.Millisecond })
-	if n := ChunkRows(withChunkPace(context.Background(), pace), 2000); n > 2*chunkFloorRows {
-		t.Errorf("%d rows a chunk where one takes 20 ms", n)
 	}
 }

@@ -19,8 +19,7 @@ import (
 // The answer starts small, grows by at most half again per chunk while
 // chunks stay under chunkTarget, and falls in proportion as soon as one
 // takes longer. It never exceeds the chunk's own ceiling, nor falls below
-// chunkFloorRows. What a chunk costs whatever the number of its rows is not
-// held against them (heldForRows). Outside an online upgrade (an offline Migrate, a new
+// chunkFloorRows. Outside an online upgrade (an offline Migrate, a new
 // database) nothing waits behind the work, and ChunkRows is the ceiling.
 //
 // A step whose chunks change what they do part way through (gather, then
@@ -51,15 +50,6 @@ type chunkPace struct {
 	last    int // asked of the chunk before
 	phase   string
 	longest time.Duration
-	// fixed is, by phase, how long a chunk held on whatever the number of its rows, as
-	// its last two chunks of different sizes tell; before is the chunk before.
-	fixed  map[string]time.Duration
-	before map[string]chunkHeld
-}
-
-type chunkHeld struct {
-	rows int
-	held time.Duration
 }
 
 func withChunkPace(ctx context.Context, pace *chunkPace) context.Context {
@@ -123,35 +113,14 @@ func (p *chunkPace) observe(held time.Duration) {
 		// The chunk asked for no limit: it is bounded by its own ceiling.
 		return
 	}
+	next := asked + asked/2
+	if held > 0 {
+		next = min(next, int(int64(asked)*int64(chunkTarget)/int64(held)))
+	}
 	if p.rows == nil {
 		p.rows = map[string]int{}
 	}
-	if p.before == nil {
-		p.fixed, p.before = map[string]time.Duration{}, map[string]chunkHeld{}
-	}
-	next := asked + asked/2
-	if ofRows := p.heldForRows(asked, held); ofRows > 0 {
-		next = min(next, int(int64(asked)*int64(chunkTarget)/int64(ofRows)))
-	}
 	p.rows[p.phase] = max(next, chunkFloorRows)
-}
-
-// heldForRows is what of held, the hold of a chunk of asked rows, was for its rows. A
-// smaller chunk saves none of the rest: one that read a whole index to find its rows held
-// on for 0.8 s with 2,000 of them and with 8, and at 8 a library took a week.
-func (p *chunkPace) heldForRows(asked int, held time.Duration) time.Duration {
-	was, known := p.before[p.phase]
-	p.before[p.phase] = chunkHeld{asked, held}
-	if held <= chunkTarget {
-		p.fixed[p.phase] = 0
-		return held
-	}
-	// Two sizes that are close say little about what a row costs.
-	if more := asked - was.rows; known && max(more, -more)*8 >= asked {
-		aRow := max((held-was.held)/time.Duration(more), 0)
-		p.fixed[p.phase] = max(held-aRow*time.Duration(asked), 0)
-	}
-	return held - p.fixed[p.phase]
 }
 
 // paid lowers the next chunk's limit when what the last one left the disk to do was too

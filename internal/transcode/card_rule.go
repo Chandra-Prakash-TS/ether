@@ -11,14 +11,40 @@ import (
 // start. Nothing is measured first and nothing is remembered from an earlier stream.
 // When a run on the card ends with an error, or brings no picture any more, the
 // step that failed goes to the processor for this stream only: decoding
-// (fallbackDecodeLocked), taking the HDR out (toneStepFailed), or everything
-// (hardwareFailover). The next start takes the card again.
+// (readerFirst, fallbackDecodeLocked), taking the HDR out (toneStepFailed), or
+// everything (hardwareFailover). The next start takes the card again.
 //
 // What a card can't do at all is no failure: a format that its driver has no
 // decoder for (driverHasNoDecoder), a missing encoder or filter, one chip that
 // hangs the machine (main10Unsafe), and the owner's number of streams. And a way
 // that can give a wrong picture without an error is only taken after a check has
 // seen its picture (qsvToneMapKey.unchecked).
+
+// readerFirst reports a run on the card that ended before its first picture and may
+// have done so because the card can't read the film. FFmpeg then often names only the
+// filter behind the decoder, or no more than "Invalid argument". So decoding goes to
+// the processor first and the card still writes, unless FFmpeg names the encoder. If
+// that fails as well, everything goes to the processor.
+func readerFirst(spec runSpec, args []string, stderr string) bool {
+	return !spec.SoftwareDecode && spec.usesHardwarePipeline() && hasHardwareDecode(args) &&
+		looksLikeEncoderFailure(stderr, spec) && !namesEncoder(spec, stderr) &&
+		missingFilter(stderr) == "" && !namelessFilterMiss(stderr) && !deterministicHeaderFailure(stderr)
+}
+
+func namesEncoder(spec runSpec, stderr string) bool {
+	encoder, _ := spec.videoEncoder()
+	context := "[" + strings.ToLower(encoder) + " @"
+	if v := spec.Info.Video(); v != nil && encoder == NormalizeCodec(v.Codec)+"_qsv" {
+		context = "\x00" // Intel's decoder has the same name
+	}
+	return rateControlFailure(spec, stderr) || slices.ContainsFunc(strings.Split(strings.ToLower(stderr), "\n"), func(line string) bool {
+		if strings.Contains(line, "before eof") { // "Could not open encoder before EOF": nothing reached it
+			return false
+		}
+		return strings.Contains(line, context) || strings.Contains(line, "encod") && !strings.Contains(line, "decod") ||
+			strings.Contains(line, "no capable devices")
+	})
+}
 
 const toneStepFallback = "hardware tone mapping failed; the processor does this step"
 
@@ -55,9 +81,10 @@ func (st *hardwareState) chosenBy(cfg config.Transcode) bool {
 	})
 }
 
-// takeCardAgainLocked makes a jump a start like any other: every step goes to the
-// card again. A film that the card has failed at two starts in a row stays as it is,
-// so that nobody pays the wait of the fallback for each jump.
+// takeCardAgainLocked gives a film that left the card altogether back to it with the
+// next jump. A film that the card has failed at two starts in a row stays as it is,
+// and so does a single step that went to the processor, so that nobody pays the wait
+// of the fallback for each jump.
 func (s *Session) takeCardAgainLocked() {
 	if s.allOnCardLocked() {
 		return
@@ -65,7 +92,7 @@ func (s *Session) takeCardAgainLocked() {
 	if s.cardMisses++; s.cardMisses > 1 || s.liveInput || s.copyHeaderRecovery {
 		return
 	}
-	s.forceCPU, s.softwareDecode, s.toneOnProcessor, s.softwareToneMapOnly = false, false, false, false
+	s.forceCPU, s.softwareToneMapOnly = false, false
 	s.silentCard, s.cardRetaken, s.cardRetakenAfter = silentCard{}, true, s.runSeq
 	clear(s.gpuFailover.failed)
 	clear(s.failedRungRoutes)
@@ -74,7 +101,7 @@ func (s *Session) takeCardAgainLocked() {
 }
 
 func (s *Session) allOnCardLocked() bool {
-	return !s.forceCPU && !s.softwareDecode && !s.toneOnProcessor && !s.softwareToneMapOnly &&
+	return !s.forceCPU && !s.softwareToneMapOnly &&
 		len(s.gpuFailover.failed) == 0 && len(s.failedRungRoutes)+len(s.vaapiRungRetry) == 0
 }
 

@@ -936,7 +936,7 @@ func (c *decodeProbeCache) probe(ctx context.Context, k decodeKey) (bool, string
 		var stderr bytes.Buffer
 		err := c.runner.Run(ctx, Command{Path: c.ffmpeg, Args: append([]string{"-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-abort_on", "empty_output", "-threads", "1", "-filter_threads", "1"}, args...), Stderr: &stderr, Background: true, hardwareProbe: true})
 		detail = strings.TrimSpace(stderr.String())
-		refused = refused && ctx.Err() == nil && (!hasHardwareDecode(args) || driverRefusedFormat(detail))
+		refused = refused && ctx.Err() == nil && (!hasHardwareDecode(args) || cardRefusedFormat(err, detail))
 		if len(detail) > 500 {
 			detail = textclip.Bytes(detail, 500)
 		}
@@ -1128,32 +1128,30 @@ func sourceDecodeRefused(stderr string) bool {
 		!(hardwareInitCheck{device: true}).failed(stderr) && strings.Contains(strings.ToLower(stderr), "failed setup for format")
 }
 
-// noDecoder marks a check that saw the driver refuse the format in all of its output.
-// "Failed setup for format" alone is not that word: ffmpeg writes it for every failed
-// start of a decoder, also of a card that is only busy, and earlier versions kept it.
-const noDecoder = "the driver has no decoder for this format: "
+// noDecoder marks a check that came to its end, on a card that nobody else used, and
+// could not read the format in any way. What FFmpeg said is no proof by itself: it
+// writes the same for a card that is only busy, and earlier versions kept that. The
+// mark only ever keeps decoding off the card, and a later check can take it away.
+const noDecoder = "this card can't read this format: "
 
-// driverHasNoDecoder reports a check whose card said that it can't decode the format.
+// driverHasNoDecoder reports a check that found no way to decode the format.
 func driverHasNoDecoder(reason string) bool {
 	reason = strings.TrimPrefix(strings.TrimPrefix(reason, "stored: "), decodeFailurePrefix)
 	return strings.HasPrefix(reason, noDecoder) || unsupportedHardwareDecode(reason)
 }
 
-// driverRefusedFormat reads everything that a check of this version wrote.
-func driverRefusedFormat(said string) bool {
-	if unsupportedHardwareDecode(said) {
-		return true
-	}
-	said = strings.ToLower(said)
-	return (strings.Contains(said, "failed setup for format") || strings.Contains(said, "mfx video decoder: unsupported")) &&
-		!strings.Contains(said, "device") && !passingTrouble(said)
+// cardRefusedFormat reads how a check of this version ended and all that it wrote. A
+// card that could not be opened, or had trouble that passes, has not refused anything.
+func cardRefusedFormat(err error, said string) bool {
+	return err != nil && said != "" && !killedFromOutside(err) && !passingTrouble(said) &&
+		!(hardwareInitCheck{device: true}).failed(said)
 }
 
 // passingTrouble reports what a check can meet on a card that is in use. It says
 // nothing about what the card can do.
 func passingTrouble(said string) bool {
 	said = strings.ToLower(said)
-	return slices.ContainsFunc([]string{"memory", "resource", "timed out", "deadline", "canceled", "killed", "busy", "cuda_error", "too many"}, func(trouble string) bool { return strings.Contains(said, trouble) })
+	return slices.ContainsFunc([]string{"memory", "resource", "timed out", "deadline", "canceled", "killed", "busy", "cuda_error", "too many", "no device", "open device", "create device", "display", "permission denied"}, func(trouble string) bool { return strings.Contains(said, trouble) })
 }
 
 // Match decoder capability diagnostics, rather than generic setup, filter,

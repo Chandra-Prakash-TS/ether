@@ -1014,7 +1014,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if streamFailed && procErr != nil && n == 0 && hardwareInit.vaapiMapFailed(diagnostics) {
 			s.softwareDecode = true
 			hardwareFailed = true
-		} else if hardwareFailed && decodeInitFailure(stderr.String(), spec) {
+		} else if hardwareFailed && (decodeInitFailure(diagnostics, spec) || n == 0 && !killedFromOutside(procErr) && readerFirst(spec, args, diagnostics)) {
 			if !s.m.tryAlternateDecode(root, &s.gpuFailover, spec, s.id) {
 				s.softwareDecode = true
 			}

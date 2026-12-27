@@ -827,6 +827,7 @@ func (s *Session) recoverRungOpeningLocked(r *run, err error) bool {
 	var targetErr *liveTargetError
 	if r.decodeFallback != "" || errors.As(err, &targetErr) || outputWriteFailure(stderr) || r.rtx ||
 		looksLikeCorruptInput(stderr, err) || decodeInitFailure(stderr, r.spec) || deterministicHeaderFailure(stderr) ||
+		!s.softwareDecode && !killedFromOutside(err) && readerFirst(r.spec, r.args, stderr) ||
 		r.hardwareInit.vaapiMapFailed(stderr) {
 		return false // Let the existing specialized recovery handle the failure.
 	}
@@ -1099,7 +1100,8 @@ func (s *Session) finish(r *run) {
 			return
 		}
 	}
-	if err != nil && !r.stalled && !s.softwareDecode && (s.liveInput || (s.totalFailures < maxSessionFailures && s.segFailures[r.next()] < maxSegmentFailures)) && decodeInitFailure(r.stderr.String(), r.spec) {
+	if err != nil && !r.stalled && !s.softwareDecode && (s.liveInput || (s.totalFailures < maxSessionFailures && s.segFailures[r.next()] < maxSegmentFailures)) &&
+		(decodeInitFailure(stderr, r.spec) || r.produced == 0 && !r.rtx && !killedFromOutside(err) && readerFirst(r.spec, r.args, stderr)) {
 		s.releaseContinuationLocked()
 		if s.m.tryAlternateDecode(s.hardware(), &s.gpuFailover, r.spec, s.id) {
 			if retryErr := s.startRunForLocked(r.next(), r.spec.BigProbe, "hardware decode fallback"); retryErr != nil {
@@ -1111,7 +1113,7 @@ func (s *Session) finish(r *run) {
 		if caps := r.spec.Features.decode; caps != nil {
 			caps.reject(r.spec.Accel, r.spec.Info.Video())
 		}
-		s.log.Warn("hardware decode failed; retrying with software decode and hardware encode", "hwaccel", r.spec.Accel.Name)
+		s.log.Warn("hardware decode failed; retrying with software decode and hardware encode", "hwaccel", r.spec.Accel.Name, "run", r.seq, "stderr", tail(stderr, 500))
 		s.emitTranscodeFallback(r.spec.Accel.Name, "software_decode", "hardware decode init failed; retrying with software decode")
 		if retryErr := s.retryRunHardwareLocked(r.next(), r.spec.BigProbe, "software decode fallback"); retryErr != nil {
 			s.failErr = retryErr

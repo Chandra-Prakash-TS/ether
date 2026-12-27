@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -60,11 +61,14 @@ func TestTheCardDecodesWhatItsDriverCan(t *testing.T) {
 	}
 	for said, refused := range map[string]bool{
 		busy: true,
+		// What the check on that Intel said. The words don't matter.
+		"Impossible to convert between the formats supported by the filter 'graph -1 input from stream 0:0' and the filter 'auto_scale_0'": true,
+		"": false,
 		busy + "\n[AVHWFramesContext @ 0x2] Failed to create surface: Resource temporarily unavailable": false,
 		busy + "\nDevice creation failed: -5": false,
 	} {
-		if driverRefusedFormat(said) != refused {
-			t.Errorf("a check that said %q: the driver refused = %v", said, !refused)
+		if cardRefusedFormat(errors.New("exit status 1"), said) != refused {
+			t.Errorf("a check that said %q: the card refused = %v", said, !refused)
 		}
 	}
 }
@@ -73,7 +77,7 @@ func TestTheCardDecodesWhatItsDriverCan(t *testing.T) {
 // says nothing; only a piece that it made since then does.
 func TestOnlyAPieceEndsARowOfMisses(t *testing.T) {
 	for name, piece := range map[string]bool{"it hangs": false, "it makes a piece": true} {
-		s := &Session{softwareDecode: true, runSeq: 1}
+		s := &Session{forceCPU: true, runSeq: 1}
 		old := &run{hw: true, seq: 1}
 		s.takeCardAgainLocked()
 		if !s.allOnCardLocked() {
@@ -84,7 +88,7 @@ func TestOnlyAPieceEndsARowOfMisses(t *testing.T) {
 			s.cardMadePieceLocked(&run{hw: true, seq: 2})
 		}
 		s.takeCardAgainLocked() // a second jump, before anything has failed
-		s.softwareDecode = true // now the card has failed
+		s.forceCPU = true       // now the card has failed
 		s.takeCardAgainLocked()
 		if s.allOnCardLocked() != piece {
 			t.Errorf("%s: the third jump takes the card = %v", name, !piece)
@@ -201,6 +205,104 @@ func TestAJumpTakesTheCardAgain(t *testing.T) {
 				t.Errorf("the next film starts on %s", first)
 			}
 		})
+	}
+}
+
+// The card can't read the film. FFmpeg names the filter behind the decoder, or nothing.
+// The processor reads and the card still writes, also after a jump, and only the first
+// start pays for the failed try. A card that can't write leaves everything.
+func TestTheCardWritesWhatItCannotRead(t *testing.T) {
+	const card, cpu = "h264_videotoolbox", "libx264"
+	const filter = "[h264 @ 0x1] Failed setup for format videotoolbox_vld: hwaccel initialisation returned error.\n[Parsed_scale_vt_0 @ 0x2] A hardware frames reference is required.\n[vf#0:0 @ 0x3] Error reinitializing filters!\n[vf#0:0 @ 0x3] Task finished with error code: -22 (Invalid argument)\n[vost#0:0/h264_videotoolbox @ 0x4] Could not open encoder before EOF"
+	for name, tc := range map[string]struct {
+		codec, profile, pixel string
+		said                  string
+		known, writer         bool     // a check has said it; the encoder fails, too
+		want                  []string // reader and writer in turn
+	}{
+		"H.264 with 10 bits":  {codec: "h264", profile: "High 10", pixel: "yuv420p10le", said: filter, want: []string{"card " + card, "processor " + card, "processor " + card}},
+		"no more than that":   {codec: "h264", profile: "High 10", pixel: "yuv420p10le", said: "Error while filtering: Invalid argument", want: []string{"card " + card, "processor " + card, "processor " + card}},
+		"AV1 on an old card":  {codec: "av1", profile: "Main", pixel: "yuv420p10le", said: filter, want: []string{"card " + card, "processor " + card, "processor " + card}},
+		"a check has said it": {codec: "h264", profile: "High 10", pixel: "yuv420p10le", known: true, want: []string{"processor " + card, "processor " + card}},
+		"it can't write either": {codec: "h264", profile: "High 10", pixel: "yuv420p10le", said: filter, writer: true,
+			want: []string{"card " + card, "processor " + card, "processor " + cpu, "processor " + card, "processor " + cpu}},
+		"it can't write": {codec: "h264", profile: "High", pixel: "yuv420p", said: "[h264_videotoolbox @ 0x1] Error: cannot create compression session: -12902", writer: true,
+			want: []string{"card " + card, "processor " + cpu, "card " + card, "processor " + cpu}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fr := newFakeRunner()
+			fr.failStart = func(args []string) (string, bool) {
+				if hasHardwareDecode(args) {
+					return tc.said, true
+				}
+				return "[h264_videotoolbox @ 0x1] Error: cannot create compression session: -12902", tc.writer && argValue(args, "-c:v") == card
+			}
+			m := newTestManager(t, fr, config.Transcode{HWAccel: "auto"}, WithBuffering(4*time.Second, 0, 0))
+			req := transcodeRequest(t, "reader")
+			video := req.Info.Video()
+			video.Codec, video.Profile, video.PixelFormat, video.BitDepth = tc.codec, tc.profile, tc.pixel, 8
+			if strings.HasSuffix(tc.pixel, "10le") {
+				video.BitDepth = 10
+			}
+			c := newDecodeProbeCache(nil, "", "", "", nil)
+			c.cancel() // no check runs
+			t.Cleanup(c.close)
+			if tc.known {
+				key := sourceDecodeKey(m.HWAccel(), video)
+				c.results[key], c.reasons[key] = false, decodeFailurePrefix+noDecoder+"Invalid argument"
+				c.retries[key] = capabilityRetry{at: time.Now().Add(time.Hour)}
+			}
+			m.editTestState(func(st *hardwareState) { st.feat.decode = c })
+			s := startSession(t, m, req)
+			for _, n := range []int{0, s.total / 2} {
+				if r := get(t, s, n); r.Code != http.StatusOK {
+					t.Fatalf("segment %d: %d", n, r.Code)
+				}
+			}
+			fr.mu.Lock()
+			defer fr.mu.Unlock()
+			var used []string
+			for _, args := range fr.starts {
+				reader := "processor "
+				if hasHardwareDecode(args) {
+					reader = "card "
+				}
+				used = append(used, reader+argValue(args, "-c:v"))
+			}
+			if strings.Join(used, ", ") != strings.Join(tc.want, ", ") {
+				t.Errorf("done by\n%v, want\n%v", used, tc.want)
+			}
+		})
+	}
+}
+
+// What FFmpeg wrote on an Intel HD 530 for a film in H.264 with 10 bits.
+const intelRefusesHi10P = "[h264_qsv @ 0x1] video_get_buffer: image parameters invalid\n[h264_qsv @ 0x1] get_buffer() failed\n" +
+	"[vist#0:0/h264 @ 0x2] [dec:h264_qsv @ 0x3] Decoding error: Invalid argument\n" +
+	"[h264_qsv @ 0x1] Too many errors when draining, this is a bug. Stop draining and force EOF.\n" +
+	"[vist#0:0/h264 @ 0x2] [dec:h264_qsv @ 0x3] Decode error rate 1 exceeds maximum 0.666667\n" +
+	"[vist#0:0/h264 @ 0x2] [dec:h264_qsv @ 0x3] Task finished with error code: -1145393733 (Error number -1145393733 occurred)\n" +
+	"[fc#0 @ 0x4] [vo0->#0:0 @ 0x5] No filtered frames for output stream, trying to initialize anyway."
+
+// FFmpeg's words for a card that can't write, and for one where nothing reached the
+// encoder. Intel's decoder and encoder have the same name.
+func TestWhoFailedOnTheCard(t *testing.T) {
+	for said, reader := range map[string]bool{
+		"[h264_qsv @ 0x1] Error initializing the MFX video decoder: unsupported (-3)\n[vf#0:0 @ 0x2] Error reinitializing filters!": true,
+		"[vf#0:0 @ 0x2] Error reinitializing filters!\n[vost#0:0/h264_qsv @ 0x3] Could not open encoder before EOF":                 true,
+		intelRefusesHi10P: true,
+		"[h264_qsv @ 0x1] Error initializing the encoder: invalid video parameters (-15)":                                        false,
+		"[enc:h264_qsv @ 0x1] Error while opening encoder - maybe incorrect parameters such as bit_rate, rate, width or height.": false,
+		"[h264_qsv @ 0x1] Error during encoding: device failed (-17)":                                                            false,
+		"[AVFilterGraph @ 0x1] No such filter: 'vpp_qsv'":                                                                        false,
+		"[in#0 @ 0x1] Error opening input: Server returned 404 Not Found":                                                        false,
+	} {
+		spec := runSpec{Accel: core.HWAccel{Name: AccelQSV, Encoders: []string{"h264_qsv"}},
+			Info:     core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Profile: "High 10", PixelFormat: "yuv420p10le", BitDepth: 10, Width: 1920, Height: 1080}}},
+			Decision: core.Decision{Kind: core.DecisionTranscode, VideoCodec: "h264"}}
+		if got := readerFirst(spec, []string{"-hwaccel", "qsv"}, said); got != reader {
+			t.Errorf("%q: the processor reads first = %v", said, got)
+		}
 	}
 }
 

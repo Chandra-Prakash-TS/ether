@@ -127,8 +127,19 @@ func TestRefusedChannelsLeaveTheCardToTheNextFilm(t *testing.T) {
 // When that fails as well, the processor does both, and the card still decodes and encodes.
 func TestEachStepOfTheHDRLeavesTheCardAlone(t *testing.T) {
 	info := mustParse(t, "mkv_hevc_hdr10.json")
-	for _, protocol := range []string{core.ProtocolHLS, core.ProtocolHTTP} {
-		t.Run(protocol, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, protocol string
+		lost           bool // the whole card, not one step
+		want           []string
+	}{
+		{"steps in HLS", core.ProtocolHLS, false, []string{"all", "scaling", "none"}},
+		{"steps in one stream", core.ProtocolHTTP, false, []string{"all", "scaling", "none"}},
+		// The next start already finds no card, and then nothing is tried on it any more.
+		{"card lost in HLS", core.ProtocolHLS, true, []string{"all", "scaling", "left the card"}},
+		{"card lost in one stream", core.ProtocolHTTP, true, []string{"all", "scaling", "left the card"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			protocol := tc.protocol
 			fr := newFakeRunner()
 			m := newTestManager(t, fr, config.Transcode{HWAccel: "auto"}, WithoutHWDetection())
 			m.state.Store(toneCard(AccelVAAPI, func(st *hardwareState) {
@@ -139,6 +150,10 @@ func TestEachStepOfTheHDRLeavesTheCardAlone(t *testing.T) {
 				starts = append(starts, c.Args)
 				said := ""
 				switch graph := filterGraph(c.Args); {
+				case tc.lost && len(starts) == 1:
+					said = "[tonemap_vaapi @ 0x1] Failed to end picture: device lost\nConversion failed!"
+				case tc.lost && argValue(c.Args, "-c:v") == "h264_vaapi":
+					said = "Device creation failed: -5.\nFailed to set value '/dev/dri/renderD128' for option 'vaapi_device': Input/output error"
 				case strings.Contains(graph, "tonemap_vaapi="):
 					said = "[tonemap_vaapi @ 0x1] VAAPI driver doesn't support HDR\nConversion failed!"
 				case strings.Contains(graph, "scale_vaapi="):
@@ -188,8 +203,8 @@ func TestEachStepOfTheHDRLeavesTheCardAlone(t *testing.T) {
 				}
 				steps = append(steps, step)
 			}
-			if want := []string{"all", "scaling", "none"}; !slices.Equal(steps, want) {
-				t.Errorf("what the card did for the HDR: %v, want %v", steps, want)
+			if !slices.Equal(steps, tc.want) {
+				t.Errorf("what the card did for the HDR: %v, want %v", steps, tc.want)
 			}
 		})
 	}

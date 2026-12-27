@@ -30,6 +30,7 @@ type Command struct {
 	PreviewPriority     bool
 	channelWork         bool // charged by the channel ledger, not as on-demand work
 	measuring           bool // measures this server; nobody's film waits for it
+	rawPictures         bool // its input is decoded already
 	hardwareLoad        hardwareLoad
 	hardwareDevice      string
 	hardwareTry         bool      // refused at once when there is no room

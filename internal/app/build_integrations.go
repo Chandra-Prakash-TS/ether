@@ -115,6 +115,7 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 			CacheDir: filepath.Join(a.opts.DataDir, "seek-previews-v1"),
 			OnDemand: true, Disabled: !cfg.Transcode.SeekPreviews,
 			WaitForPlayback: a.waitForPreviewCapacity,
+			Converting:      a.transcoder.ConvertsOnProcessor,
 			PreviewInput:    a.previewInput,
 			StoredPreview:   a.storedPreview,
 			IndexedPreviewInput: func(ctx context.Context, input string, at time.Duration) (string, func(), error) {

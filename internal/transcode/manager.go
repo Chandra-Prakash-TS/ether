@@ -372,6 +372,7 @@ type Manager struct {
 	hardwareVerdictRevision atomic.Uint64
 	hardwareSpeedRevision   atomic.Uint64
 	hardwareSourceDone      chan struct{}
+	processorWork           atomic.Int32   // conversions that run on the processor
 	channels                *channelLedger // processor time of Live TV against on-demand work
 	channelWatch            sync.Once
 	channelCheck            channelCheck
@@ -506,7 +507,7 @@ func New(cfg config.Transcode, logger *slog.Logger, opts ...Option) (*Manager, e
 	m.hwGate = gate
 	m.channels = newChannelLedger()
 	m.channels.cost = m.channelCost
-	m.runner = hardwareRunner{Runner: o.runner, gate: gate, log: m.log, channels: m.channels}
+	m.runner = hardwareRunner{Runner: o.runner, gate: gate, log: m.log, channels: m.channels, processor: &m.processorWork}
 	m.throttleSeconds.Store(int64(cfg.ThrottleSeconds))
 	m.pauseRetention.Store(int64(o.pauseRetention))
 	m.tempDir = cfg.TempDir

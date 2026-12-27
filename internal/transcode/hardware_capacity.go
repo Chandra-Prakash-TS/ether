@@ -526,7 +526,79 @@ type hardwareRunner struct {
 	channels *channelLedger
 	// cutShort, when set, notes a command that ended without an answer.
 	cutShort *atomic.Bool
+	// processor counts the running commands that convert video on the processor.
+	processor *atomic.Int32
 }
+
+// processorCount is one conversion's part in hardwareRunner.processor.
+type processorCount struct {
+	total     *atomic.Int32
+	mu        sync.Mutex
+	in, ended bool
+}
+
+func (r hardwareRunner) countProcessor(c Command) *processorCount {
+	if r.processor == nil || !c.convertsOnProcessor() {
+		return nil
+	}
+	n := &processorCount{total: r.processor}
+	n.set(true)
+	return n
+}
+
+func (n *processorCount) set(in bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.setLocked(in)
+}
+
+func (n *processorCount) setLocked(in bool) {
+	if in == n.in || n.ended {
+		return
+	}
+	n.in = in
+	if in {
+		n.total.Add(1)
+	} else {
+		n.total.Add(-1)
+	}
+}
+
+func (n *processorCount) end() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.setLocked(false)
+	n.ended = true
+}
+
+// processorProcess leaves the count while it is held: a film that is far enough
+// ahead, or whose viewer paused, needs no processor.
+type processorProcess struct {
+	Process
+	count *processorCount
+}
+
+func (p *processorProcess) Pause() error {
+	err := p.Process.Pause()
+	if err == nil {
+		p.count.set(false)
+	}
+	return err
+}
+
+func (p *processorProcess) Resume() error {
+	err := p.Process.Resume()
+	if err == nil {
+		p.count.set(true)
+	}
+	return err
+}
+
+func (p *processorProcess) PID() int { return processPID(p.Process) }
+
+func (p *processorProcess) CPUTime() (user, system time.Duration) { return processCPUTime(p.Process) }
+
+func (p *processorProcess) hardwareTimedOut() { coolDownHardwareProcess(p.Process) }
 
 // endedWithoutAnswer tells a failure that says nothing about the hardware from
 // one that FFmpeg reported: the time limit, a signal, or no start at all.
@@ -604,6 +676,18 @@ func (r hardwareRunner) startUsing(ctx context.Context, c Command, start func(Co
 			return p, err
 		}
 	}
+	if count := r.countProcessor(c); count != nil {
+		launch := start
+		start = func(c Command) (Process, error) {
+			p, err := launch(c)
+			if p == nil {
+				count.end()
+				return p, err
+			}
+			go func() { <-p.Done(); count.end() }()
+			return &processorProcess{Process: p, count: count}, err
+		}
+	}
 	if res != nil && r.channels != nil && !c.channelWork {
 		free, uncount := release, r.channels.addCard()
 		release = func() { uncount(); free() }
@@ -659,6 +743,9 @@ func (r hardwareRunner) Run(ctx context.Context, c Command) (err error) {
 }
 
 func (r hardwareRunner) runReserved(ctx context.Context, c Command, res *hardwareReservation) error {
+	if count := r.countProcessor(c); count != nil {
+		defer count.end()
+	}
 	err := r.Runner.Run(ctx, c)
 	if left, ok := errors.AsType[*leftBehind](err); ok && res != nil {
 		res.leaveBehind(left.gone)
@@ -689,15 +776,19 @@ func (p *hardwareProcess) Stop() {
 	<-p.done
 }
 
-func (p *hardwareProcess) PID() int {
-	if x, ok := p.Process.(interface{ PID() int }); ok {
+func (p *hardwareProcess) PID() int { return processPID(p.Process) }
+
+func processPID(p Process) int {
+	if x, ok := p.(interface{ PID() int }); ok {
 		return x.PID()
 	}
 	return 0
 }
 
-func (p *hardwareProcess) CPUTime() (time.Duration, time.Duration) {
-	if x, ok := p.Process.(interface {
+func (p *hardwareProcess) CPUTime() (time.Duration, time.Duration) { return processCPUTime(p.Process) }
+
+func processCPUTime(p Process) (user, system time.Duration) {
+	if x, ok := p.(interface {
 		CPUTime() (time.Duration, time.Duration)
 	}); ok {
 		return x.CPUTime()

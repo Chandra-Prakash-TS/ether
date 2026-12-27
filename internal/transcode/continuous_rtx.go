@@ -605,7 +605,7 @@ func (e *continuousEncoder) startOrdinaryChild(startSeq, startTick, tsOffsetTick
 			runHW = hw
 		}
 		args := e.m.continuousEncodeArgsAtFor(runHW, e.req, sockets, e.store.url(), startSeq, tsOffsetTick, accel)
-		cmd := Command{Path: hw.ffmpeg, Args: args, Dir: e.workDir(), Stdout: e.stream,
+		cmd := Command{Path: hw.ffmpeg, rawPictures: true, Args: args, Dir: e.workDir(), Stdout: e.stream,
 			hardwareLoad: hardwareLoad{width: w, height: h}, hardwareDevice: accel.Device, hardwareTry: true, hardwareAfterBrief: afterBrief}
 		p, err = e.m.startContinuousCommand(e.ctx, cmd, false, sockets, nil, e.speedObserver)
 		if err == nil || !hardware || e.ctx.Err() != nil {

@@ -149,6 +149,19 @@ func (d *openingDoor) failed(key string, why error) {
 	d.mu.Unlock()
 }
 
+// refused reports whether the provider refused a channel's source and has sent no
+// picture since.
+func (d *openingDoor) refused(channel, source string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for key, o := range d.inputs {
+		if (key == openingKey(channel, source) || strings.HasPrefix(key, openingKey(channel, source)+"\x00")) && o.why != core.ErrNotAvailable {
+			return true
+		}
+	}
+	return false
+}
+
 // again takes the last opening back: it went to a remembered address that no
 // longer holds, and the provider itself is asked now.
 func (d *openingDoor) again(key string) {

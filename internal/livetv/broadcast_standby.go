@@ -142,6 +142,11 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	serial := 0
+	// Often one login has one place: a backup is refused as long as the silent
+	// input holds it. beside is the input whose backup brought nothing beside it.
+	var beside *steadyAttempt
+	var backup StreamSource
+	left := "" // the input left for a backup that has not shown a picture yet
 	for {
 		select {
 		case <-ctx.Done():
@@ -159,6 +164,9 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 				p.standby = nil
 			}
 			p.mu.Unlock()
+			if !sb.produced.Load() {
+				beside, backup = a, sb.src
+			}
 			sb.close(p.s)
 			continue
 		}
@@ -208,6 +216,15 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		h, healthy := p.s.inputHealth(a.link.ss)
 		sinceDecoded := a.decoder.sinceDecoded(now)
 		stressed, threshold := standbyStress(h, healthy, sinceDecoded)
+		if sb != nil && !sb.produced.Load() && p.s.inputRelay.door.refused(p.channel.ID, sb.src.ID) {
+			beside, backup = a, sb.src // its decoder asks again by itself
+		}
+		if healthy && !h.Stalled && h.DataAge < time.Second {
+			beside = nil // it sends again
+		}
+		if sinceDecoded > 0 && a.src.ID != left {
+			left = ""
+		}
 		// Switch on failure: once the primary stops delivering pictures past
 		// its adapted threshold (or its tap gave up) a ready standby takes over
 		// at once, before the clock's picture hold would expire.
@@ -237,9 +254,18 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			p.lastStress = now
 			racing := p.stalledAttempt != nil
 			p.mu.Unlock()
+			if !racing && beside == a {
+				// Asking again beside it changes nothing. One that stays silent
+				// is left for the backup, with the decoder that waits for it.
+				if healthy && h.Stalled && h.DataAge > standbyGone {
+					p.leaveFor(a, backup)
+					left = a.src.ID
+				}
+				continue
+			}
 			if sb == nil && !racing {
 				serial++
-				p.openStandby(ctx, a.src, serial, h, threshold)
+				p.openStandby(ctx, a.src, left, serial, h, threshold)
 			}
 			continue
 		}
@@ -256,6 +282,26 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 			sb.close(p.s)
 		}
 	}
+}
+
+// standbyGone is how long an input is silent before it is left for a backup that
+// did not open beside it.
+const standbyGone = 4 * time.Second
+
+// leaveFor gives a silent input up, and with it its place, and opens src.
+func (p *providerBroadcastPlanner) leaveFor(a *steadyAttempt, src StreamSource) {
+	p.mu.Lock()
+	retry := p.retry
+	if p.attempt != a || retry == nil {
+		p.mu.Unlock()
+		return
+	}
+	p.attempt = nil
+	p.ladder.next, p.ladder.liveEdge = src.ID, false
+	p.mu.Unlock()
+	p.s.recordSourceHealth(p.channel.ID, a.src, errSteadyStarved, false)
+	p.logger().Info("live input lost", append([]any{"input", a.src.ID, "reason", errSteadyStarved, "next", src.ID, "standby", false}, p.s.duplicateFailoverLogAttrs(p.channel, a.src, src)...)...)
+	retry()
 }
 
 const standbyReserveFloor = 2 * time.Second
@@ -291,9 +337,11 @@ func standbyStress(h UpstreamHealth, hasHealth bool, sinceDecoded time.Duration)
 	return sinceDecoded > steadyStress || lowReserve && h.DataAge > threshold, threshold
 }
 
-func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary StreamSource, serial int, h UpstreamHealth, threshold time.Duration) {
+// openStandby opens a backup beside primary. The input just left stays closed: it
+// would take the place it was left for.
+func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary StreamSource, left string, serial int, h UpstreamHealth, threshold time.Duration) {
 	c := p.channel
-	for _, src := range p.s.orderedSourceCandidates(c, primary.ID) {
+	for _, src := range p.s.orderedSourceCandidates(c, primary.ID, left) {
 		p.mu.Lock()
 		parked := p.ladder.sources[src.ID] != nil && p.ladder.sources[src.ID].parked.After(p.s.o.Now())
 		p.mu.Unlock()

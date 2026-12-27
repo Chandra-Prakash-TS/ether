@@ -345,6 +345,8 @@ type session struct {
 	clientLinkQuality     string
 	stallObserved         int // guarded by mu; timeline stalls evaluated against delivery
 	timelineEnabled       bool
+	firstBytesNoted       atomic.Bool // the timeline names the first media sent
+	firstPictureNoted     bool        // guarded by mu; and the app's first report that it plays
 	decisionPending       atomic.Bool
 	decisionMu            sync.Mutex
 	decisionTimeline      []TimelineEvent

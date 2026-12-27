@@ -2518,6 +2518,7 @@ func (m *Manager) TrackEncodedDeliveryContext(ctx context.Context, id string) (r
 			s.recordMediaBytes(n, m.now())
 			if n > 0 {
 				m.recordDeliveredRelease(ctx, s, s.current())
+				m.noteFirstBytes(ctx, s)
 			}
 		}, func() {
 			if active {

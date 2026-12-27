@@ -164,7 +164,12 @@ func (m *Manager) applyPlaybackProgressWithAction(sessions []*session, watching 
 			pausedRelease = s.cur.releaseID()
 		}
 		reserve := s.reserveRequestLocked(position, state)
+		firstPicture := !s.firstPictureNoted && !s.exp.pictureAt.IsZero()
+		s.firstPictureNoted = s.firstPictureNoted || firstPicture
 		s.mu.Unlock()
+		if firstPicture {
+			m.recordTimeline(s, TimelineEvent{At: now, Kind: "first_picture", Level: "info", Message: "First picture reported"})
+		}
 		if redirectGen != nil {
 			m.recordDeliveredRelease(context.Background(), s, redirectGen)
 		}

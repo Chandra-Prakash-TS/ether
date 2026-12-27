@@ -498,6 +498,7 @@ func (m *Manager) streamClientRange(ctx context.Context, w io.Writer, s *session
 			s.mu.Unlock()
 			if !core.IsPlaybackProbe(ctx) {
 				m.activateDecisionSource(ctx, s)
+				m.noteFirstBytes(ctx, s)
 			}
 			m.recordDeliveredRelease(ctx, s, g)
 		}

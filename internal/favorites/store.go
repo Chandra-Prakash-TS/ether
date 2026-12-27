@@ -65,6 +65,9 @@ type Options struct {
 	// Waiting keeps the changes of single favorites while something else holds the
 	// database's only writer. Nil has each wait for it.
 	Waiting core.WaitingLists
+	// OwnerChannels are the channels that the owner marked, in every app, as far as a viewer
+	// may see them. They are the list of whoever has made no change (ChannelList).
+	OwnerChannels func(context.Context, *core.User) ([]string, error)
 }
 type Service struct {
 	o   Options
@@ -171,7 +174,15 @@ func (s *Service) Set(ctx context.Context, viewer *core.User, subject Subject, o
 		return false, err
 	}
 	role := ""
-	if on {
+	if subject.Kind == KindChannel {
+		var marks []string
+		if role, marks, err = s.marksNote(ctx, viewer); err != nil {
+			return false, err
+		}
+		if _, waits := s.waiting(viewer.ID)[waitingName(subject)]; !waits {
+			was = was || slices.Contains(marks, subject.ID)
+		}
+	} else if on {
 		role = roleOf(ctx, s.o, subject)
 	}
 	if err := s.o.Waiting.ChangeList(ctx, viewer.ID, core.FavoritesList, core.ListChange{Subject: waitingName(subject), On: on, At: s.o.Now().UTC(), Note: role}); err != nil {
@@ -234,8 +245,13 @@ func (s *Service) setManyPlaylist(ctx context.Context, viewer *core.User, subjec
 	}
 	// Roles are read before the transaction: a stored-metadata read per subject.
 	roles := make(map[Subject]string, len(unique))
-	if on {
-		for _, subject := range unique {
+	var err error
+	for _, subject := range unique {
+		if subject.Kind == KindChannel {
+			if roles[subject], _, err = s.marksNote(ctx, viewer); err != nil {
+				return nil, err
+			}
+		} else if on {
 			roles[subject] = roleOf(ctx, s.o, subject)
 		}
 	}
@@ -302,6 +318,12 @@ func (s *Service) setTx(ctx context.Context, tx *sql.Tx, viewerID int64, unique 
 	changed = make([]Subject, 0, len(unique))
 	revised := make(map[Kind]bool)
 	for _, subject := range unique {
+		if subject.Kind == KindChannel {
+			if err := adoptMarks(ctx, tx, viewerID, roles[subject], now); err != nil {
+				return nil, false, err
+			}
+			delete(roles, subject)
+		}
 		var result sql.Result
 		if on {
 			result, err = tx.ExecContext(ctx, `INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at,sort_order,role) VALUES(?,?,?,?,COALESCE((SELECT MIN(sort_order)-1 FROM favorites_items WHERE viewer_id=? AND kind=?),0),?) ON CONFLICT(viewer_id,kind,subject_id) DO NOTHING`, viewerID, string(subject.Kind), subject.ID, now.UnixNano(), viewerID, string(subject.Kind), roles[subject])

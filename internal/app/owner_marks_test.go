@@ -85,6 +85,39 @@ func TestTheOwnersMarksAreEverybodysFavourites(t *testing.T) {
 	want("who has a list of their own", stars, "c1 c2 c3")
 	want("who has an empty one", unstars, "")
 
+	// Stars at Plex are no change of the list here: they stand beside the owner's marks,
+	// come and go, and the first change here takes over both.
+	atPlex := viewers[4]
+	plex := func(ids ...string) {
+		t.Helper()
+		if err := (surfaceLiveTV{app: a, surface: "plex"}).SyncChannelFavorites(ctx, atPlex, ids); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plex()
+	want("who has no star at Plex", atPlex, "c2 c3")
+	plex("c4")
+	want("who has one at Plex", atPlex, "c2 c3 c4")
+	plex()
+	want("who has none there any more", atPlex, "c2 c3")
+	plex("c3", "c4")
+	want("who has a mark there, too", atPlex, "c2 c3 c4")
+	star("vela", atPlex, "c2", false)
+	want("who took a mark away beside stars at Plex", atPlex, "c3 c4")
+	plex("c4")
+	want("who then took one away at Plex", atPlex, "c4")
+	plex()
+	want("who has none left", atPlex, "")
+	// As version 0.4.2 has left it: only the star from Plex, and the date.
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM favorites_kind_revisions WHERE viewer_id=? AND kind='channel-own'`, atPlex.ID); err != nil {
+		t.Fatal(err)
+	}
+	plex("c1")
+	if _, err := a.db.ExecContext(ctx, `DELETE FROM favorites_kind_revisions WHERE viewer_id=? AND kind='channel-own'`, atPlex.ID); err != nil {
+		t.Fatal(err)
+	}
+	want("who opened Plex once in 0.4.2", atPlex, "c1 c2 c3")
+
 	// A channel that one app doesn't show is still in the list that is made there.
 	c, err := a.livetv.Channel(ctx, "c3")
 	if err != nil {
@@ -119,7 +152,7 @@ func ownerMarksFixture(t *testing.T) (*App, []*core.User) {
 		t.Fatal(err)
 	}
 	viewers := []*core.User{owner}
-	for i := range 3 {
+	for i := range 4 {
 		id, err := local.CreateViewer(ctx, fmt.Sprint("viewer", i), "password-1234")
 		if err != nil {
 			t.Fatal(err)

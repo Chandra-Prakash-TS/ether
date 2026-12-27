@@ -3,6 +3,7 @@ package favorites
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/core"
@@ -105,7 +106,8 @@ func TestFavoritesThatWaitAreShown(t *testing.T) {
 		for _, playlist := range all {
 			add(playlist.Title, playlist.Items, err)
 		}
-		ids, err = ViewerChannelIDs(ctx, db, marks, 1, 0)
+		ids, err = ChannelList(ctx, db, marks, 1, func() ([]string, error) { return nil, nil })
+		slices.Sort(ids)
 		add("channels", ids, err)
 		return out
 	}

@@ -7,8 +7,8 @@ import (
 	"github.com/braedonsaunders/ether/internal/favorites"
 )
 
-// ChannelFavorites are the channels a viewer starred. Whoever has never starred one, or
-// taken a star away, has those that the owner marked in the console.
+// ChannelFavorites are the channels a viewer starred, or that the owner marked in the
+// console, until the viewer has changed their list (favorites.ChannelList).
 func (s *Service) ChannelFavorites(ctx context.Context, viewer *core.User) (map[string]bool, error) {
 	if viewer == nil || viewer.ID <= 0 {
 		return nil, nil
@@ -25,14 +25,7 @@ func (s *Service) ChannelFavorites(ctx context.Context, viewer *core.User) (map[
 }
 
 func (s *Service) channelFavorites(ctx context.Context, viewer *core.User) ([]string, error) {
-	ids, err := favorites.ViewerChannelIDs(ctx, s.o.DB, s.o.WaitingLists, viewer.ID, 0)
-	if err != nil || len(ids) > 0 {
-		return ids, err
-	}
-	if chose, err := favorites.ChoseChannels(ctx, s.o.DB, s.o.WaitingLists, viewer.ID); err != nil || chose {
-		return nil, err
-	}
-	return s.OwnerFavorites(ctx, viewer)
+	return favorites.ChannelList(ctx, s.o.DB, s.o.WaitingLists, viewer.ID, func() ([]string, error) { return s.OwnerFavorites(ctx, viewer) })
 }
 
 // OwnerFavorites are the channels that the owner marked, in the order of the lineup, those

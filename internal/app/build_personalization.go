@@ -105,7 +105,13 @@ func (a *App) buildPersonalization(ctx context.Context, cfg config.Config) error
 		AllowedTitles: allowedTitles,
 		PreloadTitles: a.catalog.PreloadStored,
 		TitleRole:     a.favoriteTitleRole,
-		Changed:       func(ctx context.Context, id int64, subject favorites.Subject) { a.favoriteChanged(ctx, id, subject) },
+		OwnerChannels: func(ctx context.Context, u *core.User) ([]string, error) {
+			if a.livetv == nil {
+				return nil, nil
+			}
+			return a.livetv.OwnerFavorites(core.WithLiveApp(ctx, ""), u) // one list for all apps
+		},
+		Changed: func(ctx context.Context, id int64, subject favorites.Subject) { a.favoriteChanged(ctx, id, subject) },
 	})
 	if err != nil {
 		return fmt.Errorf("favorites: %w", err)

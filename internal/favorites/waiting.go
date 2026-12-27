@@ -3,7 +3,6 @@ package favorites
 import (
 	"cmp"
 	"context"
-	"database/sql"
 	"slices"
 	"strings"
 
@@ -69,32 +68,4 @@ func withWaiting(waiting map[string]core.ListChange, kind Kind, stored []Entry) 
 		return cmp.Or(b.AddedAt.Compare(a.AddedAt), strings.Compare(a.Subject.ID, b.Subject.ID))
 	})
 	return append(added, stored...)
-}
-
-// ViewerChannelIDs is ChannelIDs with what the viewer has changed and what is not stored yet.
-func ViewerChannelIDs(ctx context.Context, db *sql.DB, lists core.WaitingLists, viewerID int64, limit int) ([]string, error) {
-	var waiting map[string]core.ListChange
-	if lists != nil {
-		waiting = lists.WaitingList(viewerID, core.FavoritesList)
-	}
-	if len(waiting) == 0 {
-		return ChannelIDs(ctx, db, viewerID, limit)
-	}
-	stored, err := ChannelIDs(ctx, db, viewerID, 0)
-	if err != nil {
-		return nil, err
-	}
-	entries := make([]Entry, len(stored))
-	for i, id := range stored {
-		entries[i] = Entry{Subject: Subject{KindChannel, id}}
-	}
-	ids := make([]string, 0, len(stored))
-	for _, entry := range withWaiting(waiting, KindChannel, entries) {
-		ids = append(ids, entry.Subject.ID)
-	}
-	slices.Sort(ids)
-	if limit > 0 {
-		ids = ids[:min(limit, len(ids))]
-	}
-	return ids, nil
 }

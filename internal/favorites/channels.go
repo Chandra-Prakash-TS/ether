@@ -3,8 +3,10 @@ package favorites
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
@@ -43,62 +45,112 @@ func ChannelIDs(ctx context.Context, db *sql.DB, viewerID int64, limit int) ([]s
 	return ids, rows.Err()
 }
 
-// ChoseChannels reports whether a viewer has a list of channels of their own: they starred
-// one or took a star away, also when none is left. Until then the owner's marks are theirs.
-func ChoseChannels(ctx context.Context, db store.Querier, lists core.WaitingLists, viewerID int64) (bool, error) {
+// choseChannels is beside a viewer's KindChannel among favorites_kind_revisions once they
+// have changed their list here themselves.
+const choseChannels Kind = "channel-own"
+
+// channelChoice is whether they have. Version 0.4.2 didn't note it: there it is a star that
+// isn't from Plex, one from Plex that was taken away here, or a list that was changed and
+// has none of either.
+const channelChoice = `SELECT EXISTS(SELECT 1 FROM favorites_kind_revisions WHERE viewer_id=?1 AND kind='channel-own')
+	OR EXISTS(SELECT 1 FROM favorites_items i WHERE i.viewer_id=?1 AND i.kind='channel'
+		AND NOT EXISTS(SELECT 1 FROM favorites_plex_channels p WHERE p.viewer_id=i.viewer_id AND p.channel_id=i.subject_id))
+	OR EXISTS(SELECT 1 FROM favorites_plex_channels p WHERE p.viewer_id=?1
+		AND NOT EXISTS(SELECT 1 FROM favorites_items i WHERE i.viewer_id=p.viewer_id AND i.kind='channel' AND i.subject_id=p.channel_id))
+	OR EXISTS(SELECT 1 FROM favorites_kind_revisions WHERE viewer_id=?1 AND kind='channel')
+		AND NOT EXISTS(SELECT 1 FROM favorites_plex_channels WHERE viewer_id=?1)
+		AND NOT EXISTS(SELECT 1 FROM favorites_items WHERE viewer_id=?1 AND kind='channel')`
+
+func channelsChosen(ctx context.Context, db store.Querier, viewerID int64) (chosen bool, err error) {
+	err = db.QueryRowContext(ctx, channelChoice, viewerID).Scan(&chosen)
+	return chosen, err
+}
+
+// ChannelList is a viewer's list of channels, with what they changed and what isn't stored
+// yet. Until they have changed it themselves it has the owner's marks. A star that came from
+// their Plex account is no change of theirs, and stands beside the marks.
+func ChannelList(ctx context.Context, db *sql.DB, lists core.WaitingLists, viewerID int64, marks func() ([]string, error)) ([]string, error) {
+	var waiting map[string]core.ListChange
 	if lists != nil {
-		for name := range lists.WaitingList(viewerID, core.FavoritesList) {
-			if subject, ok := subjectOf(name); ok && subject.Kind == KindChannel {
-				return true, nil
+		waiting = lists.WaitingList(viewerID, core.FavoritesList)
+	}
+	ids, err := ChannelIDs(ctx, db, viewerID, 0)
+	if err != nil {
+		return nil, err
+	}
+	chosen, err := channelsChosen(ctx, db, viewerID)
+	if err != nil {
+		return nil, err
+	}
+	if !chosen {
+		marked, err := marks()
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			if !slices.Contains(marked, id) {
+				marked = append(marked, id)
+			}
+		}
+		ids = marked
+	}
+	if len(waiting) == 0 {
+		return ids, nil
+	}
+	entries := make([]Entry, len(ids))
+	for i, id := range ids {
+		entries[i] = Entry{Subject: Subject{KindChannel, id}}
+	}
+	ids = ids[:0:0]
+	for _, entry := range withWaiting(waiting, KindChannel, entries) {
+		ids = append(ids, entry.Subject.ID)
+	}
+	return ids, nil
+}
+
+// marksNote is what is noted with a change of a channel by somebody who has made none yet:
+// the owner's marks that they saw. They become the viewer's own with it (adoptMarks), when
+// it is stored, for one star more or less mustn't take the others away.
+func (s *Service) marksNote(ctx context.Context, viewer *core.User) (note string, marks []string, err error) {
+	if s.o.OwnerChannels == nil {
+		return "", nil, nil
+	}
+	if chosen, err := channelsChosen(ctx, s.o.DB, viewer.ID); err != nil || chosen {
+		return "", nil, err
+	}
+	if marks, err = s.o.OwnerChannels(ctx, viewer); err != nil || len(marks) == 0 {
+		return "", nil, err
+	}
+	body, err := json.Marshal(marks)
+	return string(body), marks, err
+}
+
+// adoptMarks stores them, in the transaction of the change and before it, and notes that the
+// list is the viewer's own from now on. Whoever reads a list asks again which channels are
+// open to them, so one that is closed just now stays in it.
+func adoptMarks(ctx context.Context, tx *sql.Tx, viewerID int64, note string, now time.Time) error {
+	if note != "" {
+		if chosen, err := channelsChosen(ctx, tx, viewerID); err != nil {
+			return err
+		} else if !chosen {
+			var marks []string
+			if err := json.Unmarshal([]byte(note), &marks); err != nil {
+				return err
+			}
+			for _, id := range marks {
+				if !valid(Subject{Kind: KindChannel, ID: id}) {
+					continue
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at)
+					VALUES(?,'channel',?,?) ON CONFLICT(viewer_id,kind,subject_id) DO NOTHING`, viewerID, id, now.UnixNano()); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	var chose bool
-	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM favorites_kind_revisions WHERE viewer_id=? AND kind='channel')
-		OR EXISTS(SELECT 1 FROM favorites_items WHERE viewer_id=? AND kind='channel')`, viewerID, viewerID).Scan(&chose)
-	return chose, err
-}
-
-// AdoptChannels makes the owner's marks a viewer's own list, before their first change of
-// it: one star more or less mustn't take the others away. It does nothing to a list of their
-// own. Callers of ChannelIDs recheck admission, so a channel that is closed to them just now
-// stays in it.
-func (s *Service) AdoptChannels(ctx context.Context, viewerID int64, ids []string) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	if chose, err := ChoseChannels(ctx, s.o.DB, s.o.Waiting, viewerID); err != nil || chose {
-		return err
-	}
-	tx, err := s.o.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := store.LockKey(ctx, store.DialectOf(s.o.DB), tx, fmt.Sprintf("favorites:viewer:%d", viewerID)); err != nil {
-		return err
-	}
-	if chose, err := ChoseChannels(ctx, tx, nil, viewerID); err != nil || chose {
-		return err
-	}
-	now := s.o.Now()
-	for _, id := range ids {
-		if !valid(Subject{Kind: KindChannel, ID: id}) {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at)
-			VALUES(?,'channel',?,?) ON CONFLICT(viewer_id,kind,subject_id) DO NOTHING`, viewerID, id, now.UnixNano()); err != nil {
-			return err
-		}
-	}
-	if err := advanceRevision(ctx, tx, viewerID, KindChannel, now); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.gen.Add(1)
-	return nil
+	_, err := tx.ExecContext(ctx, `INSERT INTO favorites_kind_revisions(viewer_id,kind,updated_at) VALUES(?,?,?)
+		ON CONFLICT(viewer_id,kind) DO NOTHING`, viewerID, string(choseChannels), now.UnixNano())
+	return err
 }
 
 // SyncPlexChannels applies changes since this viewer's last Plex snapshot.
@@ -127,6 +179,10 @@ func (s *Service) SyncPlexChannels(ctx context.Context, viewer *core.User, ids [
 	}
 	defer tx.Rollback()
 	if err := store.LockKey(ctx, store.DialectOf(s.o.DB), tx, fmt.Sprintf("favorites:viewer:%d", viewer.ID)); err != nil {
+		return err
+	}
+	chosen, err := channelsChosen(ctx, tx, viewer.ID)
+	if err != nil {
 		return err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT channel_id FROM favorites_plex_channels WHERE viewer_id=? ORDER BY channel_id`, viewer.ID)
@@ -184,6 +240,13 @@ func (s *Service) SyncPlexChannels(ctx context.Context, viewer *core.User, ids [
 	}
 	if len(changed) != 0 {
 		if err := advanceRevision(ctx, tx, viewer.ID, KindChannel, now); err != nil {
+			return err
+		}
+	}
+	if !chosen {
+		// Their last star at Plex has gone. It wasn't given here, and that is no choice either.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM favorites_kind_revisions WHERE viewer_id=?1 AND kind='channel'
+			AND NOT EXISTS(SELECT 1 FROM favorites_plex_channels WHERE viewer_id=?1)`, viewer.ID); err != nil {
 			return err
 		}
 	}

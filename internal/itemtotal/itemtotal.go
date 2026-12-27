@@ -32,7 +32,9 @@ const (
 	// more behind the pages.
 	places = 2
 	// rest is the least time between two counts of a list whose library
-	// keeps changing, as in a sync. One that took long rests restTimes as long.
+	// keeps changing, as in a sync. One that took long rests restTimes as long. One that
+	// failed is worth another try sooner, because what it read is in memory now: it rests
+	// as long as it took, and twice as long after each that fails like it.
 	rest      = time.Second
 	restTimes = 10
 	// limit ends a count that a slow disk can't get through.
@@ -56,9 +58,18 @@ type Kept struct {
 type keptTotal struct {
 	total   int
 	failed  bool // there is no total: the count didn't end
+	fails   int  // so many counts in a row didn't
 	state   string
 	counted time.Time
 	took    time.Duration
+}
+
+func (t keptTotal) rests() time.Duration {
+	times := time.Duration(restTimes)
+	if t.fails > 0 {
+		times = min(times, 1<<min(t.fails-1, 4))
+	}
+	return max(rest, times*t.took)
 }
 
 func (k *Kept) get(key string) (keptTotal, bool) {
@@ -127,7 +138,7 @@ func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count f
 			total, err := count(ctx)
 			now := keptTotal{total: total, state: state, counted: time.Now(), took: time.Since(begun)}
 			if err != nil {
-				now.total, now.state, now.failed = kept.total, kept.state, !found || kept.failed
+				now.total, now.state, now.failed, now.fails = kept.total, kept.state, !found || kept.failed, kept.fails+1
 				name, _, _ := strings.Cut(key, "|")
 				slog.Warn("the titles of a list could not be counted", "list", name, "after", now.took.Round(time.Millisecond), "err", err)
 			}
@@ -137,7 +148,7 @@ func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count f
 			return total, err
 		}
 	}
-	rests := cmp.Or(k.Rest, max(rest, restTimes*kept.took))
+	rests := cmp.Or(k.Rest, kept.rests())
 	defer func() {
 		if !current || !ok {
 			// A finished answer that is kept must not go on telling this number when
@@ -153,9 +164,7 @@ func (k *Kept) Exact(ctx context.Context, key, state string, first bool, count f
 	due := time.Since(kept.counted) > rests
 	if found && !(kept.failed && (due || k.reads.Has(key))) {
 		if due && !k.reads.Has(key) {
-			gone, leave := context.WithCancel(base)
-			go leave()
-			_, _ = k.reads.DoDetached(gone, key, read(false))
+			k.reads.Start(base, key, read(false))
 		}
 		return kept.total, false, !kept.failed
 	}

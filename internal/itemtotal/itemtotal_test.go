@@ -284,3 +284,56 @@ func TestAKeptAnswerGoesWhenTheNumberComes(t *testing.T) {
 		t.Errorf("the number is there (%t): the late answer may be kept (%t), the early one not (%t)", ok, late.Checks().Valid(t.Context()), early.Checks().Valid(t.Context()))
 	}
 }
+
+// A count that fails has read a part into memory, so the next try comes after as long as it
+// took, and later each time it fails again. A total from before stays meanwhile.
+func TestACountThatFailsIsTriedAgainSooner(t *testing.T) {
+	for name, before := range map[string]bool{"without a total": false, "with one from before": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var k Kept
+				counts, broken := 0, false
+				count := func(ctx context.Context) (int, error) {
+					counts++
+					if !broken {
+						return 7000, nil
+					}
+					<-ctx.Done()
+					return 0, ctx.Err()
+				}
+				ask := func(state string) (total int, ok bool) {
+					total, _, ok = k.Exact(t.Context(), "list", state, true, count)
+					return total, ok
+				}
+				if before {
+					ask("one")
+					time.Sleep(2 * rest)
+				}
+				broken, counts = true, 0
+				for tries, rested := range []time.Duration{limit, 2 * limit, 4 * limit, 8 * limit, restTimes * limit, restTimes * limit} {
+					if total, ok := ask("two"); ok != before || ok && total != 7000 {
+						t.Fatalf("%d, there %t", total, ok)
+					}
+					time.Sleep(limit)
+					synctest.Wait()
+					if counts != tries+1 {
+						t.Fatalf("%d counts after try %d", counts, tries+1)
+					}
+					time.Sleep(rested - time.Second - 2*patience)
+					ask("two")
+					synctest.Wait()
+					if counts != tries+1 {
+						t.Errorf("counted again before %v were over", rested)
+					}
+					time.Sleep(2*patience + 2*time.Second)
+				}
+				broken = false
+				ask("two")
+				synctest.Wait()
+				if total, ok := ask("two"); !ok || total != 7000 {
+					t.Errorf("%d, there %t after a count that ended", total, ok)
+				}
+			})
+		})
+	}
+}

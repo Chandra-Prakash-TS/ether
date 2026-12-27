@@ -442,3 +442,28 @@ func TestARefreshThatSortsInputsEndsNobodysPicture(t *testing.T) {
 	load("HD", "4K")
 	watching("one is gone", false)
 }
+
+// An input that stumbles once a minute beside backups that refuse: leaving it for
+// them costs the viewer more than the stumble does, so each vain attempt makes the
+// next one wait longer.
+func TestAStumblingInputLeavesRefusingBackupsAlone(t *testing.T) {
+	start := time.Date(2026, 12, 27, 20, 0, 0, 0, time.UTC)
+	var rest backupRest
+	var asked []int
+	for minute := range 60 {
+		if now := start.Add(time.Duration(minute) * time.Minute); rest.ready(now) {
+			asked = append(asked, minute)
+			rest.asked(now, false)
+		}
+	}
+	if want := []int{0, 1, 2, 3, 5, 9, 17, 27, 37, 47, 57}; !slices.Equal(asked, want) {
+		t.Errorf("the backups were asked at minute %v, want %v", asked, want)
+	}
+	rest.asked(start.Add(time.Hour), true)
+	if !rest.ready(start.Add(time.Hour)) {
+		t.Error("a backup that opened is not asked again")
+	}
+	if rest.asked(start.Add(2*time.Hour), false); !rest.ready(start.Add(2*time.Hour + 15*time.Second)) {
+		t.Error("the wait goes on from an old stumble")
+	}
+}

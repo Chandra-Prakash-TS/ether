@@ -233,7 +233,7 @@ func (e *detailedPluginRejection) PlaybackProblemReason() core.PlaybackRejection
 
 func TestPlaybackMessageOmitsPluginRejectionDetail(t *testing.T) {
 	err := &detailedPluginRejection{reason: core.PlaybackRejectionSceneDateMismatch}
-	want := "This title can't play right now. Try again in a few minutes."
+	want := "This title can't play right now."
 	if got := playbackMessage(err); got != want {
 		t.Fatalf("playbackMessage(plugin rejection) = %q, want %q", got, want)
 	}

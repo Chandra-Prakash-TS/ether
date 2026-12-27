@@ -44,7 +44,7 @@ const (
 // User-visible playback failure messages.
 const (
 	msgNotAvailable        = "Not available yet."
-	msgPlayFailed          = "This title can't play right now. Try again in a few minutes."
+	msgPlayFailed          = "This title can't play right now."
 	msgVideoTranscodingOff = "No playable version for this device. This title needs a video transcode, and video transcoding is turned off."
 )
 

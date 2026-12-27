@@ -10235,6 +10235,7 @@
     "other": "{count} tiliä kunnossa"
   },
   "m_143f421e685d14": "Säilytä",
+  "m_143febe8ffbfe1": "Linkissä pitää olla {imdb} tai {tmdb} ja {type}, jotta jokainen nimike saa oman julisteensa.",
   "m_144011db29b6ab": "Esilatauksen toiminta",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "Tämän kopion tili ilmoitti liian paljon puuttuvaksi kerralla. Tarkista ensin tili.",
@@ -10933,6 +10934,7 @@
   "m_15a11e277ee0d8": "Elokuvat ja TV-jaksot",
   "m_15a155fcc8eaa3": "Edellinen",
   "m_15a166d745a264": "Vasen reuna",
+  "m_15a1a5d782f13f": "Ether ei osaa täyttää kohtaa {placeholder}.",
   "m_15a1c1045c58df": "Ylläpitotehtävä lisättiin jonoon",
   "m_15a26e1629574d": "Pidempi aika pitää muunnospaikan tauolla olevalle katselijalle, mikä voi estää muiden muunnokset. Lyhyempi aika vapauttaa paikan nopeammin, mutta toiston jatkuminen voi kestää hetken.",
   "m_15a34f8ab1c052": "Mitään ei ole estetty, ellei esiasetus ole lisännyt estoja.",

@@ -250,22 +250,15 @@ func providerURL(p config.Posters, t *core.Title) (string, bool) {
 		if template == "" && p.Source == "betterposters" {
 			template = "https://btttr.cc/poster/imdb/poster-default/{imdb_id}.jpg"
 		}
-		if strings.Contains(template, "{imdb_id}") && imdb == "" || strings.Contains(template, "{tmdb_id}") && id <= 0 {
-			return "", false
+		values := map[string]string{"imdb_id": imdb, "id": imdb, "type": kind, "shape": "poster", "api_key": p.APIKey}
+		if id > 0 {
+			values["tmdb_id"] = strconv.FormatInt(id, 10)
+			// TMDB counts films and series apart, so its id alone names two titles.
+			if imdb == "" && strings.Contains(template, "{type") {
+				values["id"] = "tmdb:" + values["tmdb_id"]
+			}
 		}
-		// Substitute query and path independently so credentials cannot inject fields.
-		u, err := url.Parse(template)
-		if err != nil {
-			return "", false
-		}
-		replace := func(s string, escape func(string) string) string {
-			return strings.NewReplacer("{imdb_id}", escape(imdb), "{tmdb_id}", strconv.FormatInt(id, 10), "{type}", kind, "{api_key}", escape(p.APIKey)).Replace(s)
-		}
-		path := replace(u.Path, url.PathEscape)
-		u.Path, _ = url.PathUnescape(path)
-		u.RawPath = path
-		u.RawQuery = replace(u.RawQuery, url.QueryEscape)
-		return u.String(), true
+		return config.FillPosterTemplate(template, values)
 	}
 	return "", false
 }

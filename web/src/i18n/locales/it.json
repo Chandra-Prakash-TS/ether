@@ -10463,6 +10463,7 @@
     "other": "{count} account integri"
   },
   "m_143f421e685d14": "Conservalo",
+  "m_143febe8ffbfe1": "Il link deve contenere {imdb}, oppure {tmdb} e {type}, perché ogni titolo abbia la propria locandina.",
   "m_144011db29b6ab": "Attività di precaricamento",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "L’account con questa copia ha segnalato troppi elementi mancanti in una volta. Controlla prima l’account.",
@@ -11175,6 +11176,7 @@
   "m_15a11e277ee0d8": "Film ed episodi TV",
   "m_15a155fcc8eaa3": "Indietro",
   "m_15a166d745a264": "Bordo sinistro",
+  "m_15a1a5d782f13f": "Ether non può compilare {placeholder}.",
   "m_15a1c1045c58df": "Attività di manutenzione in coda",
   "m_15a26e1629574d": "Un tempo lungo riserva il posto mentre uno spettatore è assente e può impedire altre conversioni. Un tempo breve libera il server prima, ma può aggiungere un’attesa alla ripresa.",
   "m_15a34f8ab1c052": "Nessuna parola chiave bloccata, a meno che sia stata aggiunta da un profilo.",

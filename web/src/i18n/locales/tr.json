@@ -10226,6 +10226,7 @@
     "other": "{count} hesap sağlıklı"
   },
   "m_143f421e685d14": "Sakla",
+  "m_143febe8ffbfe1": "Her yapımın kendi afişini alması için bağlantıda {imdb} ya da {tmdb} ve {type} bulunmalı.",
   "m_144011db29b6ab": "Önyükleme etkinliği",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "Bu kopyanın bulunduğu hesap bir anda çok fazla eksik bildirdi. Önce hesabı kontrol edin.",
@@ -10924,6 +10925,7 @@
   "m_15a11e277ee0d8": "Filmler ve dizi bölümleri",
   "m_15a155fcc8eaa3": "Önceki",
   "m_15a166d745a264": "Sol kenar",
+  "m_15a1a5d782f13f": "Ether {placeholder} alanını dolduramıyor.",
   "m_15a1c1045c58df": "Bakım görevi kuyruğa alındı",
   "m_15a26e1629574d": "Uzun süre, ara veren kişilerin yerini ayırır ancak başkalarının dönüştürme yapmasını engelleyebilir. Kısa süre sunucuyu daha çabuk boşaltır ama devam etmek için kısa bir bekleme gerekebilir.",
   "m_15a34f8ab1c052": "Bir hazır profil eklemediyse engellenen anahtar kelime yok.",

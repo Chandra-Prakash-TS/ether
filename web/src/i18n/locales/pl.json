@@ -10693,6 +10693,7 @@
     "other": "{count} konta sprawnego"
   },
   "m_143f421e685d14": "Zachowaj",
+  "m_143febe8ffbfe1": "Link musi zawierać {imdb} albo {tmdb} i {type}, aby każdy tytuł miał własny plakat.",
   "m_144011db29b6ab": "Aktywność wstępnego ładowania",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "Konto z tą kopią zgłosiło zbyt wiele braków naraz. Najpierw sprawdź konto.",
@@ -11419,6 +11420,7 @@
   "m_15a11e277ee0d8": "Filmy i odcinki seriali",
   "m_15a155fcc8eaa3": "Wstecz",
   "m_15a166d745a264": "Lewa krawędź",
+  "m_15a1a5d782f13f": "Ether nie potrafi uzupełnić {placeholder}.",
   "m_15a1c1045c58df": "Zadanie konserwacyjne dodano do kolejki",
   "m_15a26e1629574d": "Dłuższy czas utrzymuje miejsce dla widza, który odszedł, i może blokować konwersję innym. Krótszy szybciej zwalnia zasoby, ale widz może chwilę poczekać na wznowienie.",
   "m_15a34f8ab1c052": "Brak blokad, chyba że dodał je gotowy profil.",

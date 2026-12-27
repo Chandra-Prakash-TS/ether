@@ -10235,6 +10235,7 @@
     "other": "{count} kontoer friske"
   },
   "m_143f421e685d14": "Lagre den",
+  "m_143febe8ffbfe1": "Lenken må inneholde {imdb}, eller {tmdb} og {type}, slik at hver tittel får sin egen plakat.",
   "m_144011db29b6ab": "Forhåndslastingsaktivitet",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "Kontoen med denne kopien meldte for mye som manglende på én gang. Sjekk kontoen først.",
@@ -10933,6 +10934,7 @@
   "m_15a11e277ee0d8": "Filmer og TV-episoder",
   "m_15a155fcc8eaa3": "Forrige",
   "m_15a166d745a264": "Venstre kant",
+  "m_15a1a5d782f13f": "Ether kan ikke fylle ut {placeholder}.",
   "m_15a1c1045c58df": "Vedlikeholdsoppgaven er lagt i kø",
   "m_15a26e1629574d": "Lengre tid holder en plass avsatt til seere som tar pause, noe som kan hindre andre i å konvertere. Kortere tid frigjør serveren raskere, men avspillingen kan bruke litt tid på å fortsette.",
   "m_15a34f8ab1c052": "Ingenting er blokkert med mindre en forhåndsinnstilling har lagt til noe.",

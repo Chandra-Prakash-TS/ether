@@ -10463,6 +10463,7 @@
     "other": "{count} contas saudáveis"
   },
   "m_143f421e685d14": "Guardar",
+  "m_143febe8ffbfe1": "O link precisa de {imdb}, ou de {tmdb} e {type}, para que cada título tenha o próprio pôster.",
   "m_144011db29b6ab": "Atividade de pré-carregamento",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "A conta com esta cópia informou itens demais ausentes de uma vez. Verifique a conta primeiro.",
@@ -11175,6 +11176,7 @@
   "m_15a11e277ee0d8": "Filmes e episódios de séries",
   "m_15a155fcc8eaa3": "Anterior",
   "m_15a166d745a264": "Borda esquerda",
+  "m_15a1a5d782f13f": "O Ether não consegue preencher {placeholder}.",
   "m_15a1c1045c58df": "Tarefa de manutenção na fila",
   "m_15a26e1629574d": "Um tempo maior reserva a vaga para quem se afasta, mas pode deixar outros sem conversão. Um tempo mais curto libera o servidor antes, mas pode causar uma espera na retomada.",
   "m_15a34f8ab1c052": "Nenhuma bloqueada, a menos que o perfil tenha definido palavras-chave.",

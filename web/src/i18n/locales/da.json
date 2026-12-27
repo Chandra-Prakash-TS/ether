@@ -10235,6 +10235,7 @@
     "other": "{count} konti sunde"
   },
   "m_143f421e685d14": "Gem den",
+  "m_143febe8ffbfe1": "Linket skal indeholde {imdb} eller {tmdb} og {type}, så hver titel får sin egen plakat.",
   "m_144011db29b6ab": "Forudindlæsningsaktivitet",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "Kontoen med denne kopi meldte for meget manglende på én gang. Tjek kontoen først.",
@@ -10933,6 +10934,7 @@
   "m_15a11e277ee0d8": "Film og tv-episoder",
   "m_15a155fcc8eaa3": "Forrige",
   "m_15a166d745a264": "Venstre kant",
+  "m_15a1a5d782f13f": "Ether kan ikke udfylde {placeholder}.",
   "m_15a1c1045c58df": "Vedligeholdelsesopgaven er sat i kø",
   "m_15a26e1629574d": "Længere tid reserverer en plads til seere på pause, hvilket kan forhindre andre i at konvertere. Kortere tid frigør serveren hurtigere, men giver en kort ventetid ved genoptagelse.",
   "m_15a34f8ab1c052": "Intet er blokeret, medmindre en forudindstilling har tilføjet noget.",

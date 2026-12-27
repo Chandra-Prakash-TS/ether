@@ -10463,6 +10463,7 @@
     "other": "{count} cuentas correctas"
   },
   "m_143f421e685d14": "Guardarlo",
+  "m_143febe8ffbfe1": "El enlace necesita {imdb}, o {tmdb} y {type}, para que cada título tenga su propio póster.",
   "m_144011db29b6ab": "Actividad de precarga",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "La cuenta con esta copia indicó que faltaban demasiadas cosas a la vez. Revisa primero la cuenta.",
@@ -11175,6 +11176,7 @@
   "m_15a11e277ee0d8": "Películas y episodios de TV",
   "m_15a155fcc8eaa3": "Anterior",
   "m_15a166d745a264": "Borde izquierdo",
+  "m_15a1a5d782f13f": "Ether no puede rellenar {placeholder}.",
   "m_15a1c1045c58df": "Tarea de mantenimiento en cola",
   "m_15a26e1629574d": "Un plazo largo mantiene plazas reservadas para espectadores ausentes y puede dejar a otros sin conversión. Un plazo corto libera recursos antes, pero puede hacer esperar al reanudar.",
   "m_15a34f8ab1c052": "Ninguna palabra clave bloqueada salvo las incluidas en el perfil.",

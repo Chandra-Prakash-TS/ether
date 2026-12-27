@@ -10235,6 +10235,7 @@
     "other": "{count} accounts in orde"
   },
   "m_143f421e685d14": "Bewaren",
+  "m_143febe8ffbfe1": "De link heeft {imdb} nodig, of {tmdb} en {type}, zodat elke titel zijn eigen poster krijgt.",
   "m_144011db29b6ab": "Activiteit van vooraf laden",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "Het account met deze kopie meldde te veel tegelijk als ontbrekend. Controleer eerst het account.",
@@ -10933,6 +10934,7 @@
   "m_15a11e277ee0d8": "Films en tv-afleveringen",
   "m_15a155fcc8eaa3": "Vorige",
   "m_15a166d745a264": "Linkerrand",
+  "m_15a1a5d782f13f": "Ether kan {placeholder} niet invullen.",
   "m_15a1c1045c58df": "Onderhoudstaak in de wachtrij geplaatst",
   "m_15a26e1629574d": "Een langere tijd houdt een plek vrij voor kijkers die even weggaan, waardoor anderen mogelijk niet kunnen converteren. Een kortere tijd geeft de server eerder vrij, maar betekent even wachten bij hervatten.",
   "m_15a34f8ab1c052": "Niets geblokkeerd, tenzij een voorinstelling iets heeft toegevoegd.",

@@ -10235,6 +10235,7 @@
     "other": "{count} konton fungerar"
   },
   "m_143f421e685d14": "Spara den",
+  "m_143febe8ffbfe1": "Länken behöver {imdb}, eller {tmdb} och {type}, så att varje titel får sin egen affisch.",
   "m_144011db29b6ab": "Förladdningsaktivitet",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "Kontot med den här kopian rapporterade för mycket som saknat på en gång. Kontrollera kontot först.",
@@ -10933,6 +10934,7 @@
   "m_15a11e277ee0d8": "Filmer och TV-avsnitt",
   "m_15a155fcc8eaa3": "Föregående",
   "m_15a166d745a264": "Vänsterkant",
+  "m_15a1a5d782f13f": "Ether kan inte fylla i {placeholder}.",
   "m_15a1c1045c58df": "Underhållsuppgiften har köats",
   "m_15a26e1629574d": "En längre tid reserverar plats åt tittare som går ifrån, vilket kan hindra andra från att konvertera. En kortare tid frigör servern tidigare men kan ge en kort väntan när tittaren fortsätter.",
   "m_15a34f8ab1c052": "Inget blockerat om inte en färdig profil lade till något.",

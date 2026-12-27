@@ -10242,6 +10242,7 @@
     "other": "{count} accounts healthy"
   },
   "m_143f421e685d14": "Keep it",
+  "m_143febe8ffbfe1": "The link needs {imdb}, or {tmdb} and {type}, so each title gets its own poster.",
   "m_144011db29b6ab": "Preload activity",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "The account with this copy reported too much missing at once. Check the account first.",
@@ -10940,6 +10941,7 @@
   "m_15a11e277ee0d8": "Movies & TV episodes",
   "m_15a155fcc8eaa3": "Prev",
   "m_15a166d745a264": "Left edge",
+  "m_15a1a5d782f13f": "Ether can't fill in {placeholder}.",
   "m_15a1c1045c58df": "Maintenance task queued",
   "m_15a26e1629574d": "A longer time keeps a place reserved for people who step away, which can keep others from converting. A shorter time frees the server sooner but means a short wait to resume.",
   "m_15a34f8ab1c052": "None blocked, unless a preset added some.",

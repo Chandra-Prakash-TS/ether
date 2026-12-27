@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"maps"
 	"net/url"
@@ -118,6 +119,50 @@ func posterAddress(field, address string) error {
 	return nil
 }
 
+// posterTokens are the placeholders of a poster template. One with a question mark
+// may stay empty. {id} is the title's IMDb id, or tmdb: and its TMDB id. {shape} is
+// always a poster.
+var posterTokens = regexp.MustCompile(`\{(imdb_id|tmdb_id|id|type|shape|api_key)\??\}`)
+
+var posterUnknown = regexp.MustCompile(`\{[^{}]{1,40}\}`)
+
+// FillPosterTemplate puts a title's values into a template. A parameter whose
+// optional value is empty is left out. False means that the title lacks a value the
+// template needs. Path and query are filled one by one, so a value adds no field.
+func FillPosterTemplate(template string, values map[string]string) (string, bool) {
+	ok, some := true, false
+	fill := func(text string, escape func(string) string) (filled string, dropped bool) {
+		filled = posterTokens.ReplaceAllStringFunc(text, func(token string) string {
+			name := strings.TrimSuffix(strings.Trim(token, "{}"), "?")
+			value, id := values[name], name == "id" || strings.HasSuffix(name, "_id")
+			some = some || id && value != ""
+			if value == "" && name != "api_key" {
+				ok = ok && strings.HasSuffix(token, "?}")
+				dropped = true
+			}
+			return escape(value)
+		})
+		return filled, dropped
+	}
+	// A question mark in a path's placeholder does not begin the query.
+	cut := strings.Index(posterTokens.ReplaceAllStringFunc(template, func(token string) string { return strings.Repeat("-", len(token)) }), "?")
+	address, query := template, ""
+	if cut >= 0 {
+		address, query = template[:cut], template[cut+1:]
+	}
+	address, _ = fill(address, url.PathEscape)
+	var kept []string
+	for part := range strings.SplitSeq(query, "&") {
+		if part, dropped := fill(part, url.QueryEscape); part != "" && !dropped {
+			kept = append(kept, part)
+		}
+	}
+	if len(kept) > 0 {
+		address += "?" + strings.Join(kept, "&")
+	}
+	return address, ok && some
+}
+
 func (p Posters) Validate() error {
 	seen := make(map[string]bool, len(p.Order))
 	for _, id := range p.Order {
@@ -203,26 +248,23 @@ func (p Posters) Validate() error {
 		if err := posterAddress("urlTemplate", template); err != nil {
 			return err
 		}
-		u, e := url.Parse(template)
+		u, e := url.Parse(posterTokens.ReplaceAllString(template, "{$1}"))
 		if e != nil || !posterURL(u) || strings.ContainsAny(u.Host, "{}") {
 			return &PosterFieldError{"urlTemplate", "poster template requires a fixed HTTP(S) host without user information"}
 		}
 		if p.Source == "betterposters" && (u.Scheme != "https" || u.Host != "btttr.cc") {
-			return &PosterFieldError{"urlTemplate", "BetterPosters templates must use https://btttr.cc"}
+			return &PosterFieldError{"urlTemplate", "BetterPosters links start with https://btttr.cc."}
 		}
-		hasID := false
-		for _, key := range []string{"imdb_id", "tmdb_id", "type", "api_key"} {
-			token := "{" + key + "}"
-			if strings.Contains(template, token) && strings.HasSuffix(key, "_id") {
-				hasID = true
-			}
-			template = strings.ReplaceAll(template, token, "")
+		used := map[string]bool{}
+		for _, token := range posterTokens.FindAllStringSubmatch(template, -1) {
+			used[token[1]] = true
 		}
-		if !hasID || strings.ContainsAny(template, "{}") {
-			return &PosterFieldError{"urlTemplate", "use {imdb_id}, or {tmdb_id} with {type}; optional {api_key}"}
+		if !used["imdb_id"] && !used["id"] && !used["tmdb_id"] || used["tmdb_id"] && !used["type"] {
+			return &PosterFieldError{"urlTemplate", "The link needs {imdb_id}, or {tmdb_id} and {type}, so each title gets its own poster."}
 		}
-		if strings.Contains(p.URLTemplate, "{tmdb_id}") && !strings.Contains(p.URLTemplate, "{type}") {
-			return &PosterFieldError{"urlTemplate", "TMDB templates require {type} to distinguish movie and TV IDs"}
+		if rest := posterTokens.ReplaceAllString(template, ""); strings.ContainsAny(rest, "{}") {
+			unknown := cmp.Or(posterUnknown.FindString(rest), "{")
+			return &PosterFieldError{"urlTemplate", "Ether can't fill in " + unknown + "."}
 		}
 	default:
 		return errors.New("choose a supported poster source")

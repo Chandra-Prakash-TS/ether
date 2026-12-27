@@ -10463,6 +10463,7 @@
     "other": "{count} comptes en bonne santé"
   },
   "m_143f421e685d14": "Le conserver",
+  "m_143febe8ffbfe1": "Le lien doit contenir {imdb}, ou {tmdb} et {type}, pour que chaque titre ait sa propre affiche.",
   "m_144011db29b6ab": "Activité de préchargement",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "Le compte qui contient cette copie a signalé trop d’éléments manquants à la fois. Vérifiez d’abord le compte.",
@@ -11175,6 +11176,7 @@
   "m_15a11e277ee0d8": "Films et épisodes de séries",
   "m_15a155fcc8eaa3": "Préc.",
   "m_15a166d745a264": "Bord gauche",
+  "m_15a1a5d782f13f": "Ether ne sait pas remplir {placeholder}.",
   "m_15a1c1045c58df": "Tâche de maintenance mise en file d’attente",
   "m_15a26e1629574d": "Une longue durée réserve une place aux spectateurs qui s’absentent, ce qui peut empêcher d’autres personnes de convertir une vidéo. Une durée courte libère plus vite le serveur, mais peut retarder la reprise.",
   "m_15a34f8ab1c052": "Aucun mot-clé bloqué, sauf ceux ajoutés par un profil.",

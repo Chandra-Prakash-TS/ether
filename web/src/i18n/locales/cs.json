@@ -10693,6 +10693,7 @@
     "other": "{count} účtů v pořádku"
   },
   "m_143f421e685d14": "Uchovat",
+  "m_143febe8ffbfe1": "Odkaz potřebuje {imdb}, nebo {tmdb} a {type}, aby měl každý titul vlastní plakát.",
   "m_144011db29b6ab": "Aktivita předběžného načítání",
   "m_14401ac3d0eadc": "Netflix",
   "m_14413097ea6e5a": "Účet s touto kopií nahlásil příliš mnoho chybějících položek najednou. Nejprve účet zkontrolujte.",
@@ -11419,6 +11420,7 @@
   "m_15a11e277ee0d8": "Filmy a epizody seriálů",
   "m_15a155fcc8eaa3": "Předchozí",
   "m_15a166d745a264": "Levý okraj",
+  "m_15a1a5d782f13f": "Ether neumí doplnit {placeholder}.",
   "m_15a1c1045c58df": "Úloha údržby byla zařazena do fronty",
   "m_15a26e1629574d": "Delší čas rezervuje místo pro diváky, kteří si dají pauzu, a může ostatním zabránit v převodu. Kratší čas uvolní server dříve, ale pokračování chvíli trvá.",
   "m_15a34f8ab1c052": "Nic není blokováno, pokud něco nepřidala předvolba.",

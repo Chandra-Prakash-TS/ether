@@ -7772,7 +7772,6 @@
   "m_0f768ae5b5e230": "Stremio tarvitsee HTTPS:n. Pyydä palvelimen omistajaa antamaan tälle palvelimelle suojattu (HTTPS) osoite ja yritä uudelleen.",
   "m_0f76e5d709233d": "Valitse rivin sisältö",
   "m_0f77c58b414bda": "Elokuvat ja sarjat",
-  "m_0f7806cac25fa1": "Julkinen osoite, jota tämä tietokone käyttää indeksoijille, debridille ja Usenetille.",
   "m_0f787b6fd88146": {
     "one": "{count} muutos kokoelmiin tai katselutilaan",
     "other": "{count} muutosta kokoelmiin tai katselutilaan"
@@ -8977,7 +8976,6 @@
   },
   "m_11ac14c2ac5620": "Ladataan keskusteluja",
   "m_11ac74b74964d3": "Sijainti ja koko",
-  "m_11ad1b8b864fd0": "Nämä tietokoneet tavoittavat indeksoijat ja debridin eri julkisista osoitteista ({detail}). Debrid-tiliä voidaan rajoittaa, kun sitä käytetään useammasta kuin yhdestä osoitteesta.",
   "m_11ad4bbeced31b": "Koko",
   "m_11ad6ead7037b0": {
     "one": "{count} katsottu nimike",
@@ -14135,6 +14133,7 @@
   "m_1bfa4f26f18058": "Syötteen vastaus ei ollut kelvollista RSS-XML:ää.",
   "m_1bfc0257fa460f": "Juliste. Lisäosan kirjastot noudattavat lisäosan asetusta.",
   "m_1bfc3da9ea9eb3": "Kehitysversio: käännä uusi versio lähdekoodista.",
+  "m_1bfc4e10812625": "Nämä tietokoneet tavoittavat debridin eri julkisista osoitteista ({detail}). Debrid-tiliä voidaan rajoittaa, kun sitä käytetään useammasta kuin yhdestä osoitteesta.",
   "m_1bfc8fb7a9a217": "Aiemmat keskustelut",
   "m_1bfcf2fb33f314": "Avaa lokit",
   "m_1bfdb02f825803": "Kynnys",

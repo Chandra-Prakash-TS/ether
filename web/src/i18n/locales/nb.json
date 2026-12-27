@@ -7772,7 +7772,6 @@
   "m_0f768ae5b5e230": "Stremio krever HTTPS. Be servereieren gi denne serveren en sikker (HTTPS) adresse, og prøv igjen.",
   "m_0f76e5d709233d": "Velg innhold i raden",
   "m_0f77c58b414bda": "Filmer og serier",
-  "m_0f7806cac25fa1": "Den offentlige adressen denne datamaskinen bruker for indekserere, debrid og Usenet.",
   "m_0f787b6fd88146": {
     "one": "{count} endring i samlinger eller visningsstatus",
     "other": "{count} endringer i samlinger eller visningsstatus"
@@ -8977,7 +8976,6 @@
   },
   "m_11ac14c2ac5620": "Laster inn samtaler",
   "m_11ac74b74964d3": "Posisjon og størrelse",
-  "m_11ad1b8b864fd0": "Disse datamaskinene når indekserere og debrid fra ulike offentlige adresser ({detail}). En debrid-konto kan bli begrenset når den brukes fra mer enn én adresse.",
   "m_11ad4bbeced31b": "Størrelse",
   "m_11ad6ead7037b0": {
     "one": "{count} sett tittel",
@@ -14135,6 +14133,7 @@
   "m_1bfa4f26f18058": "Feedsvar var ikke gyldig RSS-XML.",
   "m_1bfc0257fa460f": "Plakat. Bibliotek fra programtillegg følger tilleggets innstilling.",
   "m_1bfc3da9ea9eb3": "Utviklingsbygg: bygg den nye versjonen fra kildekoden.",
+  "m_1bfc4e10812625": "Disse datamaskinene når debrid fra ulike offentlige adresser ({detail}). En debrid-konto kan bli begrenset når den brukes fra mer enn én adresse.",
   "m_1bfc8fb7a9a217": "Tidligere samtaler",
   "m_1bfcf2fb33f314": "Åpne loggene",
   "m_1bfdb02f825803": "Terskel",

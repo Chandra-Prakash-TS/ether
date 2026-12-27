@@ -7940,7 +7940,6 @@
   "m_0f768ae5b5e230": "Stremio a besoin de HTTPS. Demandez au propriétaire du serveur de donner à ce serveur une adresse sécurisée (HTTPS), puis réessayez.",
   "m_0f76e5d709233d": "Choisir le contenu de la ligne",
   "m_0f77c58b414bda": "Films et séries",
-  "m_0f7806cac25fa1": "L'adresse publique que cet ordinateur utilise pour les indexeurs, le débridage et Usenet.",
   "m_0f787b6fd88146": {
     "many": "{count} modifications des collections ou de l'état de lecture",
     "one": "{count} modification des collections ou de l'état de lecture",
@@ -9178,7 +9177,6 @@
   },
   "m_11ac14c2ac5620": "Chargement des conversations",
   "m_11ac74b74964d3": "Position et taille",
-  "m_11ad1b8b864fd0": "Ces ordinateurs joignent les indexeurs et le débridage depuis des adresses publiques différentes ({detail}). Un compte de débridage peut être limité s'il est utilisé depuis plusieurs adresses.",
   "m_11ad4bbeced31b": "Taille",
   "m_11ad6ead7037b0": {
     "many": "{count} de titres vus",
@@ -14437,6 +14435,7 @@
   "m_1bfa4f26f18058": "La réponse du flux n'était pas du XML RSS valide.",
   "m_1bfc0257fa460f": "Affiches verticales. Les bibliothèques d’extensions suivent leur extension.",
   "m_1bfc3da9ea9eb3": "Version de développement : compilez la nouvelle version à partir des sources.",
+  "m_1bfc4e10812625": "Ces ordinateurs joignent le débridage depuis des adresses publiques différentes ({detail}). Un compte de débridage peut être limité s'il est utilisé depuis plusieurs adresses.",
   "m_1bfc8fb7a9a217": "Conversations précédentes",
   "m_1bfcf2fb33f314": "Ouvrir les journaux",
   "m_1bfdb02f825803": "Seuil",

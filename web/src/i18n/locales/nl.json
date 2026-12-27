@@ -7772,7 +7772,6 @@
   "m_0f768ae5b5e230": "Stremio heeft HTTPS nodig. Vraag de servereigenaar om deze server een beveiligd (HTTPS) adres te geven en probeer het opnieuw.",
   "m_0f76e5d709233d": "Kies wat de rij vult",
   "m_0f77c58b414bda": "Films en series",
-  "m_0f7806cac25fa1": "Het openbare adres dat deze computer gebruikt voor indexers, debrid en Usenet.",
   "m_0f787b6fd88146": {
     "one": "{count} wijziging aan collecties of kijkstatus",
     "other": "{count} wijzigingen aan collecties of kijkstatus"
@@ -8977,7 +8976,6 @@
   },
   "m_11ac14c2ac5620": "Gesprekken laden",
   "m_11ac74b74964d3": "Positie & grootte",
-  "m_11ad1b8b864fd0": "Deze computers bereiken indexers en debrid vanaf verschillende openbare adressen ({detail}). Een debrid-account kan worden beperkt als het vanaf meer dan één adres wordt gebruikt.",
   "m_11ad4bbeced31b": "Grootte",
   "m_11ad6ead7037b0": {
     "one": "{count} bekeken titel",
@@ -14135,6 +14133,7 @@
   "m_1bfa4f26f18058": "Het feedantwoord was geen geldige RSS-XML.",
   "m_1bfc0257fa460f": "Poster. Bibliotheken van plug-ins volgen de instelling van de plug-in.",
   "m_1bfc3da9ea9eb3": "Ontwikkelbuild: bouw de nieuwe versie vanuit de broncode.",
+  "m_1bfc4e10812625": "Deze computers bereiken debrid vanaf verschillende openbare adressen ({detail}). Een debrid-account kan worden beperkt als het vanaf meer dan één adres wordt gebruikt.",
   "m_1bfc8fb7a9a217": "Eerdere gesprekken",
   "m_1bfcf2fb33f314": "Logs openen",
   "m_1bfdb02f825803": "Drempel",

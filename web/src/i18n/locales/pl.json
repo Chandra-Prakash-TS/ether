@@ -8110,7 +8110,6 @@
   "m_0f768ae5b5e230": "Stremio wymaga HTTPS. Poproś właściciela serwera, aby nadał temu serwerowi bezpieczny adres (HTTPS), i spróbuj ponownie.",
   "m_0f76e5d709233d": "Wybierz źródło wiersza",
   "m_0f77c58b414bda": "Filmy i seriale",
-  "m_0f7806cac25fa1": "Publiczny adres, którego ten komputer używa dla indeksatorów, debrid i Usenet.",
   "m_0f787b6fd88146": {
     "few": "{count} zmiany w kolekcjach lub stanie oglądania",
     "many": "{count} zmian w kolekcjach lub stanie oglądania",
@@ -9381,7 +9380,6 @@
   },
   "m_11ac14c2ac5620": "Wczytywanie rozmów",
   "m_11ac74b74964d3": "Położenie i rozmiar",
-  "m_11ad1b8b864fd0": "Te komputery docierają do indeksatorów i debrid z różnych adresów publicznych ({detail}). Konto debrid może zostać ograniczone, gdy jest używane z więcej niż jednego adresu.",
   "m_11ad4bbeced31b": "Rozmiar",
   "m_11ad6ead7037b0": {
     "few": "{count} obejrzane tytuły",
@@ -14750,6 +14748,7 @@
   "m_1bfa4f26f18058": "Odpowiedź kanału nie była prawidłowym kodem XML RSS.",
   "m_1bfc0257fa460f": "Plakat. Biblioteki wtyczek używają ustawień wtyczki.",
   "m_1bfc3da9ea9eb3": "Wersja deweloperska: zbuduj nową wersję ze źródeł.",
+  "m_1bfc4e10812625": "Te komputery docierają do debrid z różnych adresów publicznych ({detail}). Konto debrid może zostać ograniczone, gdy jest używane z więcej niż jednego adresu.",
   "m_1bfc8fb7a9a217": "Wcześniejsze rozmowy",
   "m_1bfcf2fb33f314": "Otwórz dzienniki",
   "m_1bfdb02f825803": "Próg",

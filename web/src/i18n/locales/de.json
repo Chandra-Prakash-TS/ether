@@ -7772,7 +7772,6 @@
   "m_0f768ae5b5e230": "Stremio benötigt HTTPS. Bitten Sie den Serverbesitzer, diesem Server eine sichere (HTTPS-)Adresse zu geben, und versuchen Sie es dann erneut.",
   "m_0f76e5d709233d": "Inhalt für die Zeile wählen",
   "m_0f77c58b414bda": "Filme und Serien",
-  "m_0f7806cac25fa1": "Die öffentliche Adresse, die dieser Computer für Indexer, Debrid und Usenet verwendet.",
   "m_0f787b6fd88146": {
     "one": "{count} Änderung an Sammlungen oder am Wiedergabestatus",
     "other": "{count} Änderungen an Sammlungen oder am Wiedergabestatus"
@@ -8977,7 +8976,6 @@
   },
   "m_11ac14c2ac5620": "Unterhaltungen werden geladen",
   "m_11ac74b74964d3": "Position & Größe",
-  "m_11ad1b8b864fd0": "Diese Computer erreichen Indexer und Debrid über unterschiedliche öffentliche Adressen ({detail}). Ein Debrid-Konto kann eingeschränkt werden, wenn es von mehr als einer Adresse aus verwendet wird.",
   "m_11ad4bbeced31b": "Größe",
   "m_11ad6ead7037b0": {
     "one": "{count} gesehener Titel",
@@ -14135,6 +14133,7 @@
   "m_1bfa4f26f18058": "Die Feed-Antwort war kein gültiges RSS-XML.",
   "m_1bfc0257fa460f": "Poster. Plugin-Mediatheken folgen dem Plugin.",
   "m_1bfc3da9ea9eb3": "Entwicklungs-Build: Baue die neue Version aus dem Quellcode.",
+  "m_1bfc4e10812625": "Diese Computer erreichen Debrid über unterschiedliche öffentliche Adressen ({detail}). Ein Debrid-Konto kann eingeschränkt werden, wenn es von mehr als einer Adresse aus verwendet wird.",
   "m_1bfc8fb7a9a217": "Frühere Unterhaltungen",
   "m_1bfcf2fb33f314": "Protokolle öffnen",
   "m_1bfdb02f825803": "Schwellenwert",

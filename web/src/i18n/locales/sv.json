@@ -7772,7 +7772,6 @@
   "m_0f768ae5b5e230": "Stremio kräver HTTPS. Be serverägaren ge den här servern en säker (HTTPS) adress och försök igen.",
   "m_0f76e5d709233d": "Välj källa för raden",
   "m_0f77c58b414bda": "Filmer och serier",
-  "m_0f7806cac25fa1": "Den publika adress den här datorn använder för indexerare, debrid och Usenet.",
   "m_0f787b6fd88146": {
     "one": "{count} ändring av samlingar eller visningsstatus",
     "other": "{count} ändringar av samlingar eller visningsstatus"
@@ -8977,7 +8976,6 @@
   },
   "m_11ac14c2ac5620": "Läser in konversationer",
   "m_11ac74b74964d3": "Position och storlek",
-  "m_11ad1b8b864fd0": "De här datorerna når indexerare och debrid från olika publika adresser ({detail}). Ett debrid-konto kan begränsas när det används från mer än en adress.",
   "m_11ad4bbeced31b": "Storlek",
   "m_11ad6ead7037b0": {
     "one": "{count} sedd titel",
@@ -14135,6 +14133,7 @@
   "m_1bfa4f26f18058": "Flödessvaret var inte giltig RSS-XML.",
   "m_1bfc0257fa460f": "Affisch. Bibliotek som hör till ett insticksprogram följer programmets val.",
   "m_1bfc3da9ea9eb3": "Utvecklingsversion: bygg den nya versionen från källkoden.",
+  "m_1bfc4e10812625": "De här datorerna når debrid från olika publika adresser ({detail}). Ett debrid-konto kan begränsas när det används från mer än en adress.",
   "m_1bfc8fb7a9a217": "Tidigare konversationer",
   "m_1bfcf2fb33f314": "Öppna loggarna",
   "m_1bfdb02f825803": "Tröskel",

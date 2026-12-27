@@ -7763,7 +7763,6 @@
   "m_0f768ae5b5e230": "Stremio için HTTPS gerekir. Sunucu sahibinden bu sunucuya güvenli bir (HTTPS) adres vermesini isteyin ve yeniden deneyin.",
   "m_0f76e5d709233d": "Satırın kaynağını seç",
   "m_0f77c58b414bda": "Filmler ve diziler",
-  "m_0f7806cac25fa1": "Bu bilgisayarın indeksleyiciler, debrid ve Usenet için kullandığı genel adres.",
   "m_0f787b6fd88146": {
     "one": "Koleksiyonlarda veya izleme durumunda {count} değişiklik",
     "other": "Koleksiyonlarda veya izleme durumunda {count} değişiklik"
@@ -8968,7 +8967,6 @@
   },
   "m_11ac14c2ac5620": "Sohbetler yükleniyor",
   "m_11ac74b74964d3": "Konum ve boyut",
-  "m_11ad1b8b864fd0": "Bu bilgisayarlar indeksleyicilere ve debrid'e farklı genel adreslerden ulaşıyor ({detail}). Bir debrid hesabı birden fazla adresten kullanıldığında sınırlanabilir.",
   "m_11ad4bbeced31b": "Boyut",
   "m_11ad6ead7037b0": {
     "one": "{count} izlenen başlık",
@@ -14123,6 +14121,7 @@
   "m_1bfa4f26f18058": "Besleme yanıtı geçerli bir RSS XML değildi.",
   "m_1bfc0257fa460f": "Afiş. Eklenti kitaplıkları eklentinin seçimini kullanır.",
   "m_1bfc3da9ea9eb3": "Geliştirme derlemesi: yeni sürümü kaynak koddan derleyin.",
+  "m_1bfc4e10812625": "Bu bilgisayarlar debrid'e farklı genel adreslerden ulaşıyor ({detail}). Bir debrid hesabı birden fazla adresten kullanıldığında sınırlanabilir.",
   "m_1bfc8fb7a9a217": "Önceki sohbetler",
   "m_1bfcf2fb33f314": "Günlükleri aç",
   "m_1bfdb02f825803": "Eşik",

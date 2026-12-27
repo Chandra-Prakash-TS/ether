@@ -487,7 +487,8 @@ func (e *Engine) Open(ctx context.Context, releaseID string, payload []byte) (co
 	if !p.IsDirect() && !p.IsPluginProvider() {
 		s.speedAccount = e.svc.entryByID(p.Provider)
 	}
-	s.ctx, s.cancel = context.WithCancel(f.ctx)
+	s.own = new(ownBlocks)
+	s.ctx, s.cancel = context.WithCancel(context.WithValue(f.ctx, ownBlocksKey{}, s.own))
 	s.raCtx, s.raCancel = newSeekEpoch(s.ctx)
 	if p.isCompressedZip() {
 		return &zipCompressedSource{
@@ -2023,6 +2024,70 @@ func (f *remoteFile) present(idx int64) bool {
 	return have
 }
 
+// ownBlocksKey carries the ownBlocks of an open film to what it asks for.
+type ownBlocksKey struct{}
+
+// ownBlocks has a bit for each piece that an open film has asked for or read itself.
+type ownBlocks struct {
+	mu   sync.Mutex
+	bits []uint64
+}
+
+func (b *ownBlocks) add(from, to int64) {
+	if b == nil || from >= to {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if missing := (to-1)/64 + 1 - int64(len(b.bits)); missing > 0 {
+		b.bits = append(b.bits, make([]uint64, missing)...)
+	}
+	for i := from; i < to; i++ {
+		b.bits[i/64] |= 1 << (i % 64)
+	}
+}
+
+func (b *ownBlocks) has(i int64) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return i >= 0 && i/64 < int64(len(b.bits)) && b.bits[i/64]&(1<<(i%64)) != 0
+}
+
+// joined reports whether a read at block first goes on from what is being read. That is
+// so for a piece that this open film has asked for itself, or that follows one it has
+// read: its sound can lie far from its picture, so it is read at two places in turn. A
+// piece that only lay there, from an earlier visit or a preview picture, says nothing: a
+// jump to it is reading on when it lies beside the newest read, last, or when everything
+// between them is here.
+func (s *httpSource) joined(last, first int64) bool {
+	f := s.f
+	if last < 0 || !f.present(first) {
+		return false
+	}
+	if s.own.has(first) || s.own.has(first-1) {
+		return true
+	}
+	step, away := int64(1), first-last
+	if away < 0 {
+		step, away = -1, -away
+	}
+	if away <= freshRunBlocks {
+		return true
+	}
+	if away > maxReadAheadBytes*defaultHostConnections/f.e.block {
+		return false
+	}
+	for i := first - step; i != last; i -= step {
+		if !f.present(i) {
+			return false
+		}
+	}
+	return true
+}
+
 func (f *remoteFile) diskGet(ctx context.Context, idx int64) ([]byte, bool) {
 	if f.e.cache == nil {
 		return nil, false
@@ -2405,6 +2470,7 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 		return nil, false
 	}
 	runs, _ := ctx.Value(seekRunsKey{}).(*seekRuns)
+	own, _ := ctx.Value(ownBlocksKey{}).(*ownBlocks)
 	if !runs.register() {
 		f.bmu.Unlock()
 		fl := &blockFlight{done: make(chan struct{}), err: errRunCancelled}
@@ -2467,6 +2533,7 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 	if lane != nil {
 		lane.first, lane.end = idx, idx+int64(len(fls))
 	}
+	own.add(idx, idx+int64(len(fls)))
 	f.runCount++
 	f.bmu.Unlock()
 	head := fls[0] // fetchRun drops published flights from fls
@@ -4769,6 +4836,7 @@ type httpSource struct {
 	paused    bool          // viewer paused: cancels speculative read-ahead until play
 	playing   bool          // counted in f.playback until Close
 	sustain   sourceSustain // guarded by mu; metered only by foreground reads
+	own       *ownBlocks
 }
 
 // SetPlaybackDuration implements core.PlaybackDurationSetter using the duration
@@ -5055,6 +5123,9 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	// A response reads its range in many small calls. Its producer lasts as
 	// long as the response, not one call: a run cancelled between two calls
 	// drops its connection, and the next call has to dial again.
+	if live && s.own != nil {
+		ctx = context.WithValue(ctx, ownBlocksKey{}, s.own)
+	}
 	responseCtx := ctx
 	if s.ctx != nil {
 		readCtx, cancel := context.WithCancel(ctx)
@@ -5134,11 +5205,12 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	}
 	if live {
 		s.mu.Lock()
-		near := s.near(first)
+		near, last := s.near(first), s.last
 		s.mu.Unlock()
 		// The disk is asked without the source's lock: the list of running
 		// films needs it as well.
-		onDisk := !near && f.onDisk(first)
+		joined := !near && s.joined(last, first)
+		s.own.add(first, lastBlock+1)
 		s.mu.Lock()
 		if s.closed {
 			s.mu.Unlock()
@@ -5156,9 +5228,9 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 			// A cached or in-flight block needs no new seek connection,
 			// including when it is just behind the latest request.
 			f.bmu.Lock()
-			present, fl := f.inMemoryLocked(first) || onDisk, f.flights[first]
+			fl := f.flights[first]
 			f.bmu.Unlock()
-			sequential = present && (fl == nil || fl.stopBatch == nil)
+			sequential = joined && (fl == nil || fl.stopBatch == nil)
 		}
 		// A disjoint head/tail probe can arrive between the player's seek
 		// ranges or during loopback container inspection. Keep its producer

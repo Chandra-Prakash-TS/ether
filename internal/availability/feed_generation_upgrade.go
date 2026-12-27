@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -126,9 +127,52 @@ func hasFeedUpgradeMarker(ctx context.Context, db *sql.DB, version int) (bool, e
 	return done, err
 }
 
-// MigrateFeedPolicy atomically publishes the policy relabel for the cluster.
+// gatePiece is how many marks of the gate one short transaction copies.
+const gatePiece = 500
+
+// copyGateSQL copies what the gate holds under one policy, between two titles, to
+// another. What was decided there later stays.
+const copyGateSQL = `INSERT INTO availability_gate(policy,rating_key,first_playable_at,source_id,updated_at,closed)
+SELECT ?,own.rating_key,own.first_playable_at,own.source_id,own.updated_at,own.closed FROM availability_gate own
+WHERE own.policy=? AND own.rating_key>? AND own.rating_key<=? AND NOT EXISTS (SELECT 1 FROM availability_gate copied
+ WHERE copied.policy=? AND copied.rating_key=own.rating_key AND copied.updated_at>=own.updated_at)
+ON CONFLICT(policy,rating_key) DO UPDATE SET first_playable_at=excluded.first_playable_at,source_id=excluded.source_id,updated_at=excluded.updated_at,closed=excluded.closed`
+
+func copyGate(ctx context.Context, db *sql.DB, from, to string) error {
+	for after := int64(-1); ; {
+		var last sql.NullInt64
+		if err := db.QueryRowContext(ctx, `SELECT MAX(rating_key) FROM (SELECT rating_key FROM availability_gate WHERE policy=? AND rating_key>? ORDER BY rating_key LIMIT ?) piece`, from, after, gatePiece).Scan(&last); err != nil || !last.Valid {
+			return err
+		}
+		started := time.Now()
+		if _, err := db.ExecContext(ctx, copyGateSQL, to, from, after, last.Int64, to); err != nil {
+			return err
+		}
+		if err := restAfter(ctx, started); err != nil {
+			return err
+		}
+		after = last.Int64
+	}
+}
+
+// MigrateFeedPolicy publishes the new policy for the cluster. The gate is copied in
+// pieces before that; carryStamps moves the copies' stamps in pieces after it.
 // The caller must supply the complete source inventory for the legacy gate.
 func MigrateFeedPolicy(ctx context.Context, db *sql.DB, cfg config.Config, feeds []core.ReleaseFeed) error {
+	if done, err := FeedPolicyMigrated(ctx, db); err != nil || done {
+		return err
+	}
+	usenet, torrent := settingsUsable(cfg, ""), settingsUsable(cfg, core.ProtocolTorrent)
+	previousPolicy := legacySettingsPolicy(cfg)
+	previousGate := legacyGatePolicy(previousPolicy, usenet, torrent, feeds, cfg.Availability.IndexerIDs)
+	current := computeGatePolicy(settingsPolicy(cfg), usenet, torrent, feeds, cfg.Availability.IndexerIDs)
+
+	// Keep earlier gate history available to carry-over and rolling peers.
+	// Copy closures as well as openings, including gates without evidence rows.
+	if err := copyGate(ctx, db, previousGate, current); err != nil {
+		return fmt.Errorf("copy gate: %w", err)
+	}
+
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -150,24 +194,13 @@ func MigrateFeedPolicy(ctx context.Context, db *sql.DB, cfg config.Config, feeds
 		return err
 	}
 
-	usenet, torrent := settingsUsable(cfg, ""), settingsUsable(cfg, core.ProtocolTorrent)
-	previousPolicy := legacySettingsPolicy(cfg)
-	previousGate := legacyGatePolicy(previousPolicy, usenet, torrent, feeds, cfg.Availability.IndexerIDs)
-	current := computeGatePolicy(settingsPolicy(cfg), usenet, torrent, feeds, cfg.Availability.IndexerIDs)
-
-	// Home can still encounter legacy-stamped evidence after relabelling.
+	// Home can still encounter legacy-stamped evidence after the switch.
 	// Bind it to the exact settings and source inventory at cutover.
 	if _, err := tx.ExecContext(ctx, `INSERT INTO availability_home_policy_aliases(current_policy,previous_policy)
 VALUES(?,?)`, current, previousPolicy); err != nil {
 		return fmt.Errorf("record previous Home policy: %w", err)
 	}
-
-	// Keep earlier gate history available to carry-over and rolling peers.
-	// Copy closures as well as openings, including gates without evidence rows.
 	for _, query := range []string{
-		`INSERT INTO availability_gate(policy,rating_key,first_playable_at,source_id,updated_at,closed)
-SELECT ?,rating_key,first_playable_at,source_id,updated_at,closed FROM availability_gate WHERE policy=?
-ON CONFLICT(policy,rating_key) DO NOTHING`,
 		`INSERT INTO availability_gate_policy(policy,seeded_at)
 SELECT ?,seeded_at FROM availability_gate_policy WHERE policy=?
 ON CONFLICT(policy) DO NOTHING`,
@@ -179,12 +212,12 @@ ON CONFLICT(policy) DO NOTHING`,
 			return fmt.Errorf("relabel gate policy: %w", err)
 		}
 	}
-	for _, table := range []string{"availability_releases", "catalog_release_evidence", "catalog_release_audio_langs"} {
-		if _, err := tx.ExecContext(ctx, `UPDATE `+table+` SET policy=? WHERE policy=?`, current, previousPolicy); err != nil {
-			return fmt.Errorf("relabel %s policy: %w", table, err)
-		}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
-	return tx.Commit()
+	// What the gate decided while it was copied. Without it, after a stop just here,
+	// such a title counts as one carried over: visible until it is judged again.
+	return copyGate(ctx, db, previousGate, current)
 }
 
 func (s *Service) beginPolicyWrite(ctx context.Context, policy string) (*sql.Tx, func(), error) {

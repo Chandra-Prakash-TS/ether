@@ -143,6 +143,13 @@ func (s *Service) clearVisibility() {
 // InvalidateTitleMatches drops remembered visibility after bindings move.
 func (s *Service) InvalidateTitleMatches() { s.gateChanged() }
 
+// FeedUpgradeChanged is told when the update went a step on. The next cycle carries
+// the copies' stamps over and doesn't wait its minute.
+func (s *Service) FeedUpgradeChanged() {
+	s.gateChanged()
+	s.wakeUp()
+}
+
 // PublishedVisibilityGeneration tracks changes to the gate consumed by indexed
 // client pages. Legacy databases still use the observation-based matcher.
 func (s *Service) PublishedVisibilityGeneration() uint64 {

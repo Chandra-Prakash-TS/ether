@@ -172,6 +172,7 @@ type Service struct {
 	refusalsAsked        bool                         // guarded by runMu
 	filmsInReview        bool                         // guarded by runMu
 	reviewPolicy         string                       // of filmsReviewed; guarded by runMu
+	stampsCarried        bool                         // guarded by runMu
 	lastReviewPolicy     string                       // by which every film has been judged; guarded by runMu
 	datesLate            int                          // answers of TMDB waited for in vain in this cycle; guarded by runMu
 	filmsReviewed        map[core.RatingKey]time.Time // when a film may be judged again; guarded by runMu
@@ -746,6 +747,12 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 	// The check of saved releases reads all that are due. Behind the server it
 	// waits for the first pages after a start; the next cycle does it.
 	verify := seedDiscovery || s.settled()
+	// By the old stamps every copy would be due again.
+	carried, err := s.carryStamps(ctx)
+	if err != nil && !benign(err) {
+		s.log.Warn("stamps of an earlier version not carried over", "error", err)
+	}
+	verify = verify && carried
 	seedDiscovery = s.discoveryDemand.Swap(false) || seedDiscovery
 	_, cfg := s.discoverySnap()
 	// What the feeds bring meanwhile has its keys, and leaves the old rows alone.

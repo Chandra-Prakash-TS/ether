@@ -15,6 +15,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -853,7 +854,7 @@ func (t *upstreamTap) joinLocked(g *inputGrant, join string) int64 {
 		return t.resumeLocked(r)
 	}
 	if t.youngLocked() {
-		return 0
+		return t.openingLocked()
 	}
 	if g != nil {
 		if r, ok := t.resume[g]; ok {
@@ -864,6 +865,30 @@ func (t *upstreamTap) joinLocked(g *inputGrant, join string) int64 {
 		}
 	}
 	return t.keyBeforeLocked(t.written, 2*time.Second)
+}
+
+// openingLocked is where the readers of a new connection start: its first
+// keyframe. ffmpeg looks at half a second of a live stream. Without the
+// parameter sets of a keyframe in it, it finds no picture size and ends.
+func (t *upstreamTap) openingLocked() int64 {
+	for _, m := range t.marks {
+		if m.key {
+			return m.entry
+		}
+	}
+	return 0
+}
+
+// opened reports that a tune which has waited this long need not wait longer
+// for the connection's first keyframe: it is there, the provider stopped
+// sending, or the media has none (a playlist, a file, a radio channel, no
+// program) or keeps it in a way isKey cannot see.
+func (t *upstreamTap) opened(waited time.Duration) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.ts == nil || t.finite || t.closed || t.stalled || t.failed || t.reconnects > 0 || t.written > int64(len(t.ring)) ||
+		t.ts.pmtSig != "" && !t.ts.findsKeys() || t.ts.pmtSig == "" && waited > time.Second ||
+		slices.ContainsFunc(t.marks, func(m tsMark) bool { return m.key })
 }
 
 func (t *upstreamTap) youngLocked() bool {
@@ -887,7 +912,8 @@ func (t *upstreamTap) headClockLocked() int64 {
 // died) it is the keyframe before where it stopped.
 func (t *upstreamTap) resumeLocked(r tapResume) int64 {
 	if r.start >= t.ringStartLocked() && time.Duration(t.clockAtLocked(r.last)-t.clockAtLocked(r.start))*time.Second/tsClockHz <= tapYoung {
-		return r.start
+		// The sniff may have started before the connection's first keyframe.
+		return max(r.start, t.openingLocked())
 	}
 	return t.keyBeforeLocked(r.last, 0)
 }

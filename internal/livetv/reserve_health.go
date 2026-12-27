@@ -148,6 +148,11 @@ func (s *Service) inputHealth(ss *session) (UpstreamHealth, bool) {
 // says nothing about its keyframes. Soon it counts as stalled or it goes on.
 func (h UpstreamHealth) silent() bool { return h.Kind == "ts" && h.DataAge >= time.Second }
 
+// sending reports a transport stream that arrives.
+func (h UpstreamHealth) sending() bool {
+	return h.Kind == "ts" && !h.Stalled && !h.Failed && h.Reconnects == 0
+}
+
 // healthSnap is one published, immutable view of a grant's input.
 type healthSnap struct {
 	h UpstreamHealth

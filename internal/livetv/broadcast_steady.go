@@ -411,7 +411,14 @@ func formatCores(v float64) string {
 // probing through the link would start the decoder at the probe's position,
 // near the live edge, instead of at the stability reserve. A transport
 // stream's probe still shares the link's one provider connection (the tap).
-func (s *Service) probeSteadyLink(ctx context.Context, sniffBudget time.Duration, c Channel, link *steadyLink) (*core.MediaInfo, error) {
+//
+// waited is the time the input took to its first keyframe. It does not count
+// against budget. Without one the probe is only worth a try if there is no
+// other input.
+func (s *Service) probeSteadyLink(life context.Context, sniffBudget, budget time.Duration, c Channel, link *steadyLink, only bool) (_ *core.MediaInfo, waited time.Duration, _ error) {
+	ctx, stop := context.WithTimeout(life, budget)
+	defer stop()
+	began := time.Now()
 	link.ss.mu.Lock()
 	ephemeral := link.ss.ephemeral
 	direct := link.ss.direct
@@ -433,7 +440,7 @@ func (s *Service) probeSteadyLink(ctx context.Context, sniffBudget time.Duration
 	grant := link.src
 	grant.URL = inputURL
 	if err := s.grantInput(probe, grant, inputHeaders); err != nil {
-		return nil, err
+		return nil, waited, err
 	}
 	defer s.revokeInput(probe)
 	s.setInputAdmission(probe, true)
@@ -448,8 +455,23 @@ func (s *Service) probeSteadyLink(ctx context.Context, sniffBudget time.Duration
 		sniffCtx, stopSniff = context.WithTimeout(ctx, sniffBudget)
 		defer stopSniff()
 	}
-	if _, _, err := s.sniffInput(sniffCtx, probe, 1); err != nil {
-		return nil, Diagnose("input_sniff", err)
+	prefix, _, err := s.sniffInput(sniffCtx, probe, 1)
+	if err != nil {
+		return nil, waited, Diagnose("input_sniff", err)
+	}
+	if len(prefix) > 0 && prefix[0] == 0x47 {
+		waiting := time.Now()
+		found := s.awaitOpeningKey(life, probe, copyCutWait)
+		waited = time.Since(waiting)
+		if err := life.Err(); err != nil {
+			return nil, waited, err
+		}
+		if !found && !only {
+			return nil, waited, errNoKeyframe()
+		}
+		var again context.CancelFunc
+		ctx, again = context.WithDeadline(life, began.Add(budget+waited))
+		defer again()
 	}
 	if direct != nil {
 		dURL, dRawHdrs, dHdrs, _, dGen, _, _ := direct.current()
@@ -477,9 +499,9 @@ func (s *Service) probeSteadyLink(ctx context.Context, sniffBudget time.Duration
 	s.retainProbedTap(probe, link.ss)
 	info, err := s.probeSessionInput(ctx, probe)
 	if err != nil {
-		return nil, Diagnose("probe", err)
+		return nil, waited, Diagnose("probe", err)
 	}
-	return info, nil
+	return info, waited, nil
 }
 
 func (s *Service) retainProbedTap(from, into *session) {

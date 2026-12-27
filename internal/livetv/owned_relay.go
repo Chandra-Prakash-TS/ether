@@ -128,6 +128,7 @@ type relayProducer struct {
 	// matching its own PMT; the producer reopens on the new format.
 	reformat      *mediaFormat
 	reopened      time.Time
+	created       time.Time // immutable
 	startedAt     time.Time
 	progress      time.Time
 	openedMedia   bool // true once the current producer published an aligned segment
@@ -222,7 +223,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 			tl.startMinMedia, tl.startMedia = cut, cut
 		}
 	}
-	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst}
+	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst, created: time.Now()}
 	tl.leavesStill.Store(leavesStillPlaylist(caps))
 	p.updateOutputDeadline(info, dec)
 	p.bind(ss)
@@ -672,6 +673,17 @@ const copyCutWait = relayCopyTargetLimit + time.Second
 // producerHangs is how long Ether's own producer may bring nothing while the
 // input sends. Copying from the middle of a long GOP takes up to two of them.
 const producerHangs = 30 * time.Second
+
+// stillOpening reports a copy, or the encoder that took over from it, whose
+// provider sends and which only needs its next keyframe or first picture.
+func (p *relayProducer) stillOpening() bool {
+	first, _ := p.openingFailure()
+	p.mu.Lock()
+	copying := (p.dec.VideoCopy || p.escalated) && !p.closed
+	p.mu.Unlock()
+	h, ok := p.s.inputHealth(p.sess.Load())
+	return copying && first == nil && ok && h.sending() && time.Since(p.created) < copyCutWait
+}
 
 // copyFits reserves the target for the entire cut before its parts can
 // publish. A cut that came out longer than the target still airs as it is.

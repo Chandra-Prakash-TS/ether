@@ -202,8 +202,9 @@ func TestIPTVLateTSRetriesExpiredProbeOnSameInput(t *testing.T) {
 		opens.Add(1)
 		time.Sleep(2100 * time.Millisecond)
 		w.Header().Set("Content-Type", "video/mp2t")
-		for range 512 {
-			w.Write(makeValidTSPacket())
+		gen := &tsGen{cc: map[int]byte{}, gop: 25, dts: 900000}
+		for range 100 {
+			w.Write(gen.next())
 		}
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()

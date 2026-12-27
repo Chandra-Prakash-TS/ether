@@ -188,11 +188,12 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 					if len(candidates) == 1 {
 						probeBudget += liveSampleBudget
 					}
-					probeCtx, stopProbe := context.WithTimeout(life, probeBudget)
+					rem = remainingProbe()
 					probeStarted := time.Now()
-					info, err = s.probeSteadyLink(probeCtx, sniffBudget, c, link)
-					probeElapsed += time.Since(probeStarted)
-					stopProbe()
+					var waited time.Duration
+					info, waited, err = s.probeSteadyLink(life, sniffBudget, probeBudget, c, link, len(candidates) == 1)
+					probeElapsed += time.Since(probeStarted) - waited
+					restoreProbe(rem - probeElapsed)
 					if err != nil {
 						return err
 					}
@@ -232,6 +233,11 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 			pending = nil
 			continue
 		}
+		ours := false
+		if r.link != nil && r.err != nil {
+			h, known := s.inputHealth(r.link.ss)
+			ours = known && h.sending() && endedByOurLimit(Diagnose("source_start", r.err), len(candidates) == 1)
+		}
 		r.link.close(s)
 		if r.err == nil && r.info != nil && len(r.info.Streams) > 0 {
 			if r.info.Video() == nil {
@@ -263,7 +269,7 @@ func (s *Service) raceSteadyInputsSeed(ctx context.Context, c Channel, candidate
 			last, faulty = r.err, !busy
 		}
 		failures = append(failures, inputFailure(r.src.ID, r.err))
-		if !errors.Is(r.err, ErrProviderBusy) && !errors.Is(r.err, ErrProviderPaced) && !errors.Is(r.err, ErrProviderAccountInactive) && life.Err() == nil {
+		if !ours && !errors.Is(r.err, ErrProviderBusy) && !errors.Is(r.err, ErrProviderPaced) && !errors.Is(r.err, ErrProviderAccountInactive) && life.Err() == nil {
 			s.recordSourceHealth(c.ID, r.src, r.err, false)
 		}
 	}

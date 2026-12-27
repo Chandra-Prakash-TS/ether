@@ -173,7 +173,7 @@ func (tx *deviceSwitch) commit(ctx context.Context, ss *session, archive *catchU
 		s.mu.Unlock()
 		return core.ErrNotFound
 	}
-	ss.ready = true
+	ss.ready, ss.readyAt = true, s.o.Now()
 	ss.catchUp = archive
 	vela := ss.velaLive
 	ss.mu.Unlock()

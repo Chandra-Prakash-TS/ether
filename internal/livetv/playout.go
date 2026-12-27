@@ -96,6 +96,8 @@ type session struct {
 	view                 core.PlaySession   // immutable monitoring snapshot, including pending tunes
 	reserved             bool
 	ready                bool
+	readyAt              time.Time   // when the tune handed the session to its viewer
+	viewerStopped        atomic.Bool // the client ended the session itself
 	relayInfo            *core.MediaInfo
 	captionPlaylist      captionPlaylistKind // fixed when the HLS entrypoint is first served
 	copyFirst            bool                // effective tune policy, fixed across failover
@@ -414,6 +416,9 @@ func (ss *session) cancelWork() {
 }
 
 func (ss *session) closeWithReason(s *Service, expired, clientStopped bool) {
+	if clientStopped {
+		ss.viewerStopped.Store(true)
+	}
 	ss.cancelWork()
 	ss.mu.Lock()
 	if ss.closed {
@@ -535,11 +540,8 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			log.Info("live tune ready", append(attrs, "source", result.Channel.SourceID, "analyzed", result.MediaInfo != nil)...)
 			return
 		}
-		cancelled := errors.Is(requestCtx.Err(), context.Canceled) ||
-			(switchCtx != nil && errors.Is(context.Cause(switchCtx), errDeviceSwitchSuperseded)) ||
-			errors.Is(resultErr, context.Canceled)
-		if cancelled {
-			resultErr = context.Canceled
+		var cancelled bool
+		if cancelled, resultErr = s.tuneEnd(requestCtx, switchCtx, tunedSess, resultErr); cancelled {
 			log.Debug("live tune cancelled", attrs...)
 		} else if errors.Is(resultErr, core.ErrPrepareSlow) || errors.Is(resultErr, core.ErrPreparing) {
 			log.Debug("live tune is still preparing", attrs...)
@@ -845,6 +847,26 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	return info, nil
 }
 
+// tuneEnd tells a tune the viewer left (the request ended, another channel or
+// Stop followed) from one that Ether's own time limits ended. Those cancel work
+// too, but the viewer is still waiting and gets the reason.
+func (s *Service) tuneEnd(request, switched context.Context, ss *session, err error) (bool, error) {
+	if errors.Is(request.Err(), context.Canceled) ||
+		switched != nil && errors.Is(context.Cause(switched), errDeviceSwitchSuperseded) ||
+		errors.Is(err, context.Canceled) && (ss != nil && ss.viewerStopped.Load() || s.serviceEnding()) {
+		return true, context.Canceled
+	}
+	if errors.Is(err, context.Canceled) {
+		return false, &TuneError{Code: "timeout", Stage: "tune", RetryAfter: time.Second, cause: context.DeadlineExceeded}
+	}
+	return false, err
+}
+
+func (s *Service) serviceEnding() bool {
+	base := s.serviceContext()
+	return base != nil && base.Err() != nil
+}
+
 // TuneDirectStream tunes an ephemeral direct-URL live stream (such as a plugin
 // library live tab item) through Ether's HLS passthrough and relay pipeline
 // without requiring Live TV channels to exist or registering one in Live TV.
@@ -874,12 +896,10 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 	defer func() {
 		attrs := []any{"elapsed", time.Since(started)}
 		if resultErr != nil {
-			detail := Diagnose("tune", resultErr)
-			attrs = append(attrs, detail.LogAttrs()...)
-			if errors.Is(requestCtx.Err(), context.Canceled) ||
-				(switchCtx != nil && errors.Is(context.Cause(switchCtx), errDeviceSwitchSuperseded)) ||
-				errors.Is(resultErr, context.Canceled) {
-				resultErr = context.Canceled
+			var cancelled bool
+			cancelled, resultErr = s.tuneEnd(requestCtx, switchCtx, tunedSess, resultErr)
+			attrs = append(attrs, Diagnose("tune", resultErr).LogAttrs()...)
+			if cancelled {
 				log.Debug("direct live tune cancelled", attrs...)
 				if tunedSess != nil && caps.GuidePreview {
 					tunedSess.mu.Lock()
@@ -1512,14 +1532,35 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 	// previous tune supplied facts, verify them while the relay starts.
 	facts := s.lastTuneFacts(ss)
 	probeCh, probeCancel := s.startEarlyProbe(probeCtx, ss, probe && facts == nil)
-	if probeCancel != nil {
-		defer probeCancel()
-	}
+	defer probeCancel()
 	// The sniff joins the input's provider connection, which the probe and
 	// ffmpeg then read from too.
 	prefix, ctype, err := s.sniffInput(sniffCtx, ss, 7)
 	if err != nil {
 		return Diagnose("input_sniff", err)
+	}
+	if len(prefix) > 0 && prefix[0] == 0x47 {
+		// The provider sends. How far away its first keyframe is says
+		// nothing against it, so that time does not count.
+		waiting := time.Now()
+		if !s.awaitOpeningKey(ctx, ss, 300*time.Millisecond) {
+			probeCancel()
+			stopProbe()
+			if !s.awaitOpeningKey(ctx, ss, copyCutWait) {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if !singleInput {
+					return errNoKeyframe()
+				}
+			}
+			probeStarted = probeStarted.Add(time.Since(waiting))
+			var stop, cancel context.CancelFunc
+			probeCtx, stop = context.WithDeadline(ctx, probeStarted.Add(probeBudget))
+			defer stop()
+			probeCh, cancel = s.startEarlyProbe(probeCtx, ss, probe && facts == nil)
+			defer cancel()
+		}
 	}
 	isHLS := strings.HasPrefix(strings.TrimSpace(string(prefix)), "#EXTM3U") || strings.Contains(strings.ToLower(ctype), "mpegurl")
 	var info *core.MediaInfo
@@ -1621,7 +1662,7 @@ type probeResult struct {
 // tune will need it. Direct HLS without a codec decision does not probe.
 func (s *Service) startEarlyProbe(ctx context.Context, ss *session, need bool) (<-chan probeResult, context.CancelFunc) {
 	if !need || s.transcoder() == nil {
-		return nil, nil
+		return nil, func() {}
 	}
 	ch := make(chan probeResult, 1)
 	probeCtx, cancel := context.WithCancel(ctx)
@@ -1630,6 +1671,40 @@ func (s *Service) startEarlyProbe(ctx context.Context, ss *session, need bool) (
 		ch <- probeResult{info, err}
 	}()
 	return ch, cancel
+}
+
+// errNoKeyframe is the end of an input that sends, but brought no keyframe
+// for copyCutWait. Another input goes first.
+func errNoKeyframe() error {
+	return &TuneError{Code: "no_video", Stage: "first_keyframe", cause: core.ErrNotAvailable}
+}
+
+// awaitOpeningKey waits until the session's connection has a keyframe to
+// start from, or cannot get one (upstreamTap.opened). Encoders that follow
+// scene cuts put them up to 10 s apart, and a connection can join anywhere
+// between two.
+func (s *Service) awaitOpeningKey(ctx context.Context, ss *session, limit time.Duration) bool {
+	g := s.sessionGrant(ss)
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	t := g.tap
+	g.mu.Unlock()
+	if t == nil {
+		return true
+	}
+	// Nobody reads the connection meanwhile. It must not close as idle.
+	t.attach()
+	defer t.detach()
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	for began := time.Now(); !t.opened(time.Since(began)); {
+		if !sleepCtx(ctx, 10*time.Millisecond) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) takeEarlyProbe(ctx context.Context, ss *session, ch <-chan probeResult) (*core.MediaInfo, error) {
@@ -1693,6 +1768,11 @@ func (s *Service) awaitOwnedStart(ctx context.Context, ss *session) error {
 				err = waitOwnedRelayStart(parentCtx, ctx, lease, segments)
 			}
 		}
+	}
+	for errors.Is(err, context.DeadlineExceeded) && parentCtx.Err() == nil && lease != nil && lease.relay != nil && lease.relay.stillOpening() {
+		more, cancel := context.WithTimeout(parentCtx, 500*time.Millisecond)
+		err = waitOwnedRelayStart(parentCtx, more, lease, segments)
+		cancel()
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		// The tune budget passed without one segment from the source.
@@ -1869,6 +1949,9 @@ func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id s
 // their planner and never swap a viewer's encoder input.
 func (s *Service) TranscodeFor(string) (core.HLSSession, bool) { return nil, false }
 
+// longestTune only ends a tune that hangs. Each of its steps has a shorter limit.
+const longestTune = 2 * time.Minute
+
 // sessionLivenessLocked evaluates ss under the shared core liveness rule.
 // Caller holds ss.mu.
 func (s *Service) sessionLivenessLocked(ss *session, now time.Time) core.SessionLiveness {
@@ -1884,6 +1967,13 @@ func (s *Service) sessionLivenessLocked(ss *session, now time.Time) core.Session
 		ActiveReads:    ss.activeReads.Load(),
 		AbandonedAfter: 20 * time.Second,
 		IdleTimeout:    viewerIdle,
+	}
+	if ss.startupCancel != nil && !ss.ready {
+		// The tune is still at work and has limits of its own. The player
+		// cannot ask for anything before it ends.
+		in.AbandonedAfter, in.IdleTimeout = longestTune, longestTune
+	} else if ss.readyAt.After(started) {
+		in.StartedAt, in.OpenedAt = ss.readyAt, ss.readyAt
 	}
 	if ss.mediaStarted {
 		in.LastMediaAt = ss.last

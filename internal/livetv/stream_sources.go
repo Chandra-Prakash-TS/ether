@@ -1050,6 +1050,9 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 	}
 	var last error = core.ErrNotAvailable
 	var firstOpeningError error
+	// The first input that was opened and did not start. When the retry then
+	// finds no free connection, that is our own first one still closing.
+	var opened *TuneError
 	var failures []TuneInputFailure
 	if len(candidates) == 0 && !earliestRetry.IsZero() {
 		return &TuneError{Code: "source_cooldown", Stage: "source_selection", RetryAfter: earliestRetry.Sub(s.o.Now()), cause: core.ErrNotAvailable}
@@ -1223,6 +1226,7 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			log.Info("live source ready", readyAttrs...)
 			return nil
 		}
+		h, known := s.inputHealth(ss)
 		ss.owned.close()
 		ss.owned = nil
 		s.revokeInput(ss)
@@ -1234,12 +1238,16 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			continue
 		}
 		attempt := Diagnose("source_start", err)
+		if opened == nil && !errors.Is(err, ErrProviderBusy) {
+			opened = attempt
+		}
+		ours := known && h.sending() && endedByOurLimit(attempt, only)
 		if firstOpeningError == nil {
 			firstOpeningError = attempt.ownerCause
 		}
 		last = attempt
 		failures = append(failures, inputFailure(src.ID, last))
-		if !errors.Is(ctx.Err(), context.Canceled) {
+		if !ours && !errors.Is(ctx.Err(), context.Canceled) {
 			s.recordSourceHealth(c.ID, src, err, false)
 		}
 		health := s.sourceStatus(c.ID, src)
@@ -1250,12 +1258,22 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			log.Warn("live source attempt failed", attrs...)
 		}
 	}
+	if opened != nil && errors.Is(last, ErrProviderBusy) {
+		last = opened
+	}
 	detail := *Diagnose("source_start", last)
 	if firstOpeningError != nil {
 		detail.ownerCause = firstOpeningError
 	}
 	detail.Inputs = failures
 	return &detail
+}
+
+// endedByOurLimit reports a failed start that says nothing against an input
+// which still sends, so that the next press may use it at once. Where FFmpeg
+// found fault with it, another input goes first if there is one.
+func endedByOurLimit(attempt *TuneError, only bool) bool {
+	return attempt.Code == "timeout" && (only || attempt.ownerCause == nil)
 }
 
 func (s *Service) channelSourceEnabled(ctx context.Context, id string) bool {

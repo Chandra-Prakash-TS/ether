@@ -600,6 +600,16 @@ func (s *tsSplicer) isKey(pkt []byte, pl int) bool {
 	return false
 }
 
+// findsKeys reports a video codec whose keyframes isKey reads from the picture
+// data. Others are only seen when the provider flags them.
+func (s *tsSplicer) findsKeys() bool {
+	switch s.videoType {
+	case 0x01, 0x02, 0x1b, 0x24:
+		return s.videoPID != tsNoPID
+	}
+	return false
+}
+
 // pesTimes returns the PES header's PTS and DTS positions in pkt (-1 absent).
 func pesTimes(pkt []byte, pl int) (pts, dts int) {
 	pts, dts = -1, -1

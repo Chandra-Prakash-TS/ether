@@ -236,6 +236,10 @@ func ByKey(ctx context.Context, tx *sql.Tx, table, order, cursor string, ceiling
 		if err != nil {
 			return "", false, err
 		}
+		// SQLite compiles a statement again each time a bound end of a range changes, to
+		// plan by its value. For one row that took as long as the row itself. "+?" has no value
+		// to plan by.
+		r.Where = strings.ReplaceAll(r.Where, "?", "+?")
 		if err := bite(r); err != nil {
 			return "", false, err
 		}

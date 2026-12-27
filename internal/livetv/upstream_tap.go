@@ -1095,7 +1095,7 @@ func (t *upstreamTap) readAs(ctx context.Context, rd *tapReader, off int64, p []
 	}
 	end := t.written
 	if rd != nil && rd.pace != nil && t.ts != nil && len(t.marks) > 0 {
-		end = t.paceLocked(rd.pace, off)
+		end = t.paceLocked(rd, off)
 		if end <= off {
 			return 0, off, nil
 		}
@@ -1113,18 +1113,57 @@ func (t *upstreamTap) readAs(ctx context.Context, rd *tapReader, off int64, p []
 }
 
 // paceLocked is the end of what a paced reader at off may have now: media
-// up to its start plus elapsed play time plus tapPaceLead.
-func (t *upstreamTap) paceLocked(p *tapPace, off int64) int64 {
-	now := time.Now()
+// up to its start plus elapsed play time plus its grant's paceLead.
+func (t *upstreamTap) paceLocked(rd *tapReader, off int64) int64 {
+	p, now := rd.pace, time.Now()
 	if !p.anchored {
 		p.anchored, p.clock, p.wall = true, t.clockAtLocked(off), now
 	}
-	limit := p.dueClock(now) + int64(tapPaceLead/time.Millisecond)*tsClockHz/1000
+	limit := p.dueClock(now) + int64(rd.g.paceLead()/time.Millisecond)*tsClockHz/1000
 	i := sort.Search(len(t.marks), func(i int) bool { return t.marks[i].clock > limit })
 	if i == len(t.marks) {
 		return t.written
 	}
 	return t.marks[i].off
+}
+
+// paceLead is how far ahead of real time the grant's reader may run. A copy hands
+// its app nothing but whole pieces, so it runs ahead by those (handOver).
+func (g *inputGrant) paceLead() time.Duration {
+	return max(tapPaceLead, time.Duration(g.handOver.Load()))
+}
+
+// wholePieces is how many pieces of at least cut, from one full picture to a later
+// one, already lie within what g's reader may have at its start.
+func (t *upstreamTap) wholePieces(g *inputGrant, cut time.Duration) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ts == nil {
+		return 0
+	}
+	from := int64(-1)
+	for rd := range t.active {
+		if rd.g == g && (from < 0 || rd.start < from) {
+			from = rd.start
+		}
+	}
+	n, begun, last := 0, false, int64(0)
+	for _, m := range t.marks {
+		if from < 0 || !m.key || m.entry < from {
+			continue
+		}
+		if !begun {
+			begun, last, from = true, m.clock, m.entry
+			continue
+		}
+		if time.Duration(m.clock-t.clockAtLocked(from))*time.Second/tsClockHz > g.paceLead() {
+			break
+		}
+		if time.Duration(m.clock-last)*time.Second/tsClockHz >= cut {
+			n, last = n+1, m.clock
+		}
+	}
+	return n
 }
 
 // refillSteadyInput re-anchors ss's paced release at its reader, so the
@@ -1544,6 +1583,14 @@ func (s *Service) serveTapped(w http.ResponseWriter, r *http.Request, g *inputGr
 	t.mu.Lock()
 	query := r.URL.Query()
 	join := query.Get(relayJoinQuery)
+	if join == "" && g.reserve > 0 {
+		// A provider that sends some seconds at once has its first full picture
+		// further back in them. A reader that began before that one was read in
+		// would run into its pace ahead of it, and see no picture at all.
+		t.mu.Unlock()
+		t.awaitOpened(r.Context(), openingKeyNear)
+		t.mu.Lock()
+	}
 	off := t.joinLocked(g, join)
 	if join == "decoder-splice" && t.ts != nil && t.ts.maxPTS >= 0 {
 		if ns, err := strconv.ParseInt(query.Get("pts_ns"), 10, 64); err == nil && ns >= 0 {
@@ -2202,7 +2249,7 @@ func (t *upstreamTap) stallDecisionLocked(now time.Time) tapStallDecision {
 			}
 			if p := rd.pace; p != nil && p.anchored && i > 0 {
 				held := t.marks[i-1].clock - p.dueClock(now)
-				ahead = min(time.Duration(max(held, 0))*time.Second/tsClockHz, tapPaceLead)
+				ahead = min(time.Duration(max(held, 0))*time.Second/tsClockHz, rd.g.paceLead())
 			}
 		}
 		if first {
@@ -2296,13 +2343,13 @@ func (t *upstreamTap) resizeLocked(n int) {
 
 // readerDepthLocked is a reader's whole reserve: media in the tap ahead of
 // it, plus, for a paced reader, what it has been handed beyond play time
-// (up to tapPaceLead), which its consumer holds and plays through a stall.
+// (up to its paceLead), which its consumer holds and plays through a stall.
 func (t *upstreamTap) readerDepthLocked(rd *tapReader) time.Duration {
 	d := t.depthLocked(rd.off)
 	if p := rd.pace; p != nil && p.anchored && t.ts != nil && len(t.marks) > 0 {
 		due := p.dueClock(time.Now())
 		if held := t.clockAtLocked(rd.off) - due; held > 0 {
-			d += min(time.Duration(held)*time.Second/tsClockHz, tapPaceLead)
+			d += min(time.Duration(held)*time.Second/tsClockHz, rd.g.paceLead())
 		}
 	}
 	return d

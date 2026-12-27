@@ -117,6 +117,8 @@ type relayProducer struct {
 	churnAt   []time.Time
 	slateRuns int
 	producing atomic.Bool
+	// longest is the longest piece cut so far (run loop only).
+	longest time.Duration
 	// openingBusy lets the tune deadline report local encoder admission.
 	openingBusy atomic.Bool
 	// damaged is set when copy segments failed their decode check: the
@@ -442,6 +444,7 @@ func (p *relayProducer) adopt(id string, hls core.HLSSession, cancel context.Can
 	p.tl.producerStarted(p.startedAt)
 	p.tl.setPicture(info, dec)
 	p.updateOutputDeadline(info, dec)
+	p.setHandOver(info, dec, 0)
 	origin := &localRelayOrigin{hls: hls, name: id}
 	if p.ingest.origin == nil {
 		p.ingest.origin = origin
@@ -461,6 +464,45 @@ func (p *relayProducer) adopt(id string, hls core.HLSSession, cancel context.Can
 	}
 	p.log.Info("owned relay producer started", "producer", id, "video_copy", dec.VideoCopy, "audio_copy", dec.AudioCopy, "container", dec.Container, "video_codec", dec.VideoCodec)
 	return nil
+}
+
+// handOver is how much media the app of a copied channel is to have in hand. It asks
+// for the list again after a target, and by then the next piece must be in it, which
+// can't be handed out before its end has come. What the provider sent ahead covers
+// that; kept back in Ether it would only cover it once the app has run dry.
+func handOver(target, piece time.Duration) time.Duration { return target + piece + time.Second }
+
+// setHandOver lets the reader of the input and the playlist run ahead by whole pieces
+// while the picture is copied. An encoder cuts where it likes and needs none of it.
+func (p *relayProducer) setHandOver(info core.MediaInfo, dec core.Decision, cut time.Duration) {
+	ss := p.sess.Load()
+	if p.s == nil || ss == nil {
+		return
+	}
+	if owner := ss.sharedInput.Load(); owner != nil {
+		ss = owner
+	}
+	g := p.s.sessionGrant(ss)
+	var lead time.Duration
+	pieces := 0
+	if dec.VideoCopy && keyframeRelayOpening(info) {
+		piece := max(p.s.relayCopyGOP(ss, info), cut)
+		lead = handOver(p.tl.expectedTarget(), piece)
+		if browserRelayStartup(p.caps) {
+			// These players only get a list that holds this many.
+			lead = max(lead, browserOpeningSegments*piece+time.Second)
+		}
+	}
+	if g != nil {
+		g.handOver.Store(int64(lead))
+		g.mu.Lock()
+		tap := g.tap
+		g.mu.Unlock()
+		if lead > 0 && cut > 0 && tap != nil {
+			pieces = tap.wholePieces(g, time.Second)
+		}
+	}
+	p.tl.setHandOver(lead, pieces)
 }
 
 // replacedCloseWait is how long a new producer waits for the end of the old one.
@@ -687,6 +729,16 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			}
 			return false
 		}
+	}
+	if !opened {
+		p.longest = 0 // of this producer
+	}
+	if seg.dur > p.longest || !p.tl.started() {
+		p.longest = max(p.longest, seg.dur)
+		p.mu.Lock()
+		info, dec := p.info, p.dec
+		p.mu.Unlock()
+		p.setHandOver(info, dec, p.longest)
 	}
 	p.mu.Lock()
 	p.openedMedia = true

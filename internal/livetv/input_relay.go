@@ -124,9 +124,10 @@ type inputGrant struct {
 	// original source entry, not the resolved URL); immutable.
 	histChannel string
 	histSrc     StreamSource
-	admitting   atomic.Bool // cold admission tries another input after one refusal
-	paced       atomic.Bool // initial provider tune-gap slot booked once per grant
-	reported    atomic.Bool // the grant's session has been counted in history
+	admitting   atomic.Bool  // cold admission tries another input after one refusal
+	paced       atomic.Bool  // initial provider tune-gap slot booked once per grant
+	reported    atomic.Bool  // the grant's session has been counted in history
+	handOver    atomic.Int64 // how far its reader runs ahead when it copies whole pieces (time.Duration); see relayProducer.handOver
 	service     *Service
 	direct      *directStreamState // shared reuse/re-resolve state for direct live streams
 

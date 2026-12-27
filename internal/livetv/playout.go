@@ -1542,7 +1542,7 @@ func (s *Service) startIPTVSource(ctx context.Context, ss *session, sniffBudget,
 		// The provider sends. How far away its first keyframe is says
 		// nothing against it, so that time does not count.
 		waiting := time.Now()
-		if !s.awaitOpeningKey(ctx, ss, 300*time.Millisecond) {
+		if !s.awaitOpeningKey(ctx, ss, openingKeyNear) {
 			probeCancel()
 			stopProbe()
 			if !s.awaitOpeningKey(ctx, ss, copyCutWait) {
@@ -1696,6 +1696,14 @@ func (s *Service) awaitOpeningKey(ctx context.Context, ss *session, limit time.D
 	// Nobody reads the connection meanwhile. It must not close as idle.
 	t.attach()
 	defer t.detach()
+	return t.awaitOpened(ctx, limit)
+}
+
+// openingKeyNear is how soon a connection's first keyframe has to come for the look
+// at the input to go on waiting for it. Otherwise the look starts anew once it is there.
+const openingKeyNear = 300 * time.Millisecond
+
+func (t *upstreamTap) awaitOpened(ctx context.Context, limit time.Duration) bool {
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for began := time.Now(); !t.opened(time.Since(began)); {

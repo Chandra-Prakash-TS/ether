@@ -88,6 +88,14 @@ type ownedTimeline struct {
 	// HLS player fails a live playlist that first lists fewer than three.
 	startAheadSegs int
 	producerAt     time.Time // when the current producer started (startAheadSegs)
+	// handOver, set for a copy, is how much media the app is to have in hand:
+	// pieces are not held back while it has less. Zero paces every piece.
+	handOver time.Duration
+	// startPieces is how many whole pieces of the first playlist the provider has
+	// already handed over; they are cut within moments.
+	startPieces int
+	hand        time.Duration // media published and not played yet, at handAt
+	handAt      time.Time
 	// rebaseMedia, set for Ether's own producers (the relay), rewrites each
 	// published fMP4 segment's decode times so its media time is its place
 	// on the session clock (seg.start, the plan's windowStartSeconds): a
@@ -567,6 +575,11 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			// played this one. The next is then only just there, or not.
 			enough = false
 		}
+		if len(t.pending) < min(t.startPieces, browserOpeningSegments) && now.Sub(t.firstAt) < startPiecesWait {
+			// An app asks again only after the target. What is there already
+			// belongs in the first list, or it has nothing to play until then.
+			enough = false
+		}
 		// A producer still ahead of real time is racing through the
 		// backlog: its next segments are moments away, so the first
 		// playlist lists startAheadSegs. It waits only while ahead, never
@@ -575,7 +588,7 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		if enough && ahead && len(t.pending) < t.startAheadSegs {
 			enough = false
 		}
-		if !enough && now.Sub(t.firstAt) < t.startWaitLocked() {
+		if !enough && now.Sub(t.firstAt) < max(t.startWaitLocked(), t.startPiecesWaitLocked()) {
 			return
 		}
 		t.target = projTarget
@@ -613,7 +626,8 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		// must not hold the next one back for its whole length.
 		due := t.lastAt.Add(t.nextDueLocked())
 		excess := t.depthLocked()-head.dur >= t.reserve+t.target
-		if t.nextSeq >= t.openingDemand && t.reserve > 0 && now.Before(due) && !excess {
+		short := t.inHandLocked(now) < t.handOver
+		if t.nextSeq >= t.openingDemand && t.reserve > 0 && now.Before(due) && !excess && !short {
 			break
 		}
 		at := due
@@ -673,6 +687,11 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			outputLate = false
 			inputFailed = inputFailed && !encoderOnly
 		}
+		if t.slating == 0 && elapsed < await && t.handOver > 0 && t.inHandLocked(now) > t.target {
+			// The app was given its pieces ahead and still plays them. The
+			// provider may well be back before they are through.
+			quiet, inputFailed, outputLate = false, false, false
+		}
 		for (inputFailed || quiet || outputLate) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
 			if !t.publishSlateLocked() {
 				break
@@ -683,6 +702,40 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 	if changed {
 		t.wakeLocked()
 	}
+}
+
+// startPiecesWait bounds the wait for pieces that only have to be cut, in case the
+// copy cuts them otherwise than expected.
+const startPiecesWait = time.Second
+
+func (t *ownedTimeline) startPiecesWaitLocked() time.Duration {
+	if t.startPieces > 1 {
+		return startPiecesWait
+	}
+	return 0
+}
+
+// setHandOver says how much media the app is to have in hand, and how many whole
+// pieces of the first playlist are only waiting to be cut.
+func (t *ownedTimeline) setHandOver(d time.Duration, pieces int) {
+	t.mu.Lock()
+	t.handOver, t.startPieces = d, pieces
+	t.mu.Unlock()
+}
+
+// inHandLocked is the media the app has been offered and cannot have played yet.
+func (t *ownedTimeline) inHandLocked(now time.Time) time.Duration {
+	return max(0, t.hand-max(0, now.Sub(t.handAt)))
+}
+
+// expectedTarget is the target duration, or what it will be as far as is known.
+func (t *ownedTimeline) expectedTarget() time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.target > 0 {
+		return t.target
+	}
+	return t.projectedTargetLocked()
 }
 
 // silentChannelEnd is how long a channel that had a picture may go without one.
@@ -776,6 +829,7 @@ func (t *ownedTimeline) appendLocked(seg *ownedSegment, at time.Time) {
 	}
 	seg.pdt = pdt
 	t.window = append(t.window, seg)
+	t.hand, t.handAt = t.inHandLocked(at)+seg.dur, at
 	t.lastAt, t.lastDur = at, seg.dur
 	if t.dvr != nil {
 		seg.disk = t.dvr.Save(seg.seq, seg.data)

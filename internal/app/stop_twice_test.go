@@ -183,10 +183,26 @@ func takeEveryConnection(t *testing.T, a *App) (release func()) {
 		}
 		held = append(held, func() { _ = rows.Close(); _ = conn.Close() })
 	}
-	return sync.OnceFunc(func() {
+	// A console is open and wants the change at once, too: nobody's press waits for it.
+	_, leave := a.streamRT.hub.Subscribe(0)
+	a.streamRT.mu.Lock()
+	if a.streamRT.dashTimer != nil {
+		a.streamRT.dashTimer.Stop()
+		a.streamRT.dashTimer = nil
+	}
+	a.streamRT.lastDash = time.Time{}
+	a.streamRT.mu.Unlock()
+	free := sync.OnceFunc(func() {
+		leave()
 		cancel()
 		for _, giveBack := range held {
 			giveBack()
 		}
 	})
+	// Only against a press that hangs.
+	hung := time.AfterFunc(10*time.Minute, func() {
+		t.Error("a press waited for a connection of the database")
+		free()
+	})
+	return func() { hung.Stop(); free() }
 }

@@ -368,20 +368,23 @@ func (a *App) onPlaybackSubtitleEvent(ev playback.Event) {
 	if len(pending) == 0 {
 		return
 	}
-	var title *core.Title
-	if a.catalog != nil && live.Key != 0 {
-		title, _ = a.catalog.CachedTitle(context.Background(), live.Key)
-	}
-	if title == nil && live.Key != 0 {
-		title = &core.Title{Key: live.Key}
-	}
 	sctx := a.playback.SessionContext(live.ID)
 	if sctx == nil {
 		sctx = context.Background()
 	}
-	for _, extURL := range pending {
-		a.subtitles.StartCorrection(sctx, title, extURL, a.liveReleaseAccess(live))
-	}
+	// Whoever starts the film doesn't wait until its title has been read.
+	a.background.Start(func(ctx context.Context) {
+		var title *core.Title
+		if a.catalog != nil && live.Key != 0 {
+			title, _ = a.catalog.CachedTitle(ctx, live.Key)
+		}
+		if title == nil && live.Key != 0 {
+			title = &core.Title{Key: live.Key}
+		}
+		for _, extURL := range pending {
+			a.subtitles.StartCorrection(sctx, title, extURL, a.liveReleaseAccess(live))
+		}
+	})
 }
 
 func (a *App) cachedEmbeddedCues(src string, info *core.MediaInfo) func() [][]subtitles.Cue {

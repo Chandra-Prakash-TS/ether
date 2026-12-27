@@ -57,6 +57,7 @@ func TestPluginPhotosOpenInPlex(t *testing.T) {
 	picture := makeTestPNG(t, 400, 300)
 	video := bytes.Repeat([]byte("0123456789abcdef"), 64)
 	copy(video[:12], []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'})
+	phone := append([]byte("\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"), bytes.Repeat([]byte{7}, 200)...)
 	const pluginID = "community.example.pictures"
 	install := func(version, script string) {
 		t.Helper()
@@ -79,13 +80,14 @@ func TestPluginPhotosOpenInPlex(t *testing.T) {
 	if _, err := a.pluginsRT.pluginitems.UpsertItems(ctx, pluginID, "picture", []core.KindItem{
 		{ID: "a", Level: "album", Title: "Holiday"},
 		{ID: "p", Level: "photo", ParentID: "a", Title: "Beach", Playable: true},
+		{ID: "q", Level: "photo", ParentID: "a", Title: "Cat", Playable: true},
 		{ID: "v", Level: "clip", ParentID: "a", Title: "Waves", Playable: true},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	keys := map[string]core.RatingKey{}
 	var library core.LibraryID
-	for _, id := range []string{"a", "p", "v"} {
+	for _, id := range []string{"a", "p", "q", "v"} {
 		item, lib, err := a.pluginsRT.pluginitems.GetByExternal(ctx, pluginID, "picture", id)
 		if err != nil {
 			t.Fatal(err)
@@ -104,13 +106,15 @@ func TestPluginPhotosOpenInPlex(t *testing.T) {
 		}
 		return string(ref)
 	}
-	pictureRef, videoRef := put("picture", picture), put("video", video)
+	pictureRef, phoneRef, videoRef := put("picture", picture), put("phone", phone), put("video", video)
 	install("1.0.1", fmt.Sprintf(`function handle(req) {
 		if (!req.path || req.path.indexOf("/resolve") < 0) return {status: 200, body: {status: "ok"}};
 		if (req.body.item.id === "p") return {status: 200, body: {sources: [{id: "s", pattern: "range", mime: "image/png", size: %d, blobRef: %q}]}};
+		if (req.body.item.id === "q") return {status: 200, body: {sources: [{id: "s", pattern: "range", mime: "application/octet-stream", size: %d, blobRef: %q}]}};
 		return {status: 200, body: {sources: [{id: "s", pattern: "range", mime: "video/mp4", size: %d, blobRef: %q}]}};
-	}`, len(picture), pictureRef, len(video), videoRef))
+	}`, len(picture), pictureRef, len(phone), phoneRef, len(video), videoRef))
 	put("picture", picture)
+	put("phone", phone)
 	put("video", video)
 	a.frontends.publishLibrarySections()
 
@@ -166,8 +170,8 @@ func TestPluginPhotosOpenInPlex(t *testing.T) {
 	server := "server://" + got.MediaContainer.MachineIdentifier + "/com.plexapp.plugins.library"
 	page := func(id string) string { return "/library/metadata/" + keys[id].String() }
 
-	if both := names(read("GET", page("a")+"/children")); both != "p:photo v:clip" {
-		t.Fatalf("the album lists %q, want its photo and its video", both)
+	if both := names(read("GET", page("a")+"/children")); both != "p:photo q:photo v:clip" {
+		t.Fatalf("the album lists %q, want its photos and its video", both)
 	}
 	// Before the plugin was asked for the file, nobody knows that it is a png.
 	photo := read("GET", page("p"))[0]
@@ -186,6 +190,12 @@ func TestPluginPhotosOpenInPlex(t *testing.T) {
 	if size, _, err := image.DecodeConfig(w.Body); err != nil || size.Width != 200 || size.Height != 150 {
 		t.Fatalf("the photo in the screen's size: %+v %v, want 200 x 150", size, err)
 	}
+	// Ether can't redraw an iPhone's HEIC. The app gets the file, not an error.
+	part = read("GET", page("q"))[0].Media[0].Part[0].Key
+	w = call("GET", "/photo/:/transcode?width=200&height=150&format=jpeg&url="+url.QueryEscape(part))
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/heic" || !bytes.Equal(w.Body.Bytes(), phone) {
+		t.Fatalf("the phone's photo in the screen's size: %d %q, %d bytes", w.Code, w.Header().Get("Content-Type"), w.Body.Len())
+	}
 	clip := read("GET", page("v"))[0]
 	if w := call("GET", clip.Media[0].Part[0].Key); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), video) {
 		t.Fatalf("the video's file: %d, %d bytes; want the video", w.Code, w.Body.Len())
@@ -195,9 +205,9 @@ func TestPluginPhotosOpenInPlex(t *testing.T) {
 		for _, q := range []struct{ uri, start, want, first string }{
 			{page("p"), "", "p:photo", "p"},
 			{page("v"), "", "v:clip", "v"},
-			{page("a"), "", "p:photo v:clip", "p"},
-			{page("a") + "/children", "v", "p:photo v:clip", "v"},
-			{fmt.Sprintf("/library/sections/%d/all", library), "v", "p:photo v:clip", "v"},
+			{page("a"), "", "p:photo q:photo v:clip", "p"},
+			{page("a") + "/children", "v", "p:photo q:photo v:clip", "v"},
+			{fmt.Sprintf("/library/sections/%d/all", library), "v", "p:photo q:photo v:clip", "v"},
 		} {
 			target := "/playQueues?type=" + kind + "&uri=" + url.QueryEscape(server+q.uri)
 			if q.start != "" {

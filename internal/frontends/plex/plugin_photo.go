@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/libpath"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/mediasafety"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/reading"
@@ -87,6 +88,14 @@ func photoContentType(head []byte, declared string) string {
 	if ct := http.DetectContentType(head); strings.HasPrefix(ct, "image/") {
 		return ct
 	}
+	if len(head) >= 12 && string(head[4:8]) == "ftyp" {
+		switch string(head[8:12]) {
+		case "heic", "heix", "mif1":
+			return "image/heic"
+		case "avif":
+			return "image/avif"
+		}
+	}
 	declared, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(declared)), ";")
 	if strings.HasPrefix(declared, "image/") && declared != "image/*" && !strings.Contains(declared, "svg") {
 		return declared
@@ -155,7 +164,16 @@ func (s *Server) servePhotoPart(w http.ResponseWriter, r *http.Request, key fron
 		writeHTTPError(w, http.StatusBadGateway)
 		return
 	}
-	s.writePluginImageBytes(w, r, data, photoContentType(data, media.MIME))
+	contentType := photoContentType(data, media.MIME)
+	switch {
+	case s.tryWritePluginImageBytes(w, r, data, contentType):
+	case strings.HasPrefix(contentType, "image/"):
+		// It can't be drawn anew here: an iPhone's HEIC, or more pixels than the
+		// budget. An app may still be able to show the file itself.
+		writeArtworkBytes(w, r, data, contentType, kitimages.Revalidate)
+	default:
+		writeHTTPError(w, http.StatusBadGateway)
+	}
 }
 
 // pluginPhotoPart is the plugin item whose file a picture request names.

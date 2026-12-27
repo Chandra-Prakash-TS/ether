@@ -579,7 +579,9 @@ describe("cluster helpers", () => {
   });
 
   it("groups egress routes by measured IP in canonical order", () => {
-    const node = (caps: Omit<ClusterNode["caps"], "transcode"> & { transcode?: boolean }): ClusterNode => ({
+    const node = (
+      caps: Omit<ClusterNode["caps"], "transcode"> & { transcode?: boolean },
+    ): ClusterNode => ({
       id: "n",
       name: "n",
       live: true,

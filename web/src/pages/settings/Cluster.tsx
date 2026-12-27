@@ -111,7 +111,9 @@ const EGRESS_ROUTE_ORDER = [
   "plextv",
 ] as const;
 
-export function nodeEgressEntries(n: ClusterNode): Array<{ key: string; label: string; ip: string }> {
+export function nodeEgressEntries(
+  n: ClusterNode,
+): Array<{ key: string; label: string; ip: string }> {
   const caps = n.caps;
   if (!caps) return [];
   const hasCurrent = Boolean(caps.egressDirectIp) || caps.egressRoutes != null;

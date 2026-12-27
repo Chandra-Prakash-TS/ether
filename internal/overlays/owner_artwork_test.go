@@ -215,11 +215,17 @@ func TestStudioTitleTextLaysOutShortLongAndJapaneseTitles(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// The letters, without the soft shadow under them.
+			for i := 0; i < len(layer.Pix); i += 4 {
+				if layer.Pix[i] < 128 {
+					layer.Pix[i+3] = 0
+				}
+			}
 			ink := alphaBounds(layer)
 			if ink.Empty() || !ink.In(image.Rect(58, 305, 446, 545)) {
 				t.Fatalf("title ink falls outside the title box: %v", ink)
 			}
-			if title == "Tears of Steel" && (ink.Dy() < 158 || ink.Dy() > 174 || ink.Dx() < 291 || ink.Dx() > 312) {
+			if title == "Tears of Steel" && (ink.Dy() < 154 || ink.Dy() > 174 || ink.Dx() < 287 || ink.Dx() > 312) {
 				t.Fatalf("expected the measured two-line title treatment, got %v", ink)
 			}
 			if title[0] == 'A' && (ink.Min.Y+ink.Max.Y < 894 || ink.Min.Y+ink.Max.Y > 922) {

@@ -100,10 +100,13 @@ type Variant struct {
 	Tags     []string `json:"tags,omitempty"`
 }
 type Artwork struct {
-	Posters        []Variant `json:"posters"`
-	Stills         []Variant `json:"stills,omitempty"`
-	PinnedStill    string    `json:"pinnedStill,omitempty"`
-	Backdrops      []Variant `json:"backdrops"`
+	Posters     []Variant `json:"posters"`
+	Stills      []Variant `json:"stills,omitempty"`
+	PinnedStill string    `json:"pinnedStill,omitempty"`
+	Backdrops   []Variant `json:"backdrops"`
+	// Logos are the title logos the metadata source offers. They are read with
+	// the other variants and never saved.
+	Logos          []Variant `json:"-"`
 	PinnedPoster   string    `json:"pinnedPoster,omitempty"`
 	PinnedBackdrop string    `json:"pinnedBackdrop,omitempty"`
 }
@@ -786,20 +789,73 @@ func clearlogoPath(t *core.Title) string {
 	return t.LogoPath
 }
 
-func (s *Service) loadClearlogo(ctx context.Context, t *core.Title) []byte {
+// loadClearlogo reads the title's logo at a size that suits a picture width
+// pixels wide. A title that has only been listed so far has no logo of its own
+// on record, and one on record can be gone: both take the source's best one.
+func (s *Service) loadClearlogo(ctx context.Context, t *core.Title, lang string, width int) []byte {
 	if t != nil && t.ManualArtwork&core.ManualLogo != 0 {
 		if data, _, err := s.ownerArtwork(ctx, t, "logo"); err == nil && validClearlogo(data) {
 			return data
 		}
 	}
-	if t == nil || t.LogoPath == "" || t.Type == core.TypeEpisode {
+	if t == nil || t.Type == core.TypeEpisode {
 		return nil
 	}
-	raw, _, err := s.metadataImage(ctx, t, clearlogoPath(t), 500)
-	if err != nil || !validClearlogo(raw) {
+	size := 500
+	if width > 1000 {
+		size = 1280
+	}
+	failed := false
+	read := func(path string) []byte {
+		raw, _, err := s.metadataImage(ctx, t, path, size)
+		if err == nil && validClearlogo(raw) {
+			return raw
+		}
+		failed = failed || err != nil && !errors.Is(err, core.ErrNotFound) && !errors.Is(err, artwork.ErrNotFound)
 		return nil
 	}
-	return raw
+	known := clearlogoPath(t)
+	if known != "" {
+		if raw := read(known); raw != nil {
+			return raw
+		}
+	}
+	art, err := s.providerVariants(ctx, t, lang)
+	if err != nil {
+		failed = failed || !errors.Is(err, core.ErrNotAvailable) && !errors.Is(err, core.ErrNotFound) && !errors.Is(err, core.ErrUnsupported)
+	} else if path := pickLogo(art.Logos, lang, t.Language); path != "" && path != known {
+		if raw := read(path); raw != nil {
+			return raw
+		}
+	}
+	if failed {
+		// The next request may well get the logo: don't keep a picture without it.
+		kitimages.MarkNoStore(ctx)
+	}
+	return nil
+}
+
+// pickLogo prefers a logo in the viewer's language, then English, then one
+// without a language.
+func pickLogo(logos []Variant, lang, original string) string {
+	path := func(v Variant) (string, string, int) {
+		return clearlogoPath(&core.Title{LogoPath: v.Path}), v.Language, 0
+	}
+	pref := selection.New(lang, original)
+	if best, i := selection.Pick(pref, logos, "", "", path); i >= 0 && pref.Rank(logos[i].Language) > pref.Rank("") {
+		return best
+	}
+	for _, want := range []string{"en", ""} {
+		for _, v := range logos {
+			if v.Language == want {
+				return clearlogoPath(&core.Title{LogoPath: v.Path})
+			}
+		}
+	}
+	if len(logos) > 0 {
+		return clearlogoPath(&core.Title{LogoPath: logos[0].Path})
+	}
+	return ""
 }
 
 // Paths returns owner-approved variants, selected by language and actual tags.
@@ -985,7 +1041,7 @@ func (s *Service) PosterSized(ctx context.Context, u *core.User, t *core.Title, 
 		}
 
 		if wantStudio && evalCfg.ArtworkMode == ArtworkModeTextless && posterIsTextless {
-			logoBytes = s.loadClearlogo(ctx, t)
+			logoBytes = s.loadClearlogo(ctx, t, lang, width)
 			if len(logoBytes) == 0 && !evalCfg.wantsStudioTitle(t) {
 				path = art.FallbackPoster
 				posterIsTextless = false
@@ -1116,7 +1172,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 	}
 	parts := []any{elements, elements.titleFallback, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), studioPosterRendererVersion, width}
 	if settings.usesLandscapeLook() {
-		parts = append(parts, "landscape-look-v1")
+		parts = append(parts, "landscape-look-v2")
 		if settings.containArtwork {
 			parts = append(parts, "contain-artwork")
 		}
@@ -1291,6 +1347,49 @@ func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements 
 
 // LandscapeCard renders a 16:9 backdrop card (falling back to the title poster
 // when no backdrop is available) composited with the active studio overlay.
+func (v Settings) hasWideShade() bool {
+	if !v.usesLandscapeLook() {
+		return false
+	}
+	look := v.Canvas.LandscapeLook
+	on := func(tone string) bool { return tone == "black" || tone == "colored" }
+	return on(look.Shade) || on(look.TopShade)
+}
+
+// forLandscape is the design as its wide card draws it: the wide look's own
+// choices in place of the poster's.
+func (v Settings) forLandscape() Settings {
+	v.landscapeTarget = true
+	if !v.usesLandscapeLook() {
+		return v
+	}
+	look := v.Canvas.LandscapeLook
+	if look.Artwork != "" {
+		v.ArtworkMode = look.Artwork
+		if look.NoLogo {
+			v.ArtworkMode = ArtworkModeTextlessOnly
+		}
+	}
+	switch {
+	case look.Badge == "off":
+		v.Status = false
+	case look.Badge == "on":
+		v.Status = true
+		if v.RibbonShape == RibbonShapeOff {
+			v.RibbonShape = RibbonShapePill
+		}
+	}
+	if look.Details != nil {
+		v.Details = slices.Contains(look.Details, "genre") || slices.Contains(look.Details, "year")
+		v.Ratings = slices.Contains(look.Details, "score")
+		if v.Ratings || v.Details {
+			v.RatingLayout = RatingLayoutMinimalist
+			v.RatingStyle = "combined"
+		}
+	}
+	return v
+}
+
 func (v Settings) usesLandscapeLook() bool {
 	return v.landscapeTarget && v.Canvas != nil && v.Canvas.LandscapeLook != nil
 }
@@ -1305,7 +1404,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 		return nil, "", err
 	}
 	preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview)
-	cfg.landscapeTarget = true
+	cfg = cfg.forLandscape()
 	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
 	evalCfg := cfg
 	if preview != nil && cfg.Canvas != nil {
@@ -1364,7 +1463,7 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 	}
 
 	if len(data) == 0 && wantStudio && evalCfg.ArtworkMode == ArtworkModeTextless && artworkIsTextless {
-		logoBytes = s.loadClearlogo(ctx, t)
+		logoBytes = s.loadClearlogo(ctx, t, lang, width)
 		if len(logoBytes) == 0 && fallbackPath != "" && !evalCfg.wantsStudioTitle(t) {
 			path = fallbackPath
 			artworkIsTextless = false

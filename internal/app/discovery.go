@@ -635,6 +635,9 @@ func (a *App) artworkVariants(ctx context.Context, t *core.Title, lang string) (
 	for _, img := range images.Backdrops {
 		out.Backdrops = append(out.Backdrops, overlays.Variant{Path: img.FilePath, Language: img.ISO639})
 	}
+	for _, img := range images.Logos {
+		out.Logos = append(out.Logos, overlays.Variant{Path: img.FilePath, Language: img.ISO639})
+	}
 	for _, img := range images.Still {
 		out.Stills = append(out.Stills, overlays.Variant{Path: img.FilePath, Language: img.ISO639})
 	}

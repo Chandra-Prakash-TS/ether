@@ -48,7 +48,9 @@ func (s *Service) InspectWithLang(ctx context.Context, u *core.User, t *core.Tit
 type studioExplainKey struct{}
 
 func (s *Service) inspectWithAspect(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string, landscape bool) Presentation {
-	cfg.landscapeTarget = landscape
+	if landscape {
+		cfg = cfg.forLandscape()
+	}
 	out := s.presentation(ctx, u, t, cfg, lang)
 	if cfg.hasCreditsLayer() {
 		out.Layers = append(out.Layers, creditsLayerReport(t, cfg, out.Elements.CreditsLabel, lang))
@@ -89,7 +91,8 @@ func (s *Service) logoLayerReport(ctx context.Context, u *core.User, t *core.Tit
 		l.Reason = "Clearlogo is not added to episode stills"
 		return l
 	}
-	if t.LogoPath == "" || ctx.Value(studioExplainKey{}) == true && len(s.loadClearlogo(ctx, t)) == 0 {
+	explains := ctx.Value(studioExplainKey{}) == true
+	if !explains && t.LogoPath == "" || explains && len(s.loadClearlogo(ctx, t, lang, 500)) == 0 {
 		l.State = "unavailable"
 		l.Reason = "No clearlogo available for this title"
 		return l
@@ -273,6 +276,34 @@ func posterAge(t *core.Title, cfg Settings, lang string, regions []string) (age,
 		age = label
 	}
 	return age, badge
+}
+
+// posterGenres ranks genre names by how much they say about a title, with the
+// short form a poster prints where the full name is a list. Row reads and full
+// hydration bring the same names in no fixed order, so the rank also keeps a
+// poster's genre and version the same on either path.
+var posterGenres = []struct{ name, short string }{
+	{"Horror", ""}, {"Thriller", ""}, {"Science Fiction", "Sci-Fi"}, {"Sci-Fi", ""}, {"Sci-Fi & Fantasy", "Sci-Fi"}, {"Fantasy", ""}, {"Mystery", ""},
+	{"Crime", ""}, {"Rom-Com", ""}, {"Comedy", ""}, {"Romance", ""}, {"Family", ""}, {"War", ""}, {"War & Politics", "War"}, {"Action", ""},
+	{"Action & Adventure", "Action"}, {"History", ""}, {"Music", ""}, {"Western", ""}, {"Documentary", ""}, {"Drama", ""}, {"Adventure", ""},
+	{"Animation", ""}, {"Reality", ""}, {"Kids", ""}, {"News", ""}, {"Soap", ""}, {"Talk", ""},
+}
+
+// posterGenre is the one genre a poster prints: the most telling of a title's.
+func posterGenre(genres []string) string {
+	if slices.Contains(genres, "Comedy") && slices.Contains(genres, "Romance") {
+		genres = append(slices.Clone(genres), "Rom-Com")
+	}
+	for _, g := range posterGenres {
+		if !slices.Contains(genres, g.name) {
+			continue
+		}
+		if g.short != "" {
+			return g.short
+		}
+		return g.name
+	}
+	return sanitizeLabel(slices.Min(genres))
 }
 
 func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ratings.Badge, pluginSets []PluginBadgeSet, pluginLabels map[string][]string, lang string, regions ...string) Presentation {
@@ -483,9 +514,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 	var detailBase []string
 	var genre string
 	if enabled && len(t.Genres) != 0 && (cfg.usesLandscapeLook() && cfg.Details || !cfg.landscapeTarget && cfg.showsPortraitGenre()) {
-		// Both row reads and full hydration aggregate genre facts without
-		// an order. Use the same displayed genre and version on either path.
-		genre = sanitizeLabel(slices.Min(t.Genres))
+		genre = posterGenre(t.Genres)
 	}
 	detailsReason := "Year, runtime and content rating from the catalogue"
 	if enabled && cfg.Details {

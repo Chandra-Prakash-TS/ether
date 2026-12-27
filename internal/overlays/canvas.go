@@ -74,6 +74,7 @@ func (el CanvasElement) placement() ObjectPlacement {
 // bottom-to-top stacking order so the server compositor renders WYSIWYG.
 type CanvasDesign struct {
 	LandscapeLook   *landscapelook.Settings    `json:"landscapeLook,omitempty"`
+	WideInfo        *InfoLine                  `json:"wideInfo,omitempty"` // on wide cards: the score as an edge strip, or the line on a plate
 	CreditsIcon     string                     `json:"creditsIcon,omitempty"`
 	CreditsBackdrop string                     `json:"creditsBackdrop,omitempty"`
 	NetworkColor    string                     `json:"networkColor,omitempty"`
@@ -156,10 +157,7 @@ func cloneCanvas(d *CanvasDesign) *CanvasDesign {
 		Text:  d.Text,
 		Shape: d.Shape,
 	}
-	if d.LandscapeLook != nil {
-		look := *d.LandscapeLook
-		out.LandscapeLook = &look
-	}
+	out.LandscapeLook, out.WideInfo = d.LandscapeLook.Clone(), cloneInfoLine(d.WideInfo)
 	if len(d.Objects) > 0 {
 		out.Objects = make(map[string]ObjectPlacement, len(d.Objects))
 		for k, p := range d.Objects {
@@ -193,6 +191,9 @@ func normalizeCanvas(d *CanvasDesign) *CanvasDesign {
 		return nil
 	}
 	out := cloneCanvas(d)
+	if out.WideInfo != nil {
+		normalizeInfoLine(out.WideInfo)
+	}
 	out.CreditsIcon = strings.ToLower(strings.TrimSpace(out.CreditsIcon))
 	out.CreditsBackdrop = strings.ToLower(strings.TrimSpace(out.CreditsBackdrop))
 	out.NetworkColor = strings.ToLower(strings.TrimSpace(out.NetworkColor))
@@ -233,6 +234,14 @@ func validateCanvas(d *CanvasDesign) error {
 	if d.LandscapeLook != nil {
 		if err := d.LandscapeLook.Validate(); err != nil {
 			return err
+		}
+	}
+	if v := d.WideInfo; v != nil {
+		if err := validateInfoLine(v); err != nil {
+			return err
+		}
+		if v.Kind != "bar" && (v.Bar == nil || !v.Bar.Edge) {
+			return errors.New("a wide card shows its score as a bar or an edge strip")
 		}
 	}
 	if len(d.Objects) > builtinCanvasObjects || len(d.Elements) > maxCanvasElements || utf8.RuneCountInString(d.Text) > 80 {

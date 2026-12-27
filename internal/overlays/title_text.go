@@ -16,7 +16,7 @@ import (
 )
 
 // TitleTextStyle supplies lettering when the artwork is textless and no title
-// logo is available. Size, bottom clearance and shadow offset use the poster
+// logo is available. Size, bottom clearance and shadow depth use the poster
 // height. LineHeight is the baseline advance relative to the type size.
 type TitleTextStyle struct {
 	Font       string  `json:"font"`
@@ -26,6 +26,9 @@ type TitleTextStyle struct {
 	LineHeight float64 `json:"lineHeight"`
 	Bottom     float64 `json:"bottom"`
 	Shadow     float64 `json:"shadow"`
+	// Height is the tallest the whole title may be. It then stands centred
+	// in the box of that height over Bottom, where a logo would.
+	Height float64 `json:"height,omitempty"`
 }
 
 func defaultTitleTextStyle() TitleTextStyle {
@@ -54,7 +57,7 @@ func (v *TitleTextStyle) normalize() {
 
 func (v TitleTextStyle) valid() bool {
 	return (v.Font == "anton" || v.Font == "bebasneue" || labelFontKnown(v.Font)) &&
-		v.MaxLines >= 1 && v.MaxLines <= 4 && inRange(v.Size, .02, .2) &&
+		v.MaxLines >= 1 && v.MaxLines <= 4 && inRange(v.Size, .02, .25) && inRange(v.Height, 0, .5) &&
 		inRange(v.LineHeight, .7, 1.5) && inRange(v.Bottom, 0, .85) && inRange(v.Shadow, 0, .03)
 }
 
@@ -178,7 +181,15 @@ func renderTitleText(title string, style TitleTextStyle, bounds image.Rectangle)
 		last, _ := font.BoundString(face, lines[len(lines)-1])
 		first, _ := font.BoundString(face, lines[0])
 		baseline := bottom - last.Max.Y.Ceil()
-		if size < maxSize {
+		if box := height * style.Height; box > 0 {
+			tall := (len(lines)-1)*step + last.Max.Y.Ceil() - first.Min.Y.Floor()
+			if float64(tall) > box && size > 1 {
+				face.Close()
+				size = max(1, size*.97)
+				continue
+			}
+			baseline -= int(math.Round((box - float64(tall)) / 2))
+		} else if size < maxSize {
 			// A long title shrinks around the original title area's centre.
 			// Its last line should not stay pinned to the bottom of that area.
 			capHeight := float64(face.Metrics().CapHeight.Ceil()) * maxSize / size
@@ -191,7 +202,7 @@ func renderTitleText(title string, style TitleTextStyle, bounds image.Rectangle)
 			box, _ := font.BoundString(face, line)
 			fits = fits && (box.Max.X-box.Min.X).Ceil() <= width
 		}
-		if fits && size < maxSize && !addedFitMargin && len(lines) > 1 {
+		if fits && style.Height == 0 && size < maxSize && !addedFitMargin && len(lines) > 1 {
 			addedFitMargin = true
 			face.Close()
 			size = max(1, size*.98)
@@ -238,8 +249,10 @@ func paintTitleLines(bounds image.Rectangle, face font.Face, lines []string, bas
 	}
 	out := image.NewRGBA(bounds)
 	if shadow > 0 {
-		draw.DrawMask(out, area.Add(image.Pt(shadow, shadow)), image.NewUniform(color.NRGBA{A: 230}),
-			image.Point{}, mask, area.Min, draw.Over)
+		// Soft and straight below, as under a title logo.
+		letters := image.NewRGBA(area)
+		draw.DrawMask(letters, area, image.White, image.Point{}, mask, area.Min, draw.Src)
+		paintAlphaShadow(out, letters, area, 1.6*float64(shadow), float64(shadow), .75)
 	}
 	draw.DrawMask(out, area, image.White, image.Point{}, mask, area.Min, draw.Over)
 	return out

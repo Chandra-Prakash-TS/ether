@@ -81,16 +81,45 @@ func TestPostersPlusDefaultsAreReported(t *testing.T) {
 	}
 }
 
-func TestPostersPlusLandscapeReadsLandscapeValues(t *testing.T) {
-	got, err := readPostersPlusDesign(strings.NewReader("shape=landscape&_art=original&rdm=3&_vpcb=0&vpcb=1&bgr=off&_bgr=high"))
+func TestPostersPlusLinkForEitherShapeCarriesBoth(t *testing.T) {
+	settings := "&rdm=3&_vpcb=0&vpcb=1&bgr=off&_bgr=medium&_ls=1.3&_hr=1&_art=original&_lp=top_right"
+	both, err := readPostersPlusDesign(strings.NewReader("https://pp.example/poster?shape={shape}" + settings))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Shape != "landscape" || got.Design.Landscape == nil || !*got.Design.Landscape {
-		t.Fatalf("not landscape: %+v", got)
+	look := both.Design.Canvas.LandscapeLook
+	if both.Shape != "portrait" || both.Design.RatingLayout != RatingLayoutMinimalist || look == nil {
+		t.Fatalf("link holds a poster and a wide card: %+v", both)
 	}
-	if got.Design.ArtworkMode != ArtworkModeOriginal || got.Design.Vignette != VignetteDark {
-		t.Fatalf("landscape values not read first: %+v", got.Design)
+	if look.Shade != "black" || look.ShadeReach != .38 || look.LogoScale != 1.3 || look.Artwork != "original" ||
+		look.LogoAnchor != "top-right" || strings.Join(look.Details, ",") != "genre,year" {
+		t.Fatalf("wide card = %+v", look)
+	}
+	if both.Design.Layers.BottomShade != nil {
+		t.Fatal("the wide card's shade reached the poster")
+	}
+	// A link for wide posters alone says nothing of the poster, so that stays.
+	alone, err := readPostersPlusDesign(strings.NewReader("shape=landscape" + settings))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := alone.Design; alone.Shape != "landscape" || d.Canvas.LandscapeLook == nil || d.Layers != nil || d.ArtworkMode != "" || d.RatingLayout != "" {
+		t.Fatalf("wide link changed the poster: %+v", d)
+	}
+}
+
+func TestPostersPlusSaysWhatAWideCardCannotShow(t *testing.T) {
+	got, err := readPostersPlusDesign(strings.NewReader("shape=landscape&_bdm=7&_tst=ribbon&_gs=1&_rb=1&landscape_made_up=1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, status := range map[string]string{
+		"Wide card: graphic badges": "skipped", "Wide card: trending ribbon": "adjusted", "Wide card: rating logos": "adjusted",
+		"Wide card: grey while a film is in cinemas": "skipped", "landscape_made_up": "skipped",
+	} {
+		if !hasPostersPlusRow(got, name, status) {
+			t.Errorf("%q is not reported as %s: %+v", name, status, got.Report)
+		}
 	}
 }
 

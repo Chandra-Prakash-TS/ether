@@ -71,12 +71,13 @@ import (
 //     below the refused level and the pool turned over every socket it can
 //     hold without a refusal. At a real limit below the size that never
 //     happens while demand exceeds it: every normal dial waits out the
-//     pause and then they dial together, so the dials beyond the limit are
-//     refused in every wave.
+//     pause, then one asks for all and each one admitted makes room for
+//     one more (loginsFullLocked), so every wave reaches the limit and
+//     the dial beyond it is refused.
 //   - Every normal dial waits out the pause a refusal sets, so rounds are at
 //     least a pause apart, and the pause doubles with each round of the
 //     streak: a server slow to retire a socket gets 0.5 + 1 + 2 + 4 s by
-//     default, for the price of a few refused handshakes per round.
+//     default, for the price of one or two refused handshakes per round.
 //   - An excused refusal is not the provider failing. A read waits it out
 //     without spending one of its tries, and it never opens the provider's
 //     breaker, even with none of our sockets open. Only a refusal that is
@@ -110,6 +111,8 @@ type limitTiming struct {
 	widenMax      time.Duration // longest step after repeated refusals at a level
 	teardownGrace time.Duration // hedges and replacement pools leave this long for a closed socket to retire
 	refusalPause  time.Duration // dial pause after a refusal
+	countsOn      time.Duration // after that pause a server may still count a closed socket
+	slowLogin     time.Duration // a handshake without an answer this long holds no other back
 	backoffMin    time.Duration // dial pause after a first failed handshake, doubling
 	backoffMax    time.Duration
 }
@@ -119,6 +122,8 @@ const (
 	defaultLimitWidenMax = 5 * time.Minute
 	defaultTeardownGrace = 2 * time.Second
 	defaultRefusalPause  = 500 * time.Millisecond
+	defaultCountsOn      = 5 * time.Second
+	defaultSlowLogin     = 500 * time.Millisecond
 	defaultDialBackoff   = 500 * time.Millisecond
 	defaultDialBackoffMx = time.Minute
 )
@@ -136,6 +141,12 @@ func (t *limitTiming) withDefaults() {
 	if t.refusalPause <= 0 {
 		t.refusalPause = defaultRefusalPause
 	}
+	if t.countsOn <= 0 {
+		t.countsOn = defaultCountsOn
+	}
+	if t.slowLogin <= 0 {
+		t.slowLogin = defaultSlowLogin
+	}
 	if t.backoffMin <= 0 {
 		t.backoffMin = defaultDialBackoff
 	}
@@ -151,15 +162,16 @@ type connLimit struct {
 	cap             int       // throttle at what the server carried; 0 = none
 	widenAt         time.Time // next one-connection step of cap
 	widenStep       time.Duration
-	refusedAt       int       // connections the server carried at the last refusal
-	probed          bool      // cap widened since the last refusal
-	dialing         int       // unfinished dial attempts (counted in pool.live)
-	detachedDialing int       // unfinished normal dials detached after caller cancel
-	detachedWaiters int       // checkouts waiting for an in-flight detached dial
-	dialPeak        int       // peak established sockets across the overlapping attempts
-	widenGeneration uint64    // advances whenever a success widens the cap
-	dialFails       int       // consecutive failed handshakes (not refusals)
-	dialAfter       time.Time // no new handshake starts before this
+	refusedAt       int         // connections the server carried at the last refusal
+	probed          bool        // cap widened since the last refusal
+	dialing         int         // unfinished dial attempts (counted in pool.live)
+	dialsSince      []time.Time // when each of those began
+	detachedDialing int         // unfinished normal dials detached after caller cancel
+	detachedWaiters int         // checkouts waiting for an in-flight detached dial
+	dialPeak        int         // peak established sockets across the overlapping attempts
+	widenGeneration uint64      // advances whenever a success widens the cap
+	dialFails       int         // consecutive failed handshakes (not refusals)
+	dialAfter       time.Time   // no new handshake starts before this
 
 	closing         int           // sockets currently executing Close/Quit before TCP teardown completes
 	closeWake       chan struct{} // signalled when a socket closes or a handshake slot frees up
@@ -185,8 +197,10 @@ type connLimit struct {
 	// explained yet, at most teardownRounds (see dialSucceededLocked).
 	// acceptedSinceRefusal counts dials reserved after the last refusal
 	// that the server accepted, with no refusal since.
+	// Until oneAsksUntil one handshake asks for all (see loginsFullLocked).
 	excused              []excusedRound
 	acceptedSinceRefusal int
+	oneAsksUntil         time.Time
 
 	// Speculative hedge dial accounting (guarded by pool.mu).
 	hedgeReserved  int       // admitted hedges not yet holding or dialing a socket
@@ -211,6 +225,7 @@ type excusedRound struct {
 type dialTicket struct {
 	widenGeneration uint64
 	refusalRound    uint64
+	since           time.Time
 }
 
 // connLimitPatterns find a stated connection limit in refusal text.
@@ -547,6 +562,7 @@ func (p *pool) refused(err error, ticket dialTicket) refusalKind {
 	if stated == 0 && p.teardownRefusalLocked(ticket.refusalRound) {
 		pause := p.teardownPauseLocked()
 		p.limit.dialAfter = later(p.limit.dialAfter, now.Add(limitJitter(pause, pause*2)))
+		p.limit.oneAsksUntil = p.limit.dialAfter.Add(t.countsOn)
 		p.mu.Unlock()
 		p.teardownRefusals.Add(1)
 		if debuggate.Enabled(context.Background(), p.log) {
@@ -675,7 +691,7 @@ func (p *pool) dialSucceeded(ticket dialTicket) {
 func (p *pool) dialSucceededLocked(ticket dialTicket) bool {
 	resized := false
 	l := &p.limit
-	l.dialing--
+	p.dialEndedLocked(ticket)
 	p.signalDialLocked()
 	l.dialFails = 0
 	est := p.live - l.dialing
@@ -708,8 +724,8 @@ func (p *pool) dialSucceededLocked(ticket dialTicket) bool {
 	// A pool that has accepted as many fresh dials as its size without a
 	// refusal has turned over every socket it can hold: whatever refused
 	// the rounds before is behind it. At a real limit below the size the
-	// dials beyond it keep being refused (every normal dial waits out the
-	// pause, then they dial together), so this never ends that streak.
+	// dial beyond it keeps being refused in every wave, so this never ends
+	// that streak.
 	if ticket.refusalRound == l.refusalRound {
 		l.acceptedSinceRefusal++
 		if l.acceptedSinceRefusal >= p.effectiveLocked() {

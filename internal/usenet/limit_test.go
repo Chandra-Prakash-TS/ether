@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net"
+	"runtime"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -357,6 +359,115 @@ func teardownPause(p *pool) (pause time.Duration, paused bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.teardownPauseLocked(), time.Now().Before(p.limit.dialAfter)
+}
+
+// loginWaves is a pool of 6 whose server has just refused because it still counts sockets
+// we closed, and that has none left. Nothing in it goes by the clock.
+type loginWaves struct {
+	t       *testing.T
+	p       *pool
+	tickets chan dialTicket
+}
+
+func newLoginWaves(t *testing.T) *loginWaves {
+	s := nntptest.Start(t, nntptest.Options{})
+	p := poolFor(t, newFetcher(t, []config.UsenetProvider{s.Provider("p", 6)},
+		Options{limits: limitTiming{widen: time.Hour, refusalPause: time.Nanosecond, countsOn: time.Hour, slowLogin: time.Hour}}), "p")
+	p.noteClose(1)
+	if !refuseDial(p, ticketNow(p), 5, 0) {
+		t.Fatal("the refusal was not excused")
+	}
+	p.mu.Lock()
+	p.live = 0 // the reads that held them are over
+	p.mu.Unlock()
+	return &loginWaves{t: t, p: p, tickets: make(chan dialTicket, 8)}
+}
+
+func (w *loginWaves) ask(reads int) {
+	for range reads {
+		go func() {
+			ticket, err := w.p.reserveDial(w.t.Context(), 0, core.PriorityLive, false, false)
+			if err != nil {
+				w.t.Error(err)
+			}
+			w.tickets <- ticket
+		}()
+	}
+}
+
+// wave takes the handshakes that may start now: the rest say that they wait.
+func (w *loginWaves) wave(want, waiting int) (got []dialTicket) {
+	w.t.Helper()
+	for len(got) < want {
+		got = append(got, <-w.tickets)
+	}
+	for {
+		w.p.mu.Lock()
+		asleep, started := w.p.limit.liveDialWaiters, len(w.tickets)
+		w.p.mu.Unlock()
+		if started > 0 {
+			w.t.Fatalf("%d handshakes at once, want %d", want+started, want)
+		}
+		if asleep >= waiting {
+			return got
+		}
+		runtime.Gosched()
+	}
+}
+
+// While the server still counts sockets we closed, one handshake asks for all that wait:
+// each one admitted makes room for one more. A hedge does not go around it, and a probe
+// from the settings page does not wait for it.
+func TestOneHandshakeAsksWhileTheServerRefuses(t *testing.T) {
+	w := newLoginWaves(t)
+	w.ask(4)
+	first := w.wave(1, 3)
+	if _, err := w.p.reserveDial(t.Context(), 0, core.PriorityLive, true, false); !errors.Is(err, errHedgeDialSkipped) {
+		t.Fatalf("a hedge beside it = %v", err)
+	}
+	probe, err := w.p.reserveDial(t.Context(), 1, core.PriorityPrefetch, false, false)
+	if err != nil {
+		t.Fatalf("a probe beside it = %v", err)
+	}
+	w.p.releaseFailedDial(probe, false)
+	w.p.dialSucceeded(first[0])
+	for _, ticket := range w.wave(2, 1) {
+		w.p.dialSucceeded(ticket)
+	}
+	w.wave(1, 0)
+}
+
+// A login that gets no answer holds the others back only for a moment. Each such one lets
+// one more start, and it makes no room a second time when it ends.
+func TestAHangingLoginLetsTheNextOneAsk(t *testing.T) {
+	w := newLoginWaves(t)
+	w.ask(4)
+	hangs := func(ticket dialTicket) dialTicket {
+		w.p.mu.Lock()
+		defer w.p.mu.Unlock()
+		i := slices.Index(w.p.limit.dialsSince, ticket.since)
+		ticket.since = ticket.since.Add(-2 * time.Hour)
+		w.p.limit.dialsSince[i] = ticket.since
+		w.p.signalDialLocked()
+		return ticket
+	}
+	first := hangs(w.wave(1, 3)[0])
+	second := w.wave(1, 2)[0]
+	w.p.releaseFailedDial(first, false)
+	w.wave(0, 2)
+	w.p.dialSucceeded(second)
+	w.wave(2, 0)
+}
+
+// A few seconds after its last refusal a server has long forgotten the closed sockets: the
+// first film of the next day starts all its connections at once.
+func TestARefusalOfLongAgoHoldsNoLoginBack(t *testing.T) {
+	w := newLoginWaves(t)
+	w.p.mu.Lock()
+	w.p.limit.oneAsksUntil = w.p.limit.oneAsksUntil.Add(-2 * time.Hour)
+	w.p.mu.Unlock()
+	w.ask(6)
+	w.wave(6, 0)
 }
 
 // Whether a refusal is the server still counting a socket Ether closed is

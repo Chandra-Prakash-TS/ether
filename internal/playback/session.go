@@ -378,6 +378,7 @@ type session struct {
 	startupDeadline       time.Time // guarded by mu, survives generation and encoder changes
 	startupReady          bool
 	startupRecovering     bool
+	pickSearched          bool
 	startupFailed         bool
 
 	decisionTracks           plexDecisionTracks // guarded by mu

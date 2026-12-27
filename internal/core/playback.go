@@ -909,9 +909,10 @@ type SourceBinding uint8
 const (
 	// SourceBindingUnspecified keeps the exact selection locked.
 	SourceBindingUnspecified SourceBinding = iota
-	// SourceBindingExplicit is a version the viewer picked. Active encoder
-	// playback can recover an unreadable source with an equivalent release.
-	// Otherwise permanent read failures end it with ErrVersionUnreadable.
+	// SourceBindingExplicit is a version the viewer picked. A copy that is proven
+	// unreadable, or delivers nothing before the picture, gives way to the nearest copy
+	// that plays; when there is none, playback ends with an error. One that stalls later
+	// is replaced only by an equivalent release.
 	SourceBindingExplicit
 	// SourceBindingRemembered resumes the release this viewer last played.
 	// It is replaced only when it is proven unreadable.
@@ -921,8 +922,8 @@ const (
 	SourceBindingAuto
 )
 
-// ErrVersionUnreadable ends playback of a picked version whose release is
-// provably unreadable (corrupt or missing data on every provider).
+// ErrVersionUnreadable ends playback of a picked version whose release is provably
+// unreadable (corrupt or missing data on every provider) when no other copy plays.
 var ErrVersionUnreadable = fmt.Errorf("this version can't be played: the file is incomplete on your provider: %w", ErrReleaseRejected)
 
 // ErrOriginalLost means all eligible debrid accounts confirmed that the

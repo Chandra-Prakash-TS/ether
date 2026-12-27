@@ -57,6 +57,50 @@ func TestWideCardPartsNeverOverlap(t *testing.T) {
 	}
 }
 
+// Logos come from outside. One with only a speck that is solid, or only a speck
+// in an empty picture, is not blown up from that speck far past the card.
+func TestWideCardLogoIsNeverEnlargedPastTheCard(t *testing.T) {
+	s := New(nil, Options{})
+	card := image.NewRGBA(image.Rect(0, 0, 1920, 1080))
+	picture := func(faint, solid image.Rectangle) *image.RGBA {
+		img := image.NewRGBA(image.Rect(0, 0, 1280, 500))
+		draw.Draw(img, faint, image.NewUniform(color.NRGBA{255, 255, 255, 10}), image.Point{}, draw.Src)
+		draw.Draw(img, solid, image.White, image.Point{}, draw.Src)
+		return img
+	}
+	speck := image.Rect(600, 200, 601, 201)
+	word := image.Rect(300, 100, 900, 300)
+	glow := word.Inset(-40)
+	for name, c := range map[string]struct {
+		logo *image.RGBA
+		want image.Rectangle
+	}{
+		"a word in its glow":            {picture(glow, word), word},
+		"a speck in a faint picture":    {picture(glow, speck), glow},
+		"a speck in an empty picture":   {picture(speck, speck), speck},
+		"a stripe in a faint picture":   {picture(glow, image.Rect(300, 200, 900, 210)), glow},
+		"a glow far wider than the box": {picture(image.Rect(0, 0, 1280, 500), image.Rect(480, 150, 820, 290)), image.Rect(480, 150, 820, 290)},
+	} {
+		for _, at := range []string{"", "center", "right", "top-left"} {
+			l, err := s.planWideLook(card, landscapelook.Settings{LogoAnchor: at, LogoScale: 2}, wideContent{logo: c.logo}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if l.logoFrom != c.want {
+				t.Errorf("%s: read as %v, want %v", name, l.logoFrom, c.want)
+			}
+			// The scaler keeps the enlarged width for every row it reads.
+			from, to := l.logoScale()
+			if to.Dx()*from.Dy() > 2*card.Bounds().Dx()*c.logo.Bounds().Dy() {
+				t.Errorf("%s at %q: %v of the logo is enlarged to %v", name, at, from, to)
+			}
+			if !l.logoFrom.In(from) || !l.logoRect.In(to) {
+				t.Errorf("%s at %q: %v to %v loses a part of the logo", name, at, from, to)
+			}
+		}
+	}
+}
+
 func TestPosterGenreIsTheTellingOneInAShortForm(t *testing.T) {
 	for want, genres := range map[string][]string{
 		"Sci-Fi":  {"Action & Adventure", "Drama", "Sci-Fi & Fantasy"},

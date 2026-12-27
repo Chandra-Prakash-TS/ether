@@ -60,9 +60,6 @@ func (p *Plate) glassFill(art *artColors) (func(float64) rgbf, color.NRGBA) {
 		c := l.mix(r, .5)
 		return func(float64) rgbf { return c }, inkOnShade
 	}
-	if art == nil { // black and metal plates show nothing of the art
-		return func(float64) rgbf { return rgbf{} }, inkDark
-	}
 	tone, sat := "soft", 1.0
 	if p.Glass != nil {
 		tone, sat = p.Glass.Tone, p.Glass.saturation()

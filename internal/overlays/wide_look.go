@@ -487,16 +487,31 @@ func (l *wideLook) paintLogo(dst *image.RGBA) {
 			l.titleTxt.draw(layer, float64(p.X), float64(p.Y-l.titleTxt.ascent), line, color.NRGBA{255, 255, 255, 255})
 		}
 	} else {
-		// The logo's faint outer glow falls outside its box and is kept.
-		from, to := l.logo.Bounds(), l.logoRect
-		kx, ky := float64(to.Dx())/float64(l.logoFrom.Dx()), float64(to.Dy())/float64(l.logoFrom.Dy())
-		full := image.Rect(
-			to.Min.X-int(math.Round(float64(l.logoFrom.Min.X-from.Min.X)*kx)), to.Min.Y-int(math.Round(float64(l.logoFrom.Min.Y-from.Min.Y)*ky)),
-			to.Max.X+int(math.Round(float64(from.Max.X-l.logoFrom.Max.X)*kx)), to.Max.Y+int(math.Round(float64(from.Max.Y-l.logoFrom.Max.Y)*ky)))
-		draw.CatmullRom.Scale(layer, full, l.logo, from, draw.Src, nil)
+		from, to := l.logoScale()
+		draw.CatmullRom.Scale(layer, to, l.logo, from, draw.Src, nil)
 	}
 	paintAlphaShadow(dst, layer, l.logoRect, 5*l.k, 3*l.k, .6)
 	draw.Draw(dst, l.b, layer, l.b.Min, draw.Over)
+}
+
+// logoScale is the part of the logo to draw and where it goes. The logo's faint
+// outer glow falls outside its box and is kept, as far as the card reaches:
+// a glow far wider than the logo would otherwise be enlarged unseen.
+func (l *wideLook) logoScale() (from, to image.Rectangle) {
+	from = l.logo.Bounds()
+	from.Min.X, from.Max.X, to.Min.X, to.Max.X = scaleSpan(from.Min.X, from.Max.X, l.logoFrom.Min.X, l.logoFrom.Max.X, l.logoRect.Min.X, l.logoRect.Max.X, l.b.Min.X, l.b.Max.X)
+	from.Min.Y, from.Max.Y, to.Min.Y, to.Max.Y = scaleSpan(from.Min.Y, from.Max.Y, l.logoFrom.Min.Y, l.logoFrom.Max.Y, l.logoRect.Min.Y, l.logoRect.Max.Y, l.b.Min.Y, l.b.Max.Y)
+	return from, to
+}
+
+// scaleSpan stretches a line so that its part from in0 to in1 lands on out0 to
+// out1, and gives up what then lies beyond the card's edge0 and edge1.
+func scaleSpan(all0, all1, in0, in1, out0, out1, edge0, edge1 int) (from0, from1, to0, to1 int) {
+	k := float64(out1-out0) / float64(in1-in0)
+	spare := 3 * max(1, 1/k) // what the scaler reads beside a pixel
+	from0 = max(all0, in0-int(math.Ceil(float64(max(0, out0-edge0))/k+spare)))
+	from1 = min(all1, in1+int(math.Ceil(float64(max(0, edge1-out1))/k+spare)))
+	return from0, from1, out0 - int(math.Round(float64(in0-from0)*k)), out1 + int(math.Round(float64(from1-in1)*k))
 }
 
 // paintAlphaShadow lays a blurred black copy of a layer's shape under it.
@@ -710,10 +725,12 @@ func (l *wideLook) paintBadge(dst *image.RGBA, art *artColors) {
 }
 
 // solidBounds is the part of a logo that reads as the logo: its faint glow or
-// shadow neither makes it smaller nor pushes it off its line.
+// shadow neither makes it smaller nor pushes it off its line. A logo that is
+// faint nearly everywhere is all of what shows.
 func solidBounds(src image.Image) image.Rectangle {
 	img := toRGBA(src)
 	b := img.Bounds()
+	seen := alphaBounds(img).Add(b.Min)
 	out := image.Rectangle{Min: b.Max, Max: b.Min}
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		i := img.PixOffset(b.Min.X, y) + 3
@@ -725,8 +742,8 @@ func solidBounds(src image.Image) image.Rectangle {
 			i += 4
 		}
 	}
-	if out.Empty() {
-		return alphaBounds(img).Add(b.Min)
+	if out.Empty() || 4*out.Dx() < seen.Dx() || 4*out.Dy() < seen.Dy() {
+		return seen
 	}
 	return out
 }

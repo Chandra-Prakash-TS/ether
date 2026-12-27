@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -202,22 +204,33 @@ func (startingTranscoder) StartHLS(context.Context, core.HLSRequest) (core.HLSSe
 type pacedInputs struct {
 	mu            sync.Mutex
 	opened, ended map[string]time.Time
+	openings      map[string]int
+	again         func(path string, opening int) (status, gop int) // from the second opening on
 }
 
 func (p *pacedInputs) RoundTrip(r *http.Request) (*http.Response, error) {
 	path := r.URL.Path
 	p.mu.Lock()
 	p.opened[path] = time.Now()
-	p.mu.Unlock()
-	if path == "/late.ts" && !sleepCtx(r.Context(), copyCutWait+2*time.Second) {
-		return nil, r.Context().Err()
+	if p.openings == nil {
+		p.openings = map[string]int{}
 	}
-	if path == "/gone.ts" || path == "/late.ts" {
-		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+	p.openings[path]++
+	opening := p.openings[path]
+	p.mu.Unlock()
+	status, gop := http.StatusOK, 1<<30
+	if p.again != nil && opening > 1 {
+		status, gop = p.again(path, opening)
+	}
+	if path == "/gone.ts" {
+		status = http.StatusNotFound
+	}
+	if status != http.StatusOK {
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
 	}
 	body, feed := io.Pipe()
 	go func() {
-		gen := &tsGen{cc: map[int]byte{}, gop: 1 << 30, dts: 900000}
+		gen := &tsGen{cc: map[int]byte{}, gop: gop, dts: 900000}
 		if path == "/good.ts" {
 			gen.gop = 25
 		}
@@ -297,21 +310,28 @@ func TestTheWaitForAKeyframeEndsForTheBackupAndTheViewer(t *testing.T) {
 	}
 }
 
+func namedInputs(url string, names []string) (out []StreamSource) {
+	for _, name := range names {
+		out = append(out, StreamSource{ID: name, URL: fmt.Sprintf(url, name), Enabled: true})
+	}
+	return out
+}
+
 // A channel can keep its keyframes in a way that Ether does not see, on every one of
 // its inputs. FFmpeg may play it all the same, so the last input that works is not
 // given up, wherever it stands in the list.
 func TestTheLastInputIsTriedWithoutAKeyframe(t *testing.T) {
 	for name, tc := range map[string]struct {
-		shared        bool
-		first, second string
+		shared bool
+		inputs []string
 	}{
-		"own output":                           {first: "none", second: "none2"},
-		"own output, the second is gone":       {first: "none", second: "gone"},
-		"own output, the first is gone":        {first: "gone", second: "none"},
-		"shared output":                        {shared: true, first: "none", second: "none2"},
-		"shared output, the second is gone":    {shared: true, first: "none", second: "gone"},
-		"shared output, the first is gone":     {shared: true, first: "gone", second: "none"},
-		"shared output, the second dies later": {shared: true, first: "none", second: "late"},
+		"own output":                              {inputs: []string{"none", "none2"}},
+		"own output, the second is gone":          {inputs: []string{"none", "gone"}},
+		"own output, the first is gone":           {inputs: []string{"gone", "none"}},
+		"shared output":                           {shared: true, inputs: []string{"none", "none2"}},
+		"shared output, the second is gone":       {shared: true, inputs: []string{"none", "gone"}},
+		"shared output, the first is gone":        {shared: true, inputs: []string{"gone", "none"}},
+		"shared output, the last of four is gone": {shared: true, inputs: []string{"none", "none2", "none3", "gone"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, err := store.OpenMemory(context.Background())
@@ -333,8 +353,7 @@ func TestTheLastInputIsTriedWithoutAKeyframe(t *testing.T) {
 				s.inputRelay.host = "127.0.0.1:1"
 				s.inputRelay.grants = map[[sha256.Size]byte]*inputGrant{}
 				s.inputRelay.bySess = map[*session]*inputGrant{}
-				c, err := s.SaveChannel(context.Background(), Channel{Name: name, Number: "1", Kind: "iptv", Enabled: true, PlaybackMode: PlaybackCopyFirst, StreamSources: []StreamSource{
-					{ID: "one", URL: "http://p.invalid/" + tc.first + ".ts", Enabled: true}, {ID: "two", URL: "http://p.invalid/" + tc.second + ".ts", Enabled: true}}})
+				c, err := s.SaveChannel(context.Background(), Channel{Name: name, Number: "1", Kind: "iptv", Enabled: true, PlaybackMode: PlaybackCopyFirst, StreamSources: namedInputs("http://p.invalid/%s.ts", tc.inputs)})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -348,6 +367,84 @@ func TestTheLastInputIsTriedWithoutAKeyframe(t *testing.T) {
 				}
 				if _, err := s.Tune(context.Background(), &core.User{ID: 1, IsOwner: true}, c.ID, core.ClientCaps{ClientID: "x", VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}}); err != nil {
 					t.Fatalf("does not start: %v", err)
+				}
+			})
+		})
+	}
+}
+
+// noOutput probes an input, but its output does not begin.
+type noOutput struct{ startingTranscoder }
+
+func (noOutput) StartHLS(context.Context, core.HLSRequest) (core.HLSSession, error) {
+	return nil, errors.New("the converter does not start")
+}
+
+// The input that gave way gets one turn more when the one behind it is dead, and never
+// a third, however the second ends: a provider ends the account of somebody who opens
+// a stream again and again.
+func TestAnInputThatGaveWayGetsOneTurnMore(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status, gop int
+		lost        bool // its address is not to be had again
+		transcoder  core.Transcoder
+		openings    int
+		inputs      []string // none and gone
+	}{
+		"refused":                      {status: http.StatusForbidden, transcoder: &startingTranscoder{}, openings: 2},
+		"gone":                         {status: http.StatusNotFound, transcoder: &startingTranscoder{}, openings: 2},
+		"no address":                   {lost: true, transcoder: &startingTranscoder{}, openings: 1},
+		"a keyframe, and no output":    {status: http.StatusOK, gop: 25, transcoder: &noOutput{}, openings: 2},
+		"no keyframe again, no output": {status: http.StatusOK, gop: 1 << 30, transcoder: &noOutput{}, openings: 2},
+		"shared, refused":              {status: http.StatusForbidden, transcoder: probedAdmission{probed: make(chan struct{}, 9)}, inputs: []string{"none", "none2", "none3", "gone"}, openings: 2},
+		"shared, no address":           {lost: true, transcoder: probedAdmission{probed: make(chan struct{}, 9)}, inputs: []string{"none", "none2", "none3", "gone"}, openings: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, err := store.OpenMemory(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if tc.inputs == nil {
+				tc.inputs = []string{"none", "gone"}
+			}
+			synctest.Test(t, func(t *testing.T) {
+				inputs := &pacedInputs{opened: map[string]time.Time{}, ended: map[string]time.Time{}, again: func(string, int) (int, int) { return tc.status, tc.gop }}
+				s := testService(t, Options{DB: db, HTTPClient: &http.Client{Transport: inputs}, Transcoder: tc.transcoder, Now: time.Now})
+				defer func() {
+					s.Close()
+					time.Sleep(time.Minute)
+				}()
+				s.inputRelay.host = "127.0.0.1:1"
+				s.inputRelay.grants = map[[sha256.Size]byte]*inputGrant{}
+				s.inputRelay.bySess = map[*session]*inputGrant{}
+				s.pluginStreamClient = &http.Client{Transport: inputs}
+				s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, _ *url.URL, _ func() bool) (context.Context, bool, error) {
+					return ctx, true, nil
+				})
+				var asked atomic.Int32
+				s.SetStreamOpener(func(_ context.Context, _ Channel, src StreamSource) (OpenedStream, error) {
+					if src.ID == "none" && asked.Add(1) > 1 && tc.lost {
+						return OpenedStream{}, core.ErrNotAvailable
+					}
+					return OpenedStream{URL: "http://p.invalid/" + src.ID + ".ts"}, nil
+				})
+				c, err := s.SaveChannel(context.Background(), Channel{Name: "A", Number: "1", Kind: "iptv", Enabled: true, PlaybackMode: PlaybackCopyFirst, StreamSources: namedInputs("plugin://x/%s", tc.inputs)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, shared := tc.transcoder.(probedAdmission); shared {
+					admitted, _, _, _ := s.admitSteady(context.Background(), c)
+					if admitted != nil && admitted.link != nil {
+						admitted.link.close(s)
+					}
+				} else if _, err := s.Tune(context.Background(), &core.User{ID: 1, IsOwner: true}, c.ID, core.ClientCaps{ClientID: "x", VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}}); err == nil {
+					t.Fatal("it starts")
+				}
+				inputs.mu.Lock()
+				defer inputs.mu.Unlock()
+				if inputs.openings["/none.ts"] != tc.openings || inputs.openings["/gone.ts"] != 1 {
+					t.Fatalf("openings: %v, want %d", inputs.openings, tc.openings)
 				}
 			})
 		})

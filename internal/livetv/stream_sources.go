@@ -1118,8 +1118,11 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 				break
 			}
 			// The inputs behind it don't work, so it is the last one after all.
-			candidates = append(candidates, *unseen)
-			failures = slices.DeleteFunc(failures, func(f TuneInputFailure) bool { return f.Input == unseen.ID })
+			// It gets this one turn more, however that ends.
+			again := *unseen
+			unseen, lastTried = nil, true
+			candidates = append(candidates, again)
+			failures = slices.DeleteFunc(failures, func(f TuneInputFailure) bool { return f.Input == again.ID })
 			remaining = iptvProbeBudget
 		}
 		src := candidates[index]

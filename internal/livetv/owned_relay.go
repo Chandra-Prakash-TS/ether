@@ -698,6 +698,7 @@ func (p *relayProducer) run(ctx context.Context) {
 	allowCopyFallback := !p.copyFirst
 	failures := 0
 	var flowing time.Time // since when provider data has arrived without a pause
+	var stalls int64      // the input's stops when its last segment came
 	var overlong *overlongRelayCut
 	var renewAfter, copyRetryAt time.Time
 	for sleepCtx(ctx, 100*time.Millisecond) {
@@ -855,6 +856,9 @@ func (p *relayProducer) run(ctx context.Context) {
 				go p.startOverlap(ctx)
 			}
 		}
+		if progress && !h.Stalled {
+			stalls = h.Stalls
+		}
 		p.expireOverlap()
 		if healthy && !h.Stalled && !h.Failed && h.DataAge < 2*time.Second {
 			if flowing.IsZero() {
@@ -959,10 +963,12 @@ func (p *relayProducer) run(ctx context.Context) {
 			// The tap gave up on this source: fail over now, not after
 			// the deadline (a healthy backup should show within ~3 s).
 			p.recover(ctx, "input failed")
-		case healthy && h.Stalled && !cold && since > p.tl.lastSegmentDuration() && p.tl.depth() < td && p.hasBackup():
+		case healthy && (h.Stalled || h.Stalls > stalls) && !cold && since > p.tl.lastSegmentDuration() && p.tl.depth() < td && p.hasBackup():
 			// The tap's same-source reconnects already run; with a backup
 			// at hand the next rung starts now, while the client still
-			// plays its buffer, not after the deadline.
+			// plays its buffer, not after the deadline. A reconnect that has
+			// just won brings no segment before its next keyframe, and the
+			// input may stop again: the backup goes first then, too.
 			g.notifyCopyInputFailover()
 			p.recover(ctx, "input stalled, backup available")
 		case allowCopyFallback && copyMode && !escalated && p.damaged.Load():
@@ -971,7 +977,7 @@ func (p *relayProducer) run(ctx context.Context) {
 			p.noteRelayEscalation("damage", 0)
 			p.wantSteady(ctx, "damage")
 			p.escalate(ctx, "input damage: re-encoding conceals it")
-		case allowCopyFallback && copyMode && !escalated && !mediaTimedCopy && starvedFor > starveLimit:
+		case allowCopyFallback && copyMode && !escalated && !mediaTimedCopy && starvedFor > starveLimit && !h.silent():
 			// Copy cannot cut where the source has no keyframe (lost,
 			// or a GOP far longer than the target). Re-encode, which
 			// cuts on its own keyframes.

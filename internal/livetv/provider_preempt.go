@@ -190,7 +190,7 @@ func (s *Service) runningFirst(ctx context.Context, c Channel, srcs []StreamSour
 	s.mu.Unlock()
 	var first, rest []StreamSource
 	for _, src := range srcs {
-		if running[src.ID] {
+		if running[src.ID] && !(c.OwnerStreamSources && s.sourceStopped(c.ID, src)) {
 			if entry, err := s.sourceEntry(ctx, providerSourceID(c, src)); err == nil && entry.limit > 0 {
 				first = append(first, src)
 				continue

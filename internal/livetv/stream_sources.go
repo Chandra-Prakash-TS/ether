@@ -435,7 +435,11 @@ func mergeImportedInputs(imported, previous Channel, kind importedInputKind) []S
 }
 
 func sourceHealthKey(channelID string, src StreamSource) string {
-	// A replacement URL starts with fresh health even when its entry ID survives.
+	// A replacement URL starts with fresh health even when its entry ID survives. The
+	// address a plugin opens for an entry differs each time and is no other input.
+	if src.streamOpenURL != "" {
+		return stableID(channelID, src.ID, src.streamOpenURL)
+	}
 	return stableID(channelID, src.ID, src.URL)
 }
 
@@ -1024,9 +1028,13 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 			return err
 		}
 	}
+	inputs := c.StreamSources
+	if !ss.ephemeral && c.OwnerStreamSources {
+		inputs = s.orderedSourceCandidates(c)
+	}
 	var candidates []StreamSource
 	var earliestRetry time.Time
-	for _, src := range c.StreamSources {
+	for _, src := range inputs {
 		if !src.Enabled || !s.autoDonorActive(src.AutoFrom) {
 			continue
 		}
@@ -1039,9 +1047,8 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 		}
 		candidates = append(candidates, src)
 	}
-	// Fresh tunes retry the configured primary once its cooldown expires.
-	// Only automatic backups without an owner-defined order are ranked by
-	// learned health.
+	// Without an owner's order, fresh tunes retry the configured primary once its
+	// cooldown expires; only automatic backups are ranked by learned health.
 	if !ss.ephemeral && !c.OwnerStreamSources {
 		sort.SliceStable(candidates, func(i, j int) bool {
 			a, b := candidates[i], candidates[j]

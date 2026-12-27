@@ -1,12 +1,19 @@
 package livetv
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // Once the owner has put a channel's inputs in order, playback follows it. Only
@@ -294,6 +301,67 @@ func TestAStoppedInputIsJudgedByItself(t *testing.T) {
 			}
 			s.recordSourceHealth(c.ID, first, nil, false)
 			leads("after five minutes of the second", second)
+		})
+	}
+}
+
+// The same through a real start of a copied channel, also with inputs a plugin opens at
+// another address each time. A stopped input is still tried when nothing else is there.
+func TestAStartTakesTheInputThatDidNotStop(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nmedia.ts\n")
+	}))
+	defer up.Close()
+	for _, tc := range []struct {
+		name, base string
+	}{{"plain addresses", up.URL}, {"opened by a plugin", "plugin://p"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var now, opened atomic.Int64
+			now.Store(time.Date(2026, 12, 27, 20, 0, 0, 0, time.UTC).UnixNano())
+			later := func(d time.Duration) { now.Add(int64(d)) }
+			s := testService(t, Options{HTTPClient: up.Client(), Now: func() time.Time { return time.Unix(0, now.Load()) }})
+			s.pluginStreamClient = up.Client()
+			s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, _ *url.URL, _ func() bool) (context.Context, bool, error) {
+				return ctx, true, nil
+			})
+			s.SetStreamOpener(func(_ context.Context, _ Channel, src StreamSource) (OpenedStream, error) {
+				return OpenedStream{URL: fmt.Sprintf("%s/%s/%d", up.URL, src.ID, opened.Add(1))}, nil
+			})
+			c, err := s.SaveChannel(t.Context(), Channel{ID: "c", Name: "Sports", Number: "1", Kind: "iptv", Enabled: true, OwnerStreamSources: true, StreamSources: []StreamSource{
+				{ID: "one", URL: tc.base + "/open/one", Enabled: true}, {ID: "two", URL: tc.base + "/open/two", Enabled: true, Priority: 1}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := &core.User{ID: 7}
+			starts := func(when, want string) (played StreamSource) {
+				t.Helper()
+				info, err := s.Tune(t.Context(), u, c.ID, core.ClientCaps{})
+				if err != nil || info.ActiveSourceID != want {
+					t.Fatalf("%s: a start opened %q, want %q; %v", when, info.ActiveSourceID, want, err)
+				}
+				ss, err := s.getSession(t.Context(), info.ID, u)
+				if err != nil {
+					t.Fatal(err)
+				}
+				played = ss.inputSource
+				s.Stop(t.Context(), info.ID, u)
+				return played
+			}
+			first := starts("at first", "one")
+			s.recordSourceHealth(c.ID, first, nil, true)
+			later(20 * time.Second)
+			s.recordSourceHealth(c.ID, c.StreamSources[0], errOriginStalled, false)
+			later(38 * time.Second)
+			starts("after it stopped", "two")
+			later(4 * time.Minute)
+			starts("five minutes later", "two")
+			if got := s.orderedSourceCandidates(c); got[0].ID != "two" {
+				t.Errorf("a converted channel would open %q", got[0].ID)
+			}
+			s.recordSourceHealth(c.ID, c.StreamSources[1], errors.New("refused"), false)
+			starts("while the other one is down", "one")
+			later(10 * time.Minute)
+			starts("once its time is over", "one")
 		})
 	}
 }

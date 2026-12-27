@@ -34,6 +34,8 @@ type UpstreamHealth struct {
 	// Stalled reports that the provider stopped delivering and Ether is
 	// reconnecting the same source while the reserve plays.
 	Stalled bool
+	// Stalls counts those stops (TS only), also the ones already over.
+	Stalls int64
 	// Failed reports that the transport is gone and reconnecting the same
 	// source has failed repeatedly: fail over now. The reserve still plays
 	// out before the reader sees EOF.
@@ -141,6 +143,10 @@ func (s *Service) inputHealth(ss *session) (UpstreamHealth, bool) {
 	}
 	return snap.read(), true
 }
+
+// silent reports a transport stream that has sent nothing for a second: it is stopping, and
+// says nothing about its keyframes. Soon it counts as stalled or it goes on.
+func (h UpstreamHealth) silent() bool { return h.Kind == "ts" && h.DataAge >= time.Second }
 
 // healthSnap is one published, immutable view of a grant's input.
 type healthSnap struct {

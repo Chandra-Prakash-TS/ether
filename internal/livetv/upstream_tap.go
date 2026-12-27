@@ -2761,6 +2761,7 @@ func (t *upstreamTap) healthForLocked(g *inputGrant, now time.Time, decision tap
 	liveSocket := !t.closed && t.body != nil
 	h := UpstreamHealth{
 		Stalled:    t.stalled,
+		Stalls:     t.stallCount,
 		Failed:     t.failed,
 		Reconnects: t.reconnects,
 		Bitrate:    t.bitrate,

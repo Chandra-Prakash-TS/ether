@@ -81,9 +81,15 @@ func TestChannelSourcesFallbackCooldownRecoveryAndViewerIsolation(t *testing.T) 
 	s.Stop(context.Background(), second.ID, u)
 	recovered.Store(true)
 	clock.Store(116)
-	third := tune("primary")
+	third := tune("backup")
+	if primaryHits.Load() != 1 {
+		t.Fatal("a primary that had just failed went before the backup that plays")
+	}
+	s.Stop(context.Background(), third.ID, u)
+	clock.Store(100 + int64(sourceFailureCounts/time.Second))
+	third = tune("primary")
 	if primaryHits.Load() != 2 {
-		t.Fatal("primary did not recover after its short cooldown")
+		t.Fatal("primary did not get its place back")
 	}
 	s.Stop(context.Background(), third.ID, u)
 	if len(s.ViewingSessions()) != 0 {

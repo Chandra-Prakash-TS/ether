@@ -514,7 +514,16 @@ func (c *Catalog) VisibleForLibraryContext(ctx context.Context, f core.Filter, u
 	}
 	return c.strictVisible(ctx, p, strict, t)
 }
+
+// viewerPaging makes f the filter of what a page shows this viewer.
 func (c *Catalog) viewerPaging(ctx context.Context, f core.Filter) core.Filter {
+	f = c.viewerScope(ctx, f)
+	f.SearchRestricted = f.SearchRestricted || core.CatalogViewerRestricted(ctx) && c.rulesNeedDetails(ctx, f)
+	return f
+}
+
+// viewerScope names the viewer in f and the revision of their rules.
+func (c *Catalog) viewerScope(ctx context.Context, f core.Filter) core.Filter {
 	f.CatalogCandidates = core.CatalogCandidates(ctx)
 	if id := core.CatalogViewerID(ctx); id != 0 {
 		f.CatalogViewerID = id
@@ -522,7 +531,6 @@ func (c *Catalog) viewerPaging(ctx context.Context, f core.Filter) core.Filter {
 	c.viewerRules.RLock()
 	f.CatalogRuleRevision = c.viewerRules.entries[f.CatalogViewerID].revision
 	c.viewerRules.RUnlock()
-	f.SearchRestricted = f.SearchRestricted || core.CatalogViewerRestricted(ctx) && c.rulesNeedDetails(ctx, f)
 	return f
 }
 

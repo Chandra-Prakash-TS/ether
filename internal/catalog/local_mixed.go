@@ -54,7 +54,9 @@ func (c *Catalog) LocalLibraryTitles(ctx context.Context, f core.Filter, keys []
 		}
 	}
 	f.IncludeKeys = keys
-	matched, err := c.matchTitleKeys(ctx, c.metadataReader(ctx), f)
+	// Not viewerPaging: a file that is here opens for a viewer with a list of libraries
+	// also while its details are missing and a rule cannot judge it. A page leaves it out.
+	matched, err := c.matchTitleKeys(ctx, c.metadataReader(ctx), c.viewerScope(ctx, f))
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +280,7 @@ func (c *Catalog) filterLocalSearchTitles(ctx context.Context, f core.Filter, it
 	for typ, keys := range byType {
 		f.Type = typ
 		f.IncludeKeys = keys
-		matched, err := c.matchTitleKeys(ctx, c.metadataReader(ctx), f)
+		matched, err := c.matchTitleKeys(ctx, c.metadataReader(ctx), c.viewerPaging(ctx, f))
 		if err != nil {
 			return nil, err
 		}

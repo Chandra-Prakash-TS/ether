@@ -2390,15 +2390,15 @@ func (c *Catalog) readBrowseCount(ctx context.Context, f core.Filter, read brows
 
 // MatchTitleKeys intersects an explicit title set with indexed browse filters.
 func (c *Catalog) MatchTitleKeys(ctx context.Context, f core.Filter) (map[core.RatingKey]bool, error) {
-	return c.matchTitleKeys(ctx, c.sqliteCatalogueReader(ctx), f)
+	return c.matchTitleKeys(ctx, c.sqliteCatalogueReader(ctx), c.viewerPaging(ctx, f))
 }
 
+// matchTitleKeys takes a filter that names the viewer (viewerPaging, viewerScope).
 func (c *Catalog) matchTitleKeys(ctx context.Context, db *sql.DB, f core.Filter) (map[core.RatingKey]bool, error) {
 	matched := make(map[core.RatingKey]bool)
 	if len(f.IncludeKeys) == 0 {
 		return matched, nil
 	}
-	f = c.viewerPaging(ctx, f)
 	query := "SELECT t.key FROM catalog_titles t WHERE "
 	var where string
 	var args []any

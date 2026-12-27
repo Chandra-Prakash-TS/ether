@@ -168,6 +168,10 @@ const relayStartWait = 6 * time.Second
 
 const browserOpeningSegments = 3
 
+// startPairLimit is how long after the app's call the first playlist may still
+// wait for a second segment. An app that hears nothing for longer gives the start up.
+const startPairLimit = 12 * time.Second
+
 func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.ClientCaps, dec core.Decision, cut time.Duration) *relayProducer {
 	c := ss.info.Channel
 	log := s.sessionLog(ss).With("owned", "relay")
@@ -224,6 +228,9 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 		}
 		if opensBeforeItsPlaylist(caps) && !leavesStillPlaylist(caps) && !browserRelayStartup(caps) {
 			tl.startPair = max(2*cut, 4*time.Second)
+			if began := ss.info.StartedAt; !began.IsZero() {
+				tl.startPairEnd = began.Add(startPairLimit)
+			}
 		}
 	}
 	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst, created: time.Now()}

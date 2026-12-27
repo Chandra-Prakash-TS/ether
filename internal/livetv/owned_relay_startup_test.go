@@ -260,6 +260,32 @@ func TestAFirstStartWaitsForTheSecondLongSegment(t *testing.T) {
 	}
 }
 
+// An app gives a silent answer up: the wait for the second segment ends in time.
+func TestTheWaitForTheSecondLongSegmentEndsWithTheCall(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	for name, tc := range map[string]struct {
+		called time.Duration
+		pieces int
+	}{
+		"called just now":    {called: 0, pieces: 2},
+		"called a while ago": {called: startPairLimit, pieces: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := testService(t, Options{}).newRelayProducer(&session{info: SessionInfo{ID: "vela-start", StartedAt: now.Add(-tc.called)}},
+				core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}},
+				core.ClientCaps{Protocol: "vela"}, core.Decision{VideoCopy: true, Container: transcode.ContainerFMP4}, 2*time.Second)
+			p.tl.now = func() time.Time { return now }
+			pieces := 0
+			for ; !p.tl.started() && pieces < 3; pieces++ {
+				p.tl.ingest(&ownedSegment{dur: 4 * time.Second, ext: "m4s", data: []byte("piece")})
+			}
+			if pieces != tc.pieces {
+				t.Errorf("began with %d segments, want %d", pieces, tc.pieces)
+			}
+		})
+	}
+}
+
 func TestEncodedRelayKeepsOpeningMediaAcrossQuietSocket(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

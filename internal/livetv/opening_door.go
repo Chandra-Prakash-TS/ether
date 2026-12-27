@@ -51,7 +51,8 @@ type openingDoor struct {
 type openings struct {
 	failed int // openings in a row that have not brought a picture
 	last   time.Time
-	why    error // what the provider answered last
+	why    error     // what the provider answered last
+	said   time.Time // when it did
 }
 
 // earlyOpeningError refuses an opening that would come too soon.
@@ -144,18 +145,30 @@ func openingKey(channel, source string) string { return channel + "\x00" + sourc
 func (d *openingDoor) failed(key string, why error) {
 	d.mu.Lock()
 	if o := d.inputs[key]; o != nil && why != nil {
-		o.why = why
+		o.why, o.said = why, time.Now()
+	}
+	d.mu.Unlock()
+}
+
+// besideOnly lets a source be asked anew: it was asked while another input held
+// the login's place, which has been given up for it.
+func (d *openingDoor) besideOnly(channel, source string) {
+	d.mu.Lock()
+	for key, o := range d.inputs {
+		if key == openingKey(channel, source) || strings.HasPrefix(key, openingKey(channel, source)+"\x00") {
+			o.failed = min(o.failed, 1)
+		}
 	}
 	d.mu.Unlock()
 }
 
 // full reports whether the provider refused a channel's source in a way that can
-// mean its login has no place free, and has sent no picture since.
-func (d *openingDoor) full(channel, source string) bool {
+// mean its login has no place free, at since or later, and has sent no picture.
+func (d *openingDoor) full(channel, source string, since time.Time) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for key, o := range d.inputs {
-		if (key == openingKey(channel, source) || strings.HasPrefix(key, openingKey(channel, source)+"\x00")) && noPlace(o.why) {
+		if (key == openingKey(channel, source) || strings.HasPrefix(key, openingKey(channel, source)+"\x00")) && noPlace(o.why) && !o.said.Before(since) {
 			return true
 		}
 	}

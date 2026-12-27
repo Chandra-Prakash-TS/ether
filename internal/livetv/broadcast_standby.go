@@ -164,7 +164,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 				p.standby = nil
 			}
 			p.mu.Unlock()
-			if !sb.produced.Load() && p.s.inputRelay.door.full(p.channel.ID, sb.src.ID) {
+			if !sb.produced.Load() && p.s.inputRelay.door.full(p.channel.ID, sb.src.ID, time.Time{}) {
 				beside, backup = a, sb.src
 			}
 			sb.close(p.s)
@@ -216,7 +216,7 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		h, healthy := p.s.inputHealth(a.link.ss)
 		sinceDecoded := a.decoder.sinceDecoded(now)
 		stressed, threshold := standbyStress(h, healthy, sinceDecoded)
-		if sb != nil && !sb.produced.Load() && p.s.inputRelay.door.full(p.channel.ID, sb.src.ID) {
+		if sb != nil && !sb.produced.Load() && p.s.inputRelay.door.full(p.channel.ID, sb.src.ID, time.Time{}) {
 			beside, backup = a, sb.src // its decoder asks again by itself
 		}
 		if healthy && !h.Stalled && h.DataAge < time.Second {
@@ -224,6 +224,9 @@ func (p *providerBroadcastPlanner) watchStandby(ctx context.Context) {
 		}
 		if sinceDecoded > 0 && a.src.ID != left {
 			left = ""
+		}
+		if sinceDecoded == 0 && p.placeStillTaken(a) {
+			continue
 		}
 		if sinceDecoded > 0 || sb.ready() {
 			p.mu.Lock()
@@ -304,11 +307,31 @@ func (p *providerBroadcastPlanner) leaveFor(a *steadyAttempt, src StreamSource) 
 		return false
 	}
 	p.attempt = nil
-	p.leftFor, p.leftAt = src.ID, p.s.o.Now()
+	p.leftFor, p.leftAt, p.backAt = src.ID, p.s.o.Now(), time.Time{}
 	p.ladder.next, p.ladder.liveEdge = src.ID, false
 	p.mu.Unlock()
+	p.s.inputRelay.door.besideOnly(p.channel.ID, src.ID)
 	p.s.recordSourceHealth(p.channel.ID, a.src, errSteadyStarved, false)
 	p.logger().Info("live input lost", append([]any{"input", a.src.ID, "reason", errSteadyStarved, "next", src.ID, "standby", false}, p.s.duplicateFailoverLogAttrs(p.channel, a.src, src)...)...)
+	retry()
+	return true
+}
+
+// placeStillTaken goes on with the backup an input was left for when the input
+// taken instead of it is refused too: the provider has not freed the place yet,
+// and the backup's refusal said nothing about the backup.
+func (p *providerBroadcastPlanner) placeStillTaken(a *steadyAttempt) bool {
+	p.mu.Lock()
+	retry := p.retry
+	if p.attempt != a || retry == nil || p.leftFor == "" || a.src.ID == p.leftFor || p.backAt.IsZero() || !p.s.inputRelay.door.full(p.channel.ID, a.src.ID, p.backAt) {
+		p.mu.Unlock()
+		return false
+	}
+	p.attempt, p.backAt = nil, time.Time{}
+	p.ladder.next, p.ladder.liveEdge = p.leftFor, false
+	next := p.leftFor
+	p.mu.Unlock()
+	p.logger().Info("live input refused", "input", a.src.ID, "next", next)
 	retry()
 	return true
 }

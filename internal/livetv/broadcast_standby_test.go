@@ -355,8 +355,34 @@ func TestASilentInputIsLeftOnceForABackupThatShowsNothing(t *testing.T) {
 				if p.ladder.next != primary.ID {
 					t.Fatalf("goes on with %q", p.ladder.next)
 				}
-				silent()
+
+				// Refused as well: the place is not free yet, and it is the
+				// backup's turn as long as the ladder says.
+				p.mu.Lock()
+				p.attempt = &steadyAttempt{src: primary, link: &steadyLink{ss: ss}, decoder: &providerBroadcastDecoder{planner: p}}
+				p.mu.Unlock()
+				time.Sleep(time.Second)
+				synctest.Wait()
 				if left.Load() != tc.left {
+					t.Fatal("given up without an answer")
+				}
+				_ = s.inputRelay.door.enter(ctx, openingKey("channel", primary.ID))
+				s.inputRelay.door.failed(openingKey("channel", primary.ID), tc.why)
+				time.Sleep(250 * time.Millisecond)
+				synctest.Wait()
+				if left.Load() != tc.left+1 || p.ladder.next != backup.ID {
+					t.Fatalf("goes on with %q while the place is taken", p.ladder.next)
+				}
+				p.mu.Lock()
+				p.attempt = &steadyAttempt{src: backup, link: &steadyLink{ss: &session{}}, decoder: &providerBroadcastDecoder{planner: p}}
+				p.mu.Unlock()
+				p.failed(errors.New("refused"))
+				if p.ladder.next != backup.ID {
+					t.Fatalf("a good backup gets one try only, then %q", p.ladder.next)
+				}
+
+				silent()
+				if left.Load() != tc.left+1 {
 					t.Fatal("left again for a backup that showed nothing")
 				}
 			})

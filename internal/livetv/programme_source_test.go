@@ -319,12 +319,13 @@ func TestProgrammeAcquisitionTimeoutAdvancesToColdStandIn(t *testing.T) {
 	})
 }
 
-// Only a 4K channel prepares a large copy of what comes next. Smaller ones keep to
-// their limit, unless there is nothing else.
+// Only a 4K channel prepares the best copy of what comes next. Smaller ones keep to
+// the limit of somebody who tunes in, unless there is nothing else.
 func TestCopyOfTheNextProgramme(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		height  int
+		noCard  bool
 		starts  time.Duration // from now
 		delay   time.Duration // to open any copy
 		refuse  bool          // the best copy does not open
@@ -338,8 +339,11 @@ func TestCopyOfTheNextProgramme(t *testing.T) {
 		{name: "does not open", height: 2160, starts: 3 * time.Minute, refuse: true, tried: "[best 20000]"},
 		{name: "never finishes opening", height: 2160, starts: 3 * time.Minute, delay: 2 * time.Minute, tried: "[best 20000]", readyBy: 73 * time.Second},
 		{name: "1080p channel, on air already", height: 1080, starts: -time.Minute, tried: "[20000]"},
-		{name: "1080p channel", height: 1080, starts: 3 * time.Minute, tried: "[6000]"},
-		{name: "1080p channel, only large copies", height: 1080, starts: 3 * time.Minute, least: 40000, tried: "[6000 40000]"},
+		{name: "1080p channel", height: 1080, starts: 3 * time.Minute, tried: "[20000]"},
+		{name: "1080p channel, only large copies", height: 1080, starts: 3 * time.Minute, least: 40000, tried: "[20000 40000]"},
+		{name: "720p channel without a card, on air already", height: 720, noCard: true, starts: -time.Minute, tried: "[10000]"},
+		{name: "720p channel without a card", height: 720, noCard: true, starts: 3 * time.Minute, tried: "[10000]"},
+		{name: "720p channel without a card, only large copies", height: 720, noCard: true, starts: 3 * time.Minute, least: 40000, tried: "[10000 40000]"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -356,7 +360,8 @@ func TestCopyOfTheNextProgramme(t *testing.T) {
 				runner := &broadcastFakeRunner{decoder: func(context.Context, transcode.DecoderRequest) (transcode.Decoder, error) {
 					return &programmeSourceDecoder{broadcastFakeDecoder: &broadcastFakeDecoder{format: f, closed: make(chan struct{}), value: 90}, life: t.Context()}, nil
 				}}
-				p := &scheduleBroadcastPlanner{s: s, channel: c, user: core.User{ID: 1, IsOwner: true}, format: f, runner: runner, sourceKbps: 6000, firstKbps: firstCopyKbps(true)}
+				_, limit := baselineFull(!tc.noCard)
+				p := &scheduleBroadcastPlanner{s: s, channel: c, user: core.User{ID: 1, IsOwner: true}, format: f, runner: runner, sourceKbps: limit, firstKbps: firstCopyKbps(!tc.noCard)}
 				d, release, err := p.programme(Programme{ID: "next", ChannelID: c.ID, Start: now.Add(tc.starts), End: now.Add(time.Hour), Item: c.Items[0]}).open(t.Context())
 				took := time.Since(now)
 				if err == nil {

@@ -163,8 +163,7 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	none := p.s.knownUnavailable(ctx, programme.Item.Key)
 	p.sourceMu.Lock()
 	first := caps
-	next := programme.Start.After(p.s.o.Now()) // the whole of it is still to play
-	if !recovering && !state.smallFirst && len(state.excluded[programme.Item.Key]) == 0 && (p.format.Height > 1080 || !next) {
+	if !recovering && !state.smallFirst && len(state.excluded[programme.Item.Key]) == 0 {
 		first.BroadcastBitrateKbps = max(caps.BroadcastBitrateKbps, p.firstKbps)
 		first.MaxBitrateKbps = first.BroadcastBitrateKbps
 	}

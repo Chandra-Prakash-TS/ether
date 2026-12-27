@@ -22,7 +22,7 @@ const (
 	baselineSoftwareKbps = 3000 // 720p, and the source limit of a host without hardware
 	baselineHardwareKbps = 6000 // 1080p, and the source limit of a host with hardware
 
-	// The first try at a programme that is on already may open a larger copy: the
+	// The first try at a programme, on already or next, may open a larger copy: the
 	// baseline's limit leaves copies that look worse than the channel's picture.
 	// A copy that doesn't open or keep up gives way to one within the baseline.
 	firstCopySoftwareKbps = 10000

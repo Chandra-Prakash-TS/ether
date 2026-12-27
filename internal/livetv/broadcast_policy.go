@@ -73,24 +73,41 @@ func (s *Service) readBroadcastPolicy(ctx context.Context, ss *session, u *core.
 	if !watching {
 		return s.loadBroadcastPolicy(ctx, ctx, ss, u, opening)
 	}
-	// A read that began before anybody knew of an outage can hang on the network
-	// for long. It looks up now and then, and a slow database gets its time.
-	for wait := time.Second; !s.o.Database.Down(); wait *= 2 {
-		asked, cancel := context.WithTimeout(ctx, wait)
-		next, err := s.loadBroadcastPolicy(ctx, asked, ss, u, opening)
-		late := asked.Err() != nil && ctx.Err() == nil
-		cancel()
-		switch {
-		case err == nil || ctx.Err() != nil:
-			return next, err
-		case late:
-		case store.IsUnavailable(err):
-			return s.lastBroadcastPolicy(ctx, ss, u), nil
-		default:
-			return next, err
-		}
+	asked, cancel := s.whileReachable(ctx)
+	next, err := s.loadBroadcastPolicy(ctx, asked, ss, u, opening)
+	givenUp := asked.Err() != nil
+	cancel()
+	if err == nil || ctx.Err() != nil || !givenUp && !store.IsUnavailable(err) {
+		return next, err
 	}
 	return s.lastBroadcastPolicy(ctx, ss, u), nil
+}
+
+// whileReachable is ctx until the database is known to be away: a read that
+// hangs on the network then ends, and one that is only slow gets its time.
+func (s *Service) whileReachable(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	switch {
+	case s.o.Database == nil:
+	case s.o.Database.Down():
+		cancel()
+	default:
+		go func() {
+			look := time.NewTicker(250 * time.Millisecond)
+			defer look.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-look.C:
+					if s.o.Database.Down() {
+						cancel()
+					}
+				}
+			}
+		}()
+	}
+	return ctx, cancel
 }
 
 // lastBroadcastPolicy is the viewer's rules as they were last read. Decisions
@@ -213,6 +230,8 @@ func (s *Service) broadcastTagsAllowed(ctx context.Context, ss *session, tags []
 		return false
 	}
 	cache := ctx.Value(broadcastPolicyContextKey{}).(broadcastPolicyRequest).policy
+	ctx, cancel := s.whileReachable(ctx)
+	defer cancel()
 	user = cache.user
 	c := cache.channel
 	ctx = context.WithValue(ctx, channelPINKey{}, ss.channelPIN)
@@ -246,7 +265,9 @@ func (s *Service) broadcastTagsAllowed(ctx context.Context, ss *session, tags []
 			if len(cache.decisions) >= 2048 {
 				clear(cache.decisions)
 			}
-			cache.decisions[tag] = allowed
+			if ctx.Err() == nil { // otherwise something may not have been read
+				cache.decisions[tag] = allowed
+			}
 			ss.mu.Unlock()
 		}
 		if !allowed {

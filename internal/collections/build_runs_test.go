@@ -80,9 +80,10 @@ func newHeldService(t *testing.T) (*Service, *heldCatalog) {
 	return s, c
 }
 
+// answerSavesAtOnce leaves a save no time at all to wait for its list.
 func answerSavesAtOnce(t *testing.T) {
 	was := SaveWait
-	SaveWait = time.Millisecond
+	SaveWait = 0
 	t.Cleanup(func() { SaveWait = was })
 }
 

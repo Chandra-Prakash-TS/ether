@@ -72,22 +72,30 @@ func (s *Service) fillLocked(id int64, spec string) *listFill {
 	return f
 }
 
-// withinLimit runs a build of row until it has stored nothing for its limit.
-func (s *Service) withinLimit(ctx context.Context, row *specRow, build func(context.Context) (*memberSet, error)) (*memberSet, error) {
+// filling says that row's list is being filled, until the returned func is called.
+func (s *Service) filling(row *specRow) (*listFill, func()) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	f := s.fillLocked(row.id, row.buildKey().spec)
 	f.running++
-	f.stored, f.total = 0, 0
-	s.mu.Unlock()
-	ctx, ended := s.runBuild(ctx, row)
-	defer ended()
-	defer func() {
+	return f, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if f.running--; f.running == 0 && f.failures == 0 && s.fills[row.id] == f {
 			delete(s.fills, row.id)
 		}
-	}()
+	}
+}
+
+// withinLimit runs a build of row until it has stored nothing for its limit.
+func (s *Service) withinLimit(ctx context.Context, row *specRow, build func(context.Context) (*memberSet, error)) (*memberSet, error) {
+	f, filled := s.filling(row)
+	defer filled()
+	s.mu.Lock()
+	f.stored, f.total = 0, 0
+	s.mu.Unlock()
+	ctx, ended := s.runBuild(ctx, row)
+	defer ended()
 	ctx, cancel := core.WithProgressLimit(context.WithValue(ctx, listFillKey{}, f), evaluationBudget(row.spec), func(n int) {
 		s.mu.Lock()
 		f.stored += n

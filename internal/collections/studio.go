@@ -402,18 +402,34 @@ func (s *Service) afterSave(ctx context.Context, row *specRow) (*core.Collection
 // is shown until it is. Tests that read a list right after saving it wait longer.
 var SaveWait = 400 * time.Millisecond
 
-// buildSaved starts the build of a saved row and waits a moment for it.
+// buildSaved starts the build of a saved row and waits a moment for it. The build runs
+// also when that moment is over before it has begun, or whoever saved has gone.
 func (s *Service) buildSaved(ctx context.Context, row *specRow) {
-	bctx, cancel := context.WithTimeout(ctx, SaveWait)
-	defer cancel()
-	_, err := s.build(bctx, row)
-	if errors.Is(err, errBuildSuperseded) {
-		// It had joined a build that an earlier save ended.
-		_, err = s.build(bctx, row)
-	}
-	if err != nil {
-		// The build goes on, and the scheduler comes back to one that failed.
-		s.log.Debug("collections: the list is not there with its save", "id", row.publicID(), "err", err)
+	_, filled := s.filling(row)
+	built := make(chan struct{})
+	go func() {
+		defer close(built)
+		defer filled()
+		ctx := context.WithoutCancel(ctx)
+		_, err := s.build(ctx, row)
+		if errors.Is(err, errBuildSuperseded) {
+			// Either it had joined a build that an earlier save ended, or a later save
+			// ended this one, and then the list is that save's to build.
+			if now, readErr := s.rowByID(ctx, idString(row.id)); readErr == nil && now.buildKey() == row.buildKey() {
+				_, err = s.build(ctx, now)
+			}
+		}
+		if err != nil {
+			// The scheduler comes back to it.
+			s.log.Debug("collections: a saved list was not built", "id", row.publicID(), "err", err)
+		}
+	}()
+	wait := time.NewTimer(SaveWait)
+	defer wait.Stop()
+	select {
+	case <-built:
+	case <-wait.C:
+	case <-ctx.Done():
 	}
 }
 

@@ -256,6 +256,15 @@ func TestHeldBlocksAreItsOwn(t *testing.T) {
 						}
 					}
 					second.URL = other.issue("second")
+					// The provider knows one file, the first server's. A server that cannot be
+					// reached has to be an error, not that file by a new link.
+					provider := r.provs[first.Provider]
+					provider.mu.Lock()
+					clear(provider.cached)
+					provider.mu.Unlock()
+					if err := provider.Remove(t.Context(), first.TorrentID); err != nil {
+						t.Fatal(err)
+					}
 					type stream struct {
 						p Payload
 						m *mediaServer

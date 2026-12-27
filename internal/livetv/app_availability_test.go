@@ -455,7 +455,7 @@ func TestManagedAvailabilityBatchPreparesViewerHome(t *testing.T) {
 
 // Nobody on the server has watched Live TV yet, and the viewer has no favourite. Home
 // has Live TV all the same: what is on now, channels without a guide last. Once
-// somebody has watched, it is what they watch, and nothing over an age limit is in it.
+// somebody has watched, that comes first, and nothing over an age limit is in it.
 func TestLiveTVIsOnTheHomeOfAServerWhereNobodyWatchedIt(t *testing.T) {
 	now := time.Date(2026, 2, 19, 12, 0, 0, 0, time.UTC)
 	s := testService(t, Options{Now: func() time.Time { return now }})
@@ -509,7 +509,7 @@ func TestLiveTVIsOnTheHomeOfAServerWhereNobodyWatchedIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids, trending, after := row(adult)
-	if !slices.Equal(ids, []string{"films"}) || !trending || after == before {
+	if !slices.Equal(ids, []string{"films", "news", "late"}) || trending || after == before {
 		t.Errorf("after somebody watched the films: %v, trending %t, renewed %t", ids, trending, after != before)
 	}
 }
@@ -639,7 +639,7 @@ func TestLiveRowsArePendingOnceTheirProgrammeIsOver(t *testing.T) {
 			if later == 0 {
 				check("while the check waits", 1, false)
 			} else {
-				check("while the check waits", 0, true)
+				check("while the check waits", 1, true) // with what is on there now
 			}
 			before := s.appAvailabilityFor(ctx, u).liveRowsRevision
 			close(unblock)

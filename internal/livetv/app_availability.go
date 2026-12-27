@@ -184,8 +184,8 @@ func (s *Service) LiveHomeRevision(ctx context.Context, u *core.User) string {
 	ids, _ := s.favoriteHomeIDs(ctx, u)
 	sums := sha256.Sum256([]byte(strings.Join(ids, "\x00")))
 	revision := snapshot.liveRowsRevision + hex.EncodeToString(sums[:])
-	if len(snapshot.liveRows[core.LiveHomeForYou]) == 0 {
-		revision += snapshot.homeRevision // the row shows what is on now
+	if len(snapshot.liveRows[core.LiveHomeForYou]) < homeChannelLimit {
+		revision += snapshot.homeRevision // the row is filled with what is on now
 	}
 	return revision
 }

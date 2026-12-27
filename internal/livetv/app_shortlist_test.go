@@ -128,7 +128,7 @@ func TestTheFirstHomeAfterAStartHasItsChannels(t *testing.T) {
 	}
 	expect("a title has changed since", s, owner, both, both, true)
 	passed.Store(int64(90 * time.Minute))
-	expect("other programmes are on", s, owner, both, nil, true)
+	expect("other programmes are on", s, owner, both, both, true)
 	release()
 	for _, u := range []*core.User{owner, viewer} {
 		settleAvailability(t, s, ctx, u)

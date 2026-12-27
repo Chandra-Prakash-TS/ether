@@ -3152,25 +3152,23 @@ func (s *Service) ImportSource(ctx context.Context, src Source) (Source, error) 
 		return src, err
 	}
 	defer done()
-	ctx, cancel := context.WithTimeout(ctx, refreshBudget)
-	defer cancel()
 	if src.ID == "" {
 		src.ID = randomID()
 	}
-	release, err := s.acquireRefreshWait(ctx, src.ID, ownerEditLeaseWait)
+	lease, err := s.acquireRefreshWait(ctx, src.ID, ownerEditLeaseWait)
 	if err != nil {
 		s.o.Logger.Warn("Live TV source import failed", "sourceId", src.ID, "source", src.Name, "error", err)
 		return src, err
 	}
 	defer s.startGuideCleanup() // after the release: it needs the lease
-	defer release()
-	return s.importSourceLogged(ctx, src, false)
+	defer lease.release()
+	return s.importSourceLogged(ctx, src, false, lease)
 }
 
 // importSourceLogged is called only while the source refresh lease is held.
-func (s *Service) importSourceLogged(ctx context.Context, src Source, scheduled bool) (Source, error) {
+func (s *Service) importSourceLogged(ctx context.Context, src Source, scheduled bool, lease *refreshLease) (Source, error) {
 	started := s.o.Now()
-	v, err := s.importSource(ctx, src)
+	v, err := s.importSource(ctx, src, lease)
 	if err != nil {
 		s.o.Logger.Warn("Live TV source import failed",
 			"sourceId", v.ID, "source", v.Name, "url", sourceOrigin(v), "error", err)
@@ -3199,7 +3197,10 @@ func (s *Service) importSourceLogged(ctx context.Context, src Source, scheduled 
 }
 
 // importSource is ImportSource without the outcome log.
-func (s *Service) importSource(ctx context.Context, src Source) (Source, error) {
+func (s *Service) importSource(whole context.Context, src Source, lease *refreshLease) (Source, error) {
+	began := time.Now()
+	ctx, cancel := context.WithTimeout(whole, refreshBudget)
+	defer cancel()
 	if !src.PlaybackMode.valid() {
 		return src, fmt.Errorf("invalid playback mode")
 	}
@@ -3265,8 +3266,6 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 		return src, core.ErrNotAvailable
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, refreshBudget)
-	defer cancel()
 	if src.ID == "" {
 		src.ID = randomID()
 	}
@@ -3303,13 +3302,16 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	// owner API carries stale read-only copies.
 	src.Account, src.Groups, src.ArchiveTimezone = nil, nil, ""
 	fetched, err := kind.Fetch(ctx, s, &src)
+	if err == nil {
+		err = s.refreshLogins(ctx, &src, fetched.Channels)
+	}
 	if err != nil {
+		if whole.Err() == nil && ctx.Err() != nil {
+			err = fmt.Errorf("%w (a source has %s for its channels and its guide)", err, inMinutes(refreshBudget))
+		}
 		return src, err
 	}
 	cs, g := fetched.Channels, fetched.Guide
-	if err := s.refreshLogins(ctx, &src, cs); err != nil {
-		return src, err
-	}
 	s.matchLogos(ctx, cs)
 	g.Programmes = dedupeProgrammes(g.Programmes)
 	s.enrichImportedArtwork(ctx, g.Programmes)
@@ -3319,14 +3321,19 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 		progress.setPhase("saving")
 	}
 	fetched.Guide = g
+	ctx, moved, stop := storingTime(whole, began, lease)
+	defer stop()
 	form, err := s.guideForm(ctx)
 	if err != nil {
 		return src, err
 	}
 	progPlan := planProgrammes(g.Programmes)
 	for {
-		result, err := s.saveSourceImport(ctx, src, fetched, form, progPlan, progress)
+		result, err := s.saveSourceImport(ctx, src, fetched, form, progPlan, progress, moved)
 		if !errors.Is(err, errImportLineupChanged) {
+			if err != nil && whole.Err() == nil && ctx.Err() != nil {
+				err = context.Cause(ctx)
+			}
 			return result, err
 		}
 		if err := yieldGuideImport(ctx); err != nil {
@@ -3335,9 +3342,36 @@ func (s *Service) importSource(ctx context.Context, src Source) (Source, error) 
 	}
 }
 
-var errImportLineupChanged = errors.New("Live TV lineup changed during source import")
+var (
+	errImportLineupChanged = errors.New("Live TV lineup changed during source import")
+	errImportStands        = fmt.Errorf("source import stopped: nothing more could be stored for %s", inMinutes(importStands))
+)
 
-func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetched, form guideForm, progPlan programmePlan, progress *progressTracker) (Source, error) {
+// storingTime is the time an import has to store what it read: until nothing has moved
+// for importStands, but no less than refreshBudget from its beginning. The import calls
+// moved whenever it got on. That keeps the lease too.
+func storingTime(ctx context.Context, began time.Time, lease *refreshLease) (_ context.Context, moved, stop func()) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	left := func() time.Duration { return max(importStands, time.Until(began.Add(refreshBudget))) }
+	timer := time.AfterFunc(left(), func() { cancel(errImportStands) })
+	moved = func() {
+		timer.Reset(left())
+		if lease == nil {
+			return
+		}
+		if err := lease.keep(ctx); err != nil {
+			cancel(err)
+		}
+	}
+	return ctx, moved, func() {
+		timer.Stop()
+		cancel(nil)
+	}
+}
+
+func inMinutes(d time.Duration) string { return fmt.Sprintf("%d minutes", d/time.Minute) }
+
+func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetched, form guideForm, progPlan programmePlan, progress *progressTracker, moved func()) (Source, error) {
 	ctx = store.WithSQLiteBackgroundWriter(ctx)
 	cs, g := slices.Clone(fetched.Channels), fetched.Guide
 	pre, err := readImportSnapshot(ctx, s.o.DB, src.ID)
@@ -3505,7 +3539,14 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 		}
 	}()
 
-	writeGuide, guideBatch, page := s.guideWriter(ctx, src.ID)
+	writeBatch, guideBatch, page := s.guideWriter(ctx, src.ID)
+	writeGuide := func(rows int, write func(*sql.Tx) error) error {
+		err := writeBatch(rows, write)
+		if err == nil {
+			moved()
+		}
+		return err
+	}
 	marked := markGuideWrites(ctx, writeGuide, src.ID)
 	loginsChanged, err := s.writeLoginStreams(ctx, marked, guideBatch, src, storage)
 	guideCommitted = loginsChanged
@@ -3517,7 +3558,7 @@ func (s *Service) saveSourceImport(ctx context.Context, src Source, fetched Fetc
 	pw, err := guideImport{
 		source: src.ID, storage: storage, form: form, plan: guidePlan, now: src.UpdatedAt,
 		archiveSince: importArchiveWindows(src.ID, src.UpdatedAt, old, stored),
-		first:        s.watchedGuides(src.ID, old, stored), saved: savedProgrammes,
+		first:        s.watchedGuides(src.ID, old, stored), saved: savedProgrammes, moved: moved,
 	}.apply(ctx, s.o.DB, marked, guideBatch, page)
 	guideCommitted = guideCommitted || pw.changed()
 	writes.ProgrammesWritten, writes.ProgrammesDeleted, writes.ProgrammesKept = pw.ProgrammesWritten, pw.ProgrammesDeleted, pw.ProgrammesKept
@@ -4082,12 +4123,12 @@ func (s *Service) DeleteSource(ctx context.Context, id string) error {
 	defer s.forgetSourceAuth(id)
 	d := store.DialectOf(s.o.DB)
 	if d == store.SQLite {
-		release, err := s.acquireRefreshWait(ctx, id, ownerEditLeaseWait)
+		lease, err := s.acquireRefreshWait(ctx, id, ownerEditLeaseWait)
 		if err != nil {
 			return err
 		}
 		defer s.startGuideCleanup() // after the release: it needs the lease
-		defer release()
+		defer lease.release()
 	}
 	tx, err := s.o.DB.BeginTx(ctx, nil)
 	if err != nil {

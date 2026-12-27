@@ -565,7 +565,7 @@ func sourceFetchFailure(err error) error {
 	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
-		return fmt.Errorf("source fetch failed: the source did not answer within %s", sourceDocumentTimeout)
+		return fmt.Errorf("source fetch failed: the source did not answer in time")
 	}
 	return fmt.Errorf("source fetch failed: %w", err)
 }
@@ -575,11 +575,11 @@ func sourceFetchFailure(err error) error {
 // already says what went wrong.
 func sourceReadFailure(err error, kind string) error {
 	if errors.Is(err, errSourceStalled) {
-		return fmt.Errorf("source fetch failed: the source stopped sending the %s for %s", kind, sourceIdleTimeout)
+		return fmt.Errorf("source fetch failed: the source stopped sending the %s for %s", kind, inMinutes(sourceIdleTimeout))
 	}
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {
-		return fmt.Errorf("source fetch failed: the source did not finish sending the %s within %s", kind, sourceDocumentTimeout)
+		return fmt.Errorf("source fetch failed: the source did not finish sending the %s in time", kind)
 	}
 	return err
 }
@@ -614,7 +614,7 @@ func (s *Service) openURL(ctx context.Context, raw string, h http.Header) (*sour
 		timer.Stop()
 		cancel()
 		if stalled.Load() {
-			return nil, fmt.Errorf("source fetch failed: the source did not answer within %s", sourceDocumentTimeout)
+			return nil, fmt.Errorf("source fetch failed: the source did not answer within %s", inMinutes(sourceDocumentTimeout))
 		}
 		return nil, sourceFetchFailure(err)
 	}
@@ -633,7 +633,7 @@ func (s *Service) openURL(ctx context.Context, raw string, h http.Header) (*sour
 	}
 	if stalled.Load() {
 		closeBody()
-		return nil, fmt.Errorf("source fetch failed: the source did not answer within %s", sourceDocumentTimeout)
+		return nil, fmt.Errorf("source fetch failed: the source did not answer within %s", inMinutes(sourceDocumentTimeout))
 	}
 	timer.Reset(sourceIdleTimeout)
 	finalURL := req.URL

@@ -60,10 +60,13 @@ const (
 	guideHorizonMargin     = time.Hour
 	refreshCheckInterval   = 5 * time.Minute
 	refreshTimeout         = 5 * time.Minute
-	// refreshBudget bounds one manual import or automatic refresh. A panel that composes a
-	// large guide can take many minutes; the per-document idle timeout ends a
-	// stalled fetch, so this only caps a source that keeps sending data.
-	refreshBudget  = 30 * time.Minute
+	// refreshBudget bounds what one manual import or automatic refresh reads. A panel
+	// that composes a large guide can take many minutes; the per-document idle timeout
+	// ends a stalled fetch, so this only caps a source that keeps sending data.
+	refreshBudget = 30 * time.Minute
+	// importStands ends an import that has nothing more stored for so long. A large
+	// guide on a slow disk takes longer than refreshBudget, and it may.
+	importStands   = 10 * time.Minute
 	coverageWindow = 24 * time.Hour
 )
 
@@ -1491,14 +1494,12 @@ func (s *Service) refreshSource(ctx context.Context, id, reason string) (Source,
 	if reason != "manual" && !s.Enabled() {
 		return Source{}, core.ErrNotAvailable
 	}
-	ctx, cancel := context.WithTimeout(ctx, refreshBudget)
-	defer cancel()
-	release, err := s.acquireRefresh(ctx, id)
+	lease, err := s.acquireRefresh(ctx, id)
 	if err != nil {
 		return Source{}, err
 	}
 	defer s.startGuideCleanup() // after the release: it needs the lease
-	defer release()
+	defer lease.release()
 	src, err := s.storedSourceByID(ctx, id)
 	if err != nil {
 		return src, err
@@ -1523,7 +1524,7 @@ func (s *Service) refreshSource(ctx context.Context, id, reason string) (Source,
 		}
 	}
 	s.o.Logger.Debug("Live TV source refresh", "sourceId", id, "reason", reason)
-	v, err := s.importSourceLogged(ctx, src, reason == "scheduled")
+	v, err := s.importSourceLogged(ctx, src, reason == "scheduled", lease)
 	if err != nil {
 		at := s.o.Now().UTC().Format(time.RFC3339Nano)
 		msg := err.Error()
@@ -1619,13 +1620,11 @@ func (s *Service) refreshSources(ctx context.Context, activity bool) []string {
 		if ctx.Err() != nil {
 			break
 		}
-		rctx, cancel := context.WithTimeout(ctx, refreshBudget)
 		reason := "scheduled"
 		if activity {
 			reason = "activity"
 		}
-		s.refreshSource(rctx, id, reason)
-		cancel()
+		s.refreshSource(ctx, id, reason)
 	}
 	return due
 }

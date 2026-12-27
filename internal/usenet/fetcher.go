@@ -487,8 +487,26 @@ func (f *Fetcher) orderSnapshot() ([]*pool, bool) {
 		})
 		out = append(out, t...)
 	}
-	return out, balanced
+	return askSilentLast(out), balanced
 }
+
+// askSilentLast puts the providers whose last commands got no answer behind
+// the others.
+func askSilentLast(pools []*pool) []*pool {
+	if len(pools) < 2 {
+		return pools
+	}
+	var silent []*pool
+	rest := slices.DeleteFunc(pools, func(p *pool) bool {
+		last := p.brk.askedLast()
+		if last {
+			silent = append(silent, p)
+		}
+		return last
+	})
+	return append(rest, silent...)
+}
+
 
 // Body returns the decoded payload of one article.
 func (f *Fetcher) Body(ctx context.Context, messageID string, groups []string, prio core.Priority) ([]byte, error) {

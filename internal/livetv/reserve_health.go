@@ -253,6 +253,7 @@ const relayPairQuery = "pair"
 type pairedReader struct {
 	pictures, fullOnes atomic.Int64
 	stopped            atomic.Int64 // where its picture's time began anew, 0 while it goes on
+	open               atomic.Int64 // connections reading it
 }
 
 // pairedInput makes input a decoder's own: its pictures are counted, and the full ones
@@ -271,7 +272,11 @@ func (s *Service) pairedInput(ss *session, input string) (string, func() (transc
 	g.pairs++
 	n := g.pairs
 	g.paired[n] = rd
-	delete(g.paired, n-8) // never so many at once
+	for old, reader := range g.paired {
+		if old <= n-8 && reader.open.Load() == 0 {
+			delete(g.paired, old)
+		}
+	}
 	g.mu.Unlock()
 	mark := "?"
 	if strings.Contains(input, "?") {

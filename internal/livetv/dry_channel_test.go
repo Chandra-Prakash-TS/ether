@@ -697,6 +697,13 @@ func TestEachDecoderHasItsOwnCount(t *testing.T) {
 	if n, _ := first(); n != was {
 		t.Fatalf("the second's pictures count for the first: %+v", n)
 	}
+	// Later decoders don't take the name of one that still runs.
+	for range 20 {
+		s.pairedInput(ss, input)
+	}
+	if g := s.sessionGrant(ss); g.pairedReader("1") == nil || g.pairedReader("2") == nil || len(g.paired) > 10 {
+		t.Fatalf("%d names are kept, those that still run: %v, %v", len(g.paired), g.pairedReader("1") != nil, g.pairedReader("2") != nil)
+	}
 	// A picture that was only late stopped nobody: the next decoder begins at the live
 	// edge, not at the place of an earlier one.
 	late := open(input + "?" + relayJoinQuery + "=back&at=0")

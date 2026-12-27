@@ -1672,6 +1672,10 @@ func (s *Service) serveTapped(w http.ResponseWriter, r *http.Request, g *inputGr
 	}
 	rd := t.addReaderLocked(g, off)
 	rd.paired = g.pairedReader(query.Get(relayPairQuery))
+	if rd.paired != nil {
+		rd.paired.open.Add(1)
+		defer rd.paired.open.Add(-1)
+	}
 	t.mu.Unlock()
 	defer t.dropReader(rd)
 	ctx, cancel := context.WithCancel(r.Context())

@@ -285,7 +285,7 @@ func TestFFmpegArgvCarriesNoProviderURLOrHeaders(t *testing.T) {
 	if !analysis || !packetProbe || !encoder || len(inputs) == 0 {
 		t.Fatalf("tool inputs = %q", inputs)
 	}
-	grantPattern := regexp.MustCompile(`^http://127\.0\.0\.1:\d+/livetv/input/[A-Za-z0-9_-]{43}/0/stream\.ts$`)
+	grantPattern := regexp.MustCompile(`^http://127\.0\.0\.1:\d+/livetv/input/[A-Za-z0-9_-]{43}/0/stream\.ts(\?pair=\d+)?$`)
 	// Steady probes through its own grant and decodes through another: every
 	// tool reads a loopback grant, never the provider URL.
 	for _, input := range inputs {

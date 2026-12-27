@@ -82,6 +82,9 @@ func TestATotalOfEveryTitleReadsThemInTheOrderOfTheirRows(t *testing.T) {
 		for _, stmt := range stats.Statements() {
 			if strings.Contains(stmt.SQL, "COUNT(*)") {
 				named += strings.Count(stmt.SQL, name)
+				if strings.Contains(stmt.SQL, "UNION ALL SELECT 1 FROM catalog_titles t "+name) && strings.Contains(stmt.SQL, adultKeywordsProbe) {
+					t.Error("the count looks up the keywords of each title")
+				}
 			}
 		}
 		return page.Total, named
@@ -162,6 +165,9 @@ func TestTheCountBehindALongListReadsTitlesInTheOrderOfTheirRows(t *testing.T) {
 		for _, stmt := range stats.Statements() {
 			if strings.HasPrefix(stmt.SQL, "SELECT COUNT(*) FROM catalog_titles t") {
 				counted, named = true, strings.Contains(stmt.SQL, "INDEXED BY "+keysetIndex)
+				if strings.Contains(stmt.SQL, adultKeywordsProbe) {
+					t.Errorf("%s: the count looks up the keywords of each title", name)
+				}
 			}
 		}
 		if !counted || named != tt.every {

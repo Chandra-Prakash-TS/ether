@@ -103,7 +103,7 @@ func (c *Catalog) planTitleUnionCounts(plan *titleUnionPlan) {
 			continue
 		}
 		matches := "SELECT 1 FROM catalog_titles t WHERE " + where
-		all, allArgs = append(all, "SELECT 1 FROM catalog_titles t"+index+" WHERE "+where), append(allArgs, args...)
+		all, allArgs = append(all, "SELECT 1 FROM catalog_titles t"+index+" WHERE "+forManyTitles(where)), append(allArgs, args...)
 		capped = append(capped, "SELECT 1 FROM ("+matches+" LIMIT ?) type_matches")
 		cappedArgs = append(append(cappedArgs, args...), itemTotalCap+1)
 	}

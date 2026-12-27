@@ -385,7 +385,7 @@ func (c *Catalog) browse(ctx context.Context, q core.BrowseQuery, labelEpoch int
 					}
 					every := countFrom // The page reads countFrom while this goes on behind it.
 					if studioSource == "" && store.DialectOf(c.db) == store.SQLite {
-						every = " FROM catalog_titles t" + c.countIndexHint(q.Filter, where) + " WHERE " + where
+						every = " FROM catalog_titles t" + c.countIndexHint(q.Filter, where) + " WHERE " + forManyTitles(where)
 					}
 					return countItems(ctx, c.metadataReader(ctx), every, countArgs)
 				})

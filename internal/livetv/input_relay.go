@@ -508,7 +508,7 @@ func (s *Service) paceGrant(ctx context.Context, g *inputGrant) (time.Duration, 
 		return 0, nil
 	}
 	e, _ := s.sourceEntry(ctx, g.source)
-	wait, err := s.inputRelay.taps.reserveOpen(g.source, e.gap, e.perHour, time.Now())
+	wait, booked, err := s.inputRelay.taps.reserveOpen(g.source, e.gap, e.perHour, time.Now())
 	if err != nil || wait <= 0 {
 		return 0, err
 	}
@@ -521,10 +521,13 @@ func (s *Service) paceGrant(ctx context.Context, g *inputGrant) (time.Duration, 
 	case <-timer.C:
 		return wait, nil
 	case <-ctx.Done():
-		return 0, context.Cause(ctx)
+		err = context.Cause(ctx)
 	case <-g.ctx.Done():
-		return 0, context.Cause(g.ctx)
+		err = context.Cause(g.ctx)
 	}
+	s.inputRelay.taps.giveBack(g.source, e.gap, booked, time.Now())
+	g.paced.Store(false)
+	return 0, err
 }
 
 func (r *inputRelay) dropLocked(ss *session, g *inputGrant) {

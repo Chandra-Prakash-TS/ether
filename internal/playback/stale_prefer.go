@@ -354,6 +354,35 @@ func (m *Manager) forgetStalePrefersLocked(key core.RatingKey) {
 	}
 }
 
+// titleHasBroken reports that a copy of the title could not be read.
+func (m *Manager) titleHasBroken(key core.RatingKey) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.openFailures[key]) > 0
+}
+
+// ForgetCopyFailures opens copies again that could not be read before and count as
+// whole now: those of the given releases, or all for nil.
+func (m *Manager) ForgetCopyFailures(releases []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if releases == nil {
+		clear(m.openFailures)
+		clear(m.stalePrefers)
+		return
+	}
+	for _, failed := range m.openFailures {
+		for _, id := range releases {
+			delete(failed, id)
+		}
+	}
+	for k := range m.stalePrefers {
+		if slices.Contains(releases, k.release) {
+			delete(m.stalePrefers, k)
+		}
+	}
+}
+
 func (m *Manager) recordPreferenceFallback(ctx context.Context, key core.RatingKey, prefer string, entry stalePreference, retry time.Duration, latched bool) {
 	title := ""
 	if entry.title != nil {

@@ -259,7 +259,7 @@ var tierUntouchedTables = []string{
 	"prerolls_cleanup", // Pending storage cleanup by pre-roll clip ID and sequence.
 	// Release identity memory (blocklist links, failed grabs) names releases, not titles.
 	"resolver_content_links",
-	"resolver_failed_grabs",
+	"resolver_failed_grabs", "resolver_copy_holders",
 	// A stored search's candidates; its history row holds the title keys.
 	"resolver_history_candidates",
 	// The NZB vault keeps release payloads and aliases; a removed title's

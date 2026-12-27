@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -64,12 +65,13 @@ func TestACheckByHandBringsAKeptCopyBack(t *testing.T) {
 					s.SetMissing(gone, ids...)
 				}
 			}
-			release := core.Release{IndexerID: "idx1", ID: "idx1-kept", Name: "Movie.2020.1080p.WEB-DL.x264-GRP", Size: int64(len(payload)), Protocol: core.ProtocolUsenet}
+			release := core.Release{IndexerID: "idx1", ID: "idx1-kept", Name: "Movie.2020.1080p.WEB-DL.x264-GRP", Size: int64(len(payload)), Protocol: core.ProtocolUsenet,
+				Poster: "poster@example.com", UsenetDate: time.Now().Add(-48 * time.Hour), Info: core.ReleaseInfo{Title: "Movie", Year: 2020}}
 			key, err := lib.Put(ctx, vault.PutRequest{NZB: post.NZB, Release: release})
 			if err != nil {
 				t.Fatal(err)
 			}
-			title := core.MovieKey(9020)
+			seen, title := release, core.MovieKey(9020) // as it was first found
 			start := func() *App {
 				a := &App{vault: lib, db: db, log: log}
 				a.fetcher = usenet.New([]config.UsenetProvider{servers[0].Provider("first", 4), servers[1].Provider("second", 4)}, usenet.Options{MinIdle: -1})
@@ -100,7 +102,7 @@ func TestACheckByHandBringsAKeptCopyBack(t *testing.T) {
 				if got := byHand(a); got != health {
 					t.Fatalf("%s: the check by hand says %q, want %q", when, got, health)
 				}
-				if got := !a.resolver.VersionSourceUnavailable(title, release); got != offered {
+				if got := !a.resolver.VersionSourceUnavailable(title, release) && !a.resolver.VersionSourceUnavailable(title, seen); got != offered {
 					t.Fatalf("%s: offered %v, want %v", when, got, offered)
 				}
 			}
@@ -124,6 +126,14 @@ func TestACheckByHandBringsAKeptCopyBack(t *testing.T) {
 
 			missing(true, all)
 			a := start()
+			if err := press(a); err == nil {
+				t.Fatal("a copy without articles opened")
+			}
+			// It broke while it played, and its facts were learned since.
+			if err := a.resolver.MarkBad(ctx, release.ID, "health check"); err != nil {
+				t.Fatal(err)
+			}
+			release.Info.Height = 1080
 			if err := press(a); err == nil {
 				t.Fatal("a copy without articles opened")
 			}

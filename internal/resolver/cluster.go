@@ -117,6 +117,10 @@ func (s *Service) applyRemote(ctx context.Context, hints []string, all bool) {
 			}
 		case "bad":
 			s.reloadBad(ctx, arg)
+		case "copyread":
+			if keys, err := s.copyKeys(ctx, arg); err == nil {
+				s.forgetCopyFailuresHere(arg, keys)
+			}
 		case "grabfail":
 			s.reloadFailedGrab(ctx, arg)
 		case "avail":
@@ -178,7 +182,7 @@ func (s *Service) reloadBad(ctx context.Context, id string) {
 	}
 	switch {
 	case err == nil:
-		mark := badMark{reason: reason, at: time.Unix(at, 0), manual: manual == 1}
+		mark := badMark{reason: reason, at: time.Unix(at, 0), manual: manual == 1, copy: copyOf(contentKeys)}
 		s.bad[id] = mark
 		s.markBadContentLocked(contentKeys, mark)
 	case errors.Is(err, sql.ErrNoRows):

@@ -22,22 +22,29 @@ const (
 	failedUncachedTTL = 30 * time.Minute
 )
 
+type failedHealthMark struct {
+	at   time.Time
+	copy string // NZB content, "" when unknown
+}
+
 // Failed sources are skipped briefly, so retries reach lower-ranked releases
 // instead of probing the same DMCA'd articles again. This is not MarkBad: a new
 // provider, a repair or a recovered feed can make the source usable later.
-func (s *Service) noteFailedHealth(releaseID string) {
+// contentKeys name the copy, for those a caller knows before the release is linked to it.
+func (s *Service) noteFailedHealth(releaseID string, contentKeys ...string) {
 	if releaseID == "" {
 		return
 	}
 	now := s.now()
+	mark := failedHealthMark{at: now, copy: copyOf(append(slices.Clip(contentKeys), s.idContentKeys(releaseID)...))}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failedHealth == nil {
-		s.failedHealth = make(map[string]time.Time)
+		s.failedHealth = make(map[string]failedHealthMark)
 	}
 	if len(s.failedHealth) >= 10_000 {
-		for id, at := range s.failedHealth {
-			if now.Sub(at) >= failedHealthTTL {
+		for id, m := range s.failedHealth {
+			if now.Sub(m.at) >= failedHealthTTL {
 				delete(s.failedHealth, id)
 			}
 		}
@@ -45,21 +52,21 @@ func (s *Service) noteFailedHealth(releaseID string) {
 			clear(s.failedHealth)
 		}
 	}
-	s.failedHealth[releaseID] = now
+	s.failedHealth[releaseID] = mark
 }
 
 // recordCheckFailed notes for a short time that rel's payload did not pass its check.
-func (s *Service) recordCheckFailed(ctx context.Context, rel core.Release, payload []byte) {
+func (s *Service) recordCheckFailed(ctx context.Context, rel core.Release, payload []byte, contentKeys ...string) {
 	if !s.fileFailed(ctx, rel, payload) {
-		s.noteFailedHealth(rel.ID)
+		s.noteFailedHealth(rel.ID, contentKeys...)
 	}
 }
 
 func (s *Service) recentlyFailedHealth(releaseID string) bool {
 	s.mu.RLock()
-	at, ok := s.failedHealth[releaseID]
+	m, ok := s.failedHealth[releaseID]
 	s.mu.RUnlock()
-	return ok && s.now().Sub(at) < failedHealthTTL
+	return ok && s.now().Sub(m.at) < failedHealthTTL
 }
 
 func uncachedTorrentKeys(rel core.Release) []string {

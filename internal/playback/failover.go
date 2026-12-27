@@ -1086,7 +1086,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		}
 		if !pinned && m.releaseNamesakeRejected(ctx, s, res.Release) {
 			// Reported identifiers name the namesake title, not this one.
-			m.markBad(res.Release, res.NZB, "release names the other title")
+			m.markBad(res.Release, res.NZB, core.ReasonOtherTitle)
 			if auto && !slices.Contains(tried, res.Release.ID) {
 				attempt--
 			}

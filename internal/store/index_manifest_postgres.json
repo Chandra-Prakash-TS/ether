@@ -808,6 +808,7 @@
 {"name":"resolver_bad_release_cleanup_release","table":"resolver_bad_release_cleanup","def":"ON resolver_bad_release_cleanup USING btree (release_id)"},
 {"name":"resolver_content_links_cid","table":"resolver_content_links","def":"ON resolver_content_links USING btree (content_id)"},
 {"name":"resolver_content_links_pre","table":"resolver_content_links","def":"ON resolver_content_links USING btree (prefetch_id)"},
+{"name":"resolver_failed_grabs_copy","table":"resolver_failed_grabs","def":"ON resolver_failed_grabs USING btree (copy)"},
 {"name":"resolver_failed_grabs_updated","table":"resolver_failed_grabs","def":"ON resolver_failed_grabs USING btree (updated_at)"},
 {"name":"resolver_hardsub_updated","table":"resolver_hardsub","def":"ON resolver_hardsub USING btree (updated_at) WHERE (updated_at \u003e 0)"},
 {"name":"resolver_history_at","table":"resolver_history","def":"ON resolver_history USING btree (resolved_at)"},

@@ -3,6 +3,7 @@ package resolver
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -119,17 +120,19 @@ type Options struct {
 	// EpisodeNumbers is what is stored about how a series' episodes are counted.
 	EpisodeNumbers func(ctx context.Context, show core.RatingKey) (releasepolicy.EpisodeNumbers, error)
 	// EpisodeIdentity must read only bounded local catalogue data; no upstream calls.
-	BroadcastEpisodes    func(context.Context, core.SearchRequest) map[string][]core.EpisodeNumber
-	BroadcastTitles      func(context.Context, core.SearchRequest) map[core.EpisodeNumber]string
-	EpisodeIdentity      func(context.Context, core.RatingKey, core.EpisodeOrder, int, int, []string) (core.EpisodeIdentity, error)
-	SpecialTitles        func(context.Context, int64) []string
-	SearchObserved       func(context.Context, *core.Title, []core.Release)
-	Discovered           func(context.Context, *core.Title) []core.Release
-	Observed             func(context.Context, *core.Title, core.Release)
-	BeginObservation     func(context.Context, *core.Title, core.Release) func(context.Context, core.Release) error
-	PersistSearch        func(context.Context, *core.Title, []core.Release) error
-	Invalidated          func(context.Context, string)
-	PinVisibilityChanged func()
+	BroadcastEpisodes func(context.Context, core.SearchRequest) map[string][]core.EpisodeNumber
+	BroadcastTitles   func(context.Context, core.SearchRequest) map[core.EpisodeNumber]string
+	EpisodeIdentity   func(context.Context, core.RatingKey, core.EpisodeOrder, int, int, []string) (core.EpisodeIdentity, error)
+	SpecialTitles     func(context.Context, int64) []string
+	SearchObserved    func(context.Context, *core.Title, []core.Release)
+	Discovered        func(context.Context, *core.Title) []core.Release
+	Observed          func(context.Context, *core.Title, core.Release)
+	BeginObservation  func(context.Context, *core.Title, core.Release) func(context.Context, core.Release) error
+	PersistSearch     func(context.Context, *core.Title, []core.Release) error
+	Invalidated       func(context.Context, string)
+	// CopyFailuresForgotten names the copies that count as whole again; nil means all.
+	CopyFailuresForgotten func([]string)
+	PinVisibilityChanged  func()
 
 	// SavedVersionCandidates reads verified or provider-cached descriptors locally.
 	SavedVersionCandidates func(context.Context, *core.Title) []core.Release
@@ -524,30 +527,34 @@ type Service struct {
 	availabilityDeadlines     availabilityDeadlines
 	availabilityDeadlineByKey map[int64]*availabilityDeadline
 
-	subtitleChecks       map[string]bool
-	subMiss              map[string]time.Time
-	subVerdicts          map[string]bool
-	rejectionWriteMu     sync.Mutex
-	rejections           map[core.RatingKey][]core.Release
-	titleBlocks          map[core.RatingKey]map[string]titleBlock // by release ID
-	searchObserved       func(context.Context, *core.Title, []core.Release)
-	discovered           func(context.Context, *core.Title) []core.Release
-	offlineLocalFile     func(context.Context, core.SearchRequest, bool) (offline, recovered bool)
-	observed             func(context.Context, *core.Title, core.Release)
-	beginObservation     func(context.Context, *core.Title, core.Release) func(context.Context, core.Release) error
-	persistSearch        func(context.Context, *core.Title, []core.Release) error
-	invalidated          func(context.Context, string)
-	pinVisibilityChanged func()
-	pinsChanged          func()
-	pinChanged           func(core.RatingKey)
-	keptCopy             func(core.RatingKey) (keep.Held, bool)
-	keptContent          func(core.RatingKey) string
-	keptMissing          func(keep.Held)
-	keptCredentials      func() map[string]string
-	fetchHeld            func(context.Context, core.Release, debrid.HeldItem) ([]byte, error)
-	keptOpen             func(keep.Held) func(string)
-	keptRenumbered       func(core.RatingKey)
-	kept                 keptStats
+	subtitleChecks   map[string]bool
+	subMiss          map[string]time.Time
+	subVerdicts      map[string]bool
+	rejectionWriteMu sync.Mutex
+	rejections       map[core.RatingKey][]core.Release
+	titleBlocks      map[core.RatingKey]map[string]titleBlock // by release ID
+	searchObserved   func(context.Context, *core.Title, []core.Release)
+	discovered       func(context.Context, *core.Title) []core.Release
+	offlineLocalFile func(context.Context, core.SearchRequest, bool) (offline, recovered bool)
+	observed         func(context.Context, *core.Title, core.Release)
+	beginObservation func(context.Context, *core.Title, core.Release) func(context.Context, core.Release) error
+	persistSearch    func(context.Context, *core.Title, []core.Release) error
+	invalidated      func(context.Context, string)
+	// copyFailuresForgotten tells playback which copies count as whole again, by any of
+	// their names; nil means all.
+	copyFailuresForgotten func([]string)
+	holdersLoaded         atomic.Bool
+	pinVisibilityChanged  func()
+	pinsChanged           func()
+	pinChanged            func(core.RatingKey)
+	keptCopy              func(core.RatingKey) (keep.Held, bool)
+	keptContent           func(core.RatingKey) string
+	keptMissing           func(keep.Held)
+	keptCredentials       func() map[string]string
+	fetchHeld             func(context.Context, core.Release, debrid.HeldItem) ([]byte, error)
+	keptOpen              func(keep.Held) func(string)
+	keptRenumbered        func(core.RatingKey)
+	kept                  keptStats
 
 	savedVersionCandidates func(context.Context, *core.Title) []core.Release
 	otherFilmNamed         func(context.Context, core.RatingKey, string, int, int) (bool, error)
@@ -648,8 +655,8 @@ type Service struct {
 	verificationScopes   map[string]*verificationGeneration
 	verificationEpoch    uint64
 	verificationRevoking map[string]int
-	failedHealth         map[string]time.Time // confirmed source failures, briefly skipped on subsequent resolves
-	failedUncached       map[string]time.Time // confirmed debrid cache misses, demoted behind ready candidates
+	failedHealth         map[string]failedHealthMark // confirmed source failures, briefly skipped on subsequent resolves
+	failedUncached       map[string]time.Time        // confirmed debrid cache misses, demoted behind ready candidates
 	healthTTL            time.Duration
 	seaDexMem            map[int64]*seaDexEntry
 	seaDexDBMiss         map[int64]time.Time
@@ -737,7 +744,7 @@ var _ core.Resolver = (*Service)(nil)
 // (typically *newznab.Manager); health may be nil (health checks are
 // then skipped); db may be nil (state then lives in memory).
 func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config.Config, opts Options) *Service {
-	s := &Service{vault: opts.Vault, verifier: opts.Verifier, providerScope: opts.ProviderScope, deadHereKey: opts.DeadHereKey, forgetRejected: opts.ForgetRejected, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, episodeCrosswalk: opts.EpisodeCrosswalk, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, storedSeasonSplits: opts.StoredSeasonSplits, episodeNumbers: opts.EpisodeNumbers, episodeIdentity: opts.EpisodeIdentity, broadcastEpisodes: opts.BroadcastEpisodes, broadcastTitles: opts.BroadcastTitles, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, offlineLocalFile: opts.OfflineLocalFile, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, usenetServing: opts.UsenetServing,
+	s := &Service{vault: opts.Vault, verifier: opts.Verifier, providerScope: opts.ProviderScope, deadHereKey: opts.DeadHereKey, forgetRejected: opts.ForgetRejected, releaseTitleIDs: opts.ReleaseTitleIDs, verifyTitleIDs: opts.VerifyTitleIDs, episodeNumbering: opts.EpisodeNumbering, episodeCrosswalk: opts.EpisodeCrosswalk, seasonSplits: opts.SeasonSplits, localSeasonSplit: opts.LocalSeasonSplit, storedSeasonSplits: opts.StoredSeasonSplits, episodeNumbers: opts.EpisodeNumbers, episodeIdentity: opts.EpisodeIdentity, broadcastEpisodes: opts.BroadcastEpisodes, broadcastTitles: opts.BroadcastTitles, specialTitles: opts.SpecialTitles, seriesNamesake: opts.SeriesNamesake, seriesYearConflict: opts.SeriesYearConflict, animeCour: opts.AnimeCour, libProfiles: opts.LibraryProfiles, searchObserved: opts.SearchObserved, persistSearch: opts.PersistSearch, discovered: opts.Discovered, offlineLocalFile: opts.OfflineLocalFile, observed: opts.Observed, beginObservation: opts.BeginObservation, invalidated: opts.Invalidated, copyFailuresForgotten: opts.CopyFailuresForgotten, usenetServing: opts.UsenetServing,
 		movieTitleConflict: opts.MovieTitleConflict, beginNZBOpening: opts.BeginNZBOpening, savedVersionCandidates: opts.SavedVersionCandidates, filmCopies: opts.FilmCopies, filmNamesakes: opts.FilmNamesakes, movieNamesake: opts.MovieNamesake, movieNamesakeWait: movieNamesakeWait, filmShown: opts.FilmShown, episodeFacts: opts.EpisodeFacts, episodesByDate: opts.EpisodesByDate, otherFilmNamed: opts.OtherFilmNamed,
 		indexer: indexer, health: health, db: db, releaseHealth: opts.ReleaseHealth,
 		bad: map[string]badMark{}, badContent: map[string]badMark{},
@@ -788,6 +795,8 @@ func New(indexer core.Indexer, health core.HealthChecker, db *sql.DB, cfg config
 	s.con.init(opts)
 	s.initSeaDex(opts)
 	s.loadPersisted(context.Background())
+	s.noteCopyHolders(context.Background(), copyHolders(cfg), true)
+	s.holdersLoaded.Store(true)
 	if s.db != nil {
 		// An upgrade reconsiders legacy runtime rejections after the server
 		// listens; reload what it changed once it is done.
@@ -946,7 +955,12 @@ func (s *Service) UpdateConfig(cfg config.Config) {
 	s.InvalidateDetailVariants()
 	s.keepRounds.drop()
 	if mended {
-		s.forgetFailedCopies(context.Background())
+		if err := s.forgetCopyFailures(context.Background(), "", nil); err != nil {
+			s.log.Warn("forget failed copies", "err", err)
+		}
+	}
+	if s.holdersLoaded.Load() {
+		s.noteCopyHolders(context.Background(), holders, false)
 	}
 	if changed {
 		s.forgetSourceResults(context.Background())
@@ -954,12 +968,12 @@ func (s *Service) UpdateConfig(cfg config.Config) {
 }
 
 // copyHolders lists who holds the bytes of a copy: the Usenet and debrid accounts, and
-// each indexer's address, which hands out the NZB.
+// each indexer's address, which hands out the NZB. A user name only as its fingerprint.
 func copyHolders(cfg config.Config) map[string]string {
 	holders := map[string]string{"accounts": ""}
 	var b strings.Builder
 	for _, p := range cfg.Usenet.Providers {
-		fmt.Fprintf(&b, "u|%s|%s|%t\n", p.ID, p.Host, p.Enabled)
+		fmt.Fprintf(&b, "u|%s|%s|%x|%t\n", p.ID, p.Host, sha256.Sum256([]byte(p.Username)), p.Enabled)
 	}
 	fmt.Fprintf(&b, "d|%t\n", cfg.Debrid.CachedOnly)
 	for _, d := range cfg.Debrid.Providers {
@@ -1006,21 +1020,6 @@ func sourcesKey(cfg config.Config) string {
 		fmt.Fprintf(&b, "d|%s|%s|%t\n", d.ID, d.Kind, d.Enabled)
 	}
 	return b.String()
-}
-
-// forgetFailedCopies drops what is known about broken copies.
-func (s *Service) forgetFailedCopies(ctx context.Context) {
-	s.mu.Lock()
-	clear(s.failedHealth)
-	clear(s.failedUncached)
-	clear(s.failedGrabs)
-	s.mu.Unlock()
-	s.usenetVerdicts.Clear()
-	if s.db != nil {
-		if err := s.clearSourceRows(ctx, "resolver_failed_grabs"); err != nil {
-			s.log.Warn("forget failed grabs", "err", err)
-		}
-	}
 }
 
 // forgetSourceResults drops cached searches and "not available" answers, so
@@ -1204,7 +1203,7 @@ func (s *Service) markBad(ctx context.Context, releaseID string, reason string) 
 	}
 	contentKeys := s.idContentKeysDB(ctx, releaseID)
 	s.mu.Lock()
-	m := badMark{reason: reason, at: s.now()}
+	m := badMark{reason: reason, at: s.now(), copy: copyOf(contentKeys)}
 	if prev, ok := s.bad[releaseID]; ok && prev.manual {
 		// An automatic mark never downgrades an owner block (persistBad
 		// keeps the owner's reason too); it only refreshes the clock.
@@ -1243,6 +1242,7 @@ type badMark struct {
 	reason string
 	at     time.Time // when it was (last) marked
 	manual bool
+	copy   string // NZB content, "" when unknown
 }
 
 func (m badMark) live(now time.Time) bool {

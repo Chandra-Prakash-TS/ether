@@ -1806,7 +1806,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					continue
 				}
 				if m.releaseNamesakeRejected(ctx, session, res.Release) {
-					m.markBad(res.Release, res.NZB, "release names the other title")
+					m.markBad(res.Release, res.NZB, core.ReasonOtherTitle)
 					tried = append(tried, res.Release.ID)
 					if len(res.Alternates) > 0 {
 						alternates = res.Alternates

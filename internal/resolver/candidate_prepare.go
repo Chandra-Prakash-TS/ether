@@ -760,7 +760,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 						// A conclusive negative applies to the same NZB even
 						// when discovery ran ahead of the ranked check.
 						s.recordUsenetVerdict(rel, v.nzb, false, core.ErrArticleMissing.Error())
-						s.recordCheckFailed(ctx, rel, v.nzb)
+						s.recordCheckFailed(ctx, rel, v.nzb, verifyKeys...)
 					}
 				}
 				if staged.started() {

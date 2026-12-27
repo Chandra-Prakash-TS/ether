@@ -546,6 +546,9 @@ const ReasonNotMediaFile = "Not a media file"
 var ErrNotMediaFile = notMediaFileError{}
 
 type notMediaFileError struct{}
+// ReasonOtherTitle blocks a release for what it is, not for how it reads.
+const ReasonOtherTitle = "release names the other title"
+
 
 func (notMediaFileError) Error() string { return ReasonNotMediaFile }
 func (notMediaFileError) Unwrap() error { return ErrReleaseRejected }

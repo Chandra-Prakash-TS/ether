@@ -852,6 +852,21 @@ func (m *Manager) closeRuntime(id string) {
 	m.finishRuntimeClose(id, runtimes)
 }
 
+// CloseRuntimes closes the runtimes of all plugins when the server that opened them closes.
+// A JavaScript runtime that stays open is reached from what QuickJS keeps for the whole
+// process, and with it the plugin's host and the closed server behind it.
+func (m *Manager) CloseRuntimes() {
+	m.mu.Lock()
+	ids := map[string]bool{}
+	for key := range m.runtimes {
+		ids[strings.TrimSuffix(key, addonRuntimeSuffix)] = true
+	}
+	m.mu.Unlock()
+	for id := range ids {
+		m.closeRuntime(id)
+	}
+}
+
 func (m *Manager) detachRuntimesLocked(id string) [2]Runtime {
 	if m.runtimeEpoch == nil {
 		m.runtimeEpoch = map[string]uint64{}

@@ -389,7 +389,10 @@ func (a *App) buildPlugins(ctx context.Context, cfg config.Config) (*pluginRunti
 		_ = engine.Close()
 		return nil, err
 	}
-	a.closers = append(a.closers, func() { _ = engine.Close() }, cat.Close)
+	a.closers = append(a.closers, func() {
+		mgr.CloseRuntimes()
+		_ = engine.Close()
+	}, cat.Close)
 	grants, err := identity.NewGrants(a.db, a.users, 30*24*time.Hour, nil)
 	if err != nil {
 		a.log.Warn("plugin credentials unavailable", "err", err)

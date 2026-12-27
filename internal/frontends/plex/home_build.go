@@ -85,8 +85,8 @@ var watchedInputs = []string{"watched", "pending watch", "playhead", "playing"}
 var briefHomeInputs = []string{"episode order", "play versions", "collection", "settings", "setting limits", "libraries", "accounts",
 	"safety"}
 
-// lossHomeInputs change when a title can no longer be played.
-var lossHomeInputs = []string{"withdrawn", "availability", "plugin sync"}
+// lossHomeInputs change when a title can no longer be played, or is hidden for another server.
+var lossHomeInputs = []string{"withdrawn", "availability", "step aside", "plugin sync"}
 
 func changedAny(changed, names []string) bool {
 	return slices.ContainsFunc(changed, func(name string) bool { return slices.Contains(names, name) })

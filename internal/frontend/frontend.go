@@ -752,6 +752,9 @@ type PageFreshness struct {
 	Catalog, Config, Layout, Watch, Favorite, Hidden, Listed, Images, Grants, Accounts, Safety, Libraries, KindSync, Screens uint64
 	LayoutSettings                                                                                                           uint64 // Saved layout changes, separate from generated row content.
 	Availability, EpisodeOrder, PlaybackPins                                                                                 uint64
+	// StepAside moves when a title is hidden, or shown again, because a server of the
+	// owner's that this app sees as well has it. No other input tells of that.
+	StepAside uint64
 	// LibraryRights and AccountAccess are Libraries and Accounts without what
 	// says nothing about who may see what: other titles in a library, a new
 	// picture, another language.

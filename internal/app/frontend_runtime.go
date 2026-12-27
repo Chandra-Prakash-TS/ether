@@ -444,8 +444,10 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 		if id == "jellyfin" || id == "emby" {
 			viewerAdmin = a.viewerAdmin(local, grants)
 		}
+		stepAside := a.newStepAsideFor(core.Protocol(id))
 		pageFreshness := func() frontend.PageFreshness {
 			f := a.browseFreshness()
+			f.StepAside = stepAside.Revision()
 			if id == "jellyfin" || id == "emby" || id == "plex" || id == "vela" {
 				f.Catalog = a.catalog.ContentGeneration()
 				if a.availability != nil {
@@ -481,7 +483,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			clientDiagnostics = frontendClientDiagnostics{recorder: a.support}
 		}
 		titleNames := &frontend.TitleNameSearch{Matcher: catalog.TitleNameMatcher, Ranker: catalog.RankTitleNames, Leader: catalog.TitleNameLeads}
-		viewerPolicy := surfaceViewerPolicy{app: a, stepAside: a.newStepAsideFor(core.Protocol(id))}
+		viewerPolicy := surfaceViewerPolicy{app: a, stepAside: stepAside}
 		var velaPlayback func(context.Context, *frontend.Viewer) []frontend.VelaPlayback
 		if id == "plex" {
 			velaPlayback = a.velaPlaybackReader(r.broker)

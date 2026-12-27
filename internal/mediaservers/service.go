@@ -294,12 +294,18 @@ func (s *Service) Poll(ctx context.Context, refreshPlex func(context.Context)) {
 	}
 }
 
+// Reload reads what the servers hold and then what is hidden for it. In this order a page
+// that was made with the new index (IndexRevision) has none of it.
 func (s *Service) Reload(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.reloadIndex(ctx); err != nil {
+	if err := s.reloadHeld(ctx); err != nil {
 		return err
 	}
+	return s.reloadIndex(ctx)
+}
+
+func (s *Service) reloadHeld(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, "SELECT id,protocol,snapshot_rev,unreachable_since FROM media_servers WHERE step_aside=1 AND snapshot_rev>0")
 	if err != nil {
 		return err

@@ -645,7 +645,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	viewerJSON := *pr.User
 	viewerJSON.Thumb = "" // Home doesn't show it
 	userJSON, _ := json.Marshal(viewerJSON)
-	var layout, rows, look, limits, catalog, libs, contents, kindSync, availability, pins, grants, accounts, safety, episodeOrder uint64
+	var layout, rows, look, limits, catalog, libs, contents, kindSync, availability, stepAside, pins, grants, accounts, safety, episodeOrder uint64
 	if fn := s.getHost().PageFreshness; fn != nil {
 		f := fn()
 		look, limits = f.HomeSettings()
@@ -656,6 +656,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 		if f.LayoutSettings != 0 {
 			layout = f.LayoutSettings
 		}
+		stepAside = f.StepAside
 		pins, grants, accounts, safety = f.PlaybackPins, f.Grants, f.AccountAccess, f.Safety
 		episodeOrder = f.EpisodeOrder
 	}
@@ -689,7 +690,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 			soft += fmt.Sprintf("|%d|%d", revisions.Generation, revisions.Admissions)
 		}
 	}
-	hard := homeStampPart("viewer", viewer) + homeStampPart("availability", availability) + homeStampPart("layout", layout) + homeStampPart("collection rows", rows) +
+	hard := homeStampPart("viewer", viewer) + homeStampPart("availability", availability) + homeStampPart("step aside", stepAside) + homeStampPart("layout", layout) + homeStampPart("collection rows", rows) +
 		homeStampPart("settings", look) + homeStampPart("setting limits", limits) + homeStampPart("libraries", libs) + homeStampPart("library contents", contents) + homeStampPart("restricted", restricted) +
 		homeStampPart("delegated", pr.User.Delegated) + homeStampPart("account", string(userJSON)) + homeStampPart("sections", gateHard) + homeStampPart("withdrawn", withdrawn) + own +
 		homeStampPart("grants", grants) + homeStampPart("accounts", accounts) + homeStampPart("safety", safety) + homeStampPart("episode order", episodeOrder)
@@ -702,7 +703,7 @@ func (s *Server) homeStamps(ctx context.Context, pr *Request, rev frontend.HomeR
 	if strict := s.getHost().StrictViewer; restricted || strict != nil && strict(pr.User) {
 		// A title that changed anywhere may be one they must no longer see, and
 		// one that left a library may have been in no other they may see.
-		titles = strconv.FormatInt(rev.Policy, 36) + "|" + gateHard + "|" + withdrawn + "|" + strconv.FormatUint(contents, 36)
+		titles = strconv.FormatInt(rev.Policy, 36) + "|" + gateHard + "|" + withdrawn + "|" + strconv.FormatUint(contents, 36) + "|" + strconv.FormatUint(stepAside, 36)
 	}
 	if !section {
 		// Changes to the evidence behind Newly Available rows need a new

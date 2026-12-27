@@ -29,6 +29,7 @@ type viewFactGen struct {
 	libraries    uint64
 	kindSync     uint64
 	availability uint64
+	stepAside    uint64
 	rights       viewFactRights
 }
 
@@ -406,6 +407,6 @@ func (i *instance) viewFactKey(ctx context.Context, viewer *frontend.Viewer, vie
 	sections := append([]frontend.LibraryID(nil), viewer.AllowedLibraries...)
 	slices.Sort(sections)
 	f := i.host.PageFreshness()
-	return viewFactKey{viewer: viewer.ID, view: viewID, rating: viewer.MaxContentRating, sections: fmt.Sprint(sections)}, viewFactGen{catalog: f.Catalog, libraries: f.Libraries, kindSync: f.KindSync, availability: f.Availability,
+	return viewFactKey{viewer: viewer.ID, view: viewID, rating: viewer.MaxContentRating, sections: fmt.Sprint(sections)}, viewFactGen{catalog: f.Catalog, libraries: f.Libraries, kindSync: f.KindSync, availability: f.Availability, stepAside: f.StepAside,
 		rights: viewFactRights{libraries: f.LibraryRights, accounts: f.AccountAccess, grants: f.Grants, safety: f.Safety, config: f.Config, rules: rules}}, true
 }

@@ -222,6 +222,7 @@ func TestTheCardWritesWhatItCannotRead(t *testing.T) {
 	}{
 		"H.264 with 10 bits":  {codec: "h264", profile: "High 10", pixel: "yuv420p10le", said: filter, want: []string{"card " + card, "processor " + card, "processor " + card}},
 		"no more than that":   {codec: "h264", profile: "High 10", pixel: "yuv420p10le", said: "Error while filtering: Invalid argument", want: []string{"card " + card, "processor " + card, "processor " + card}},
+		"words nobody knows":  {codec: "hevc", profile: "Rext", pixel: "yuv422p10le", said: "something nobody has seen before", want: []string{"card " + card, "processor " + card, "processor " + card}},
 		"AV1 on an old card":  {codec: "av1", profile: "Main", pixel: "yuv420p10le", said: filter, want: []string{"card " + card, "processor " + card, "processor " + card}},
 		"a check has said it": {codec: "h264", profile: "High 10", pixel: "yuv420p10le", known: true, want: []string{"processor " + card, "processor " + card}},
 		"it can't write either": {codec: "h264", profile: "High 10", pixel: "yuv420p10le", said: filter, writer: true,
@@ -296,6 +297,13 @@ func TestWhoFailedOnTheCard(t *testing.T) {
 		"[h264_qsv @ 0x1] Error during encoding: device failed (-17)":                                                            false,
 		"[AVFilterGraph @ 0x1] No such filter: 'vpp_qsv'":                                                                        false,
 		"[in#0 @ 0x1] Error opening input: Server returned 404 Not Found":                                                        false,
+		"[vist#0:0/hevc @ 0x1] [dec:hevc @ 0x2] Error submitting packet to decoder: Input/output error":                          true,
+		"[hevc @ 0x1] Failed to end picture decode issue: 23 (internal decoding error).":                                         true,
+		"something nobody has seen before":                                                                                       true,
+		"[in#0/matroska,webm @ 0x1] Error during demuxing: Input/output error":                                                   false,
+		"[http @ 0x1] Stream ends prematurely at 1000, should be 5000":                                                           false,
+		"[in#0 @ 0x1] Error opening input: Invalid data found when processing input":                                             false,
+		"[hls @ 0x1] Failed to open segment 'v0.m4s'\nav_interleaved_write_frame(): No space left on device":                     false,
 	} {
 		spec := runSpec{Accel: core.HWAccel{Name: AccelQSV, Encoders: []string{"h264_qsv"}},
 			Info:     core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Profile: "High 10", PixelFormat: "yuv420p10le", BitDepth: 10, Width: 1920, Height: 1080}}},

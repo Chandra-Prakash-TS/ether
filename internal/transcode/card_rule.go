@@ -24,11 +24,25 @@ import (
 // have done so because the card can't read the film. FFmpeg then often names only the
 // filter behind the decoder, or no more than "Invalid argument". So decoding goes to
 // the processor first and the card still writes, unless FFmpeg names the encoder. If
-// that fails as well, everything goes to the processor.
+// that fails as well, everything goes to the processor. The words of a decoder differ
+// from driver to driver, so none has to be known here: only a source or a disk that
+// failed says that it wasn't the card.
 func readerFirst(spec runSpec, args []string, stderr string) bool {
 	return !spec.SoftwareDecode && spec.usesHardwarePipeline() && hasHardwareDecode(args) &&
-		looksLikeEncoderFailure(stderr, spec) && !namesEncoder(spec, stderr) &&
+		(looksLikeEncoderFailure(stderr, spec) || !outputWriteFailure(stderr) && !sourceFailed(stderr)) && !namesEncoder(spec, stderr) &&
 		missingFilter(stderr) == "" && !namelessFilterMiss(stderr) && !deterministicHeaderFailure(stderr)
+}
+
+// sourceFailed reports a run that could not open its source or read on in it. A decoder
+// has some of the same words ("Error submitting packet to decoder: Input/output error").
+func sourceFailed(stderr string) bool {
+	return slices.ContainsFunc(strings.Split(stderr, "\n"), func(line string) bool {
+		said := strings.ToLower(line)
+		return sourceBroke(line) && !strings.Contains(said, "decod") ||
+			slices.ContainsFunc([]string{"error opening input", "error during demuxing", "moov atom not found", "could not find codec parameters", "no such file"}, func(sign string) bool {
+				return strings.Contains(said, sign)
+			})
+	})
 }
 
 func namesEncoder(spec runSpec, stderr string) bool {

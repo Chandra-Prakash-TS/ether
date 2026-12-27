@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -223,7 +222,10 @@ func (p *pacedInputs) RoundTrip(r *http.Request) (*http.Response, error) {
 	if p.again != nil && opening > 1 {
 		status, gop = p.again(path, opening)
 	}
-	if path == "/gone.ts" {
+	if path == "/late.ts" && !sleepCtx(r.Context(), 2*time.Second) { // all the others have given way by then
+		return nil, r.Context().Err()
+	}
+	if path == "/gone.ts" || path == "/late.ts" {
 		status = http.StatusNotFound
 	}
 	if status != http.StatusOK {
@@ -332,7 +334,7 @@ func TestTheLastInputIsTriedWithoutAKeyframe(t *testing.T) {
 		"shared output":                           {shared: true, inputs: []string{"none", "none2"}},
 		"shared output, the second is gone":       {shared: true, inputs: []string{"none", "gone"}},
 		"shared output, the first is gone":        {shared: true, inputs: []string{"gone", "none"}},
-		"shared output, the last of four is gone": {shared: true, inputs: []string{"none", "none2", "none3", "gone"}},
+		"shared output, the last of four is gone": {shared: true, inputs: []string{"none", "none2", "none3", "late"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, err := store.OpenPath(context.Background(), filepath.Join(t.TempDir(), "ether.db")) // a bubble cannot own a PostgreSQL connection
@@ -387,18 +389,20 @@ func (noOutput) StartHLS(context.Context, core.HLSRequest) (core.HLSSession, err
 func TestAnInputThatGaveWayGetsOneTurnMore(t *testing.T) {
 	for name, tc := range map[string]struct {
 		status, gop int
-		lost        bool // its address is not to be had again
+		lost        bool // an address is not to be had again
 		transcoder  core.Transcoder
-		openings    int
-		inputs      []string // none and gone
+		openings    int      // of all the inputs without a keyframe
+		inputs      []string // none and gone if empty
 	}{
 		"refused":                      {status: http.StatusForbidden, transcoder: &startingTranscoder{}, openings: 2},
 		"gone":                         {status: http.StatusNotFound, transcoder: &startingTranscoder{}, openings: 2},
 		"no address":                   {lost: true, transcoder: &startingTranscoder{}, openings: 1},
 		"a keyframe, and no output":    {status: http.StatusOK, gop: 25, transcoder: &noOutput{}, openings: 2},
 		"no keyframe again, no output": {status: http.StatusOK, gop: 1 << 30, transcoder: &noOutput{}, openings: 2},
-		"shared, refused":              {status: http.StatusForbidden, transcoder: probedAdmission{probed: make(chan struct{}, 9)}, inputs: []string{"none", "none2", "none3", "gone"}, openings: 2},
-		"shared, no address":           {lost: true, transcoder: probedAdmission{probed: make(chan struct{}, 9)}, inputs: []string{"none", "none2", "none3", "gone"}, openings: 1},
+		"shared, refused":              {status: http.StatusForbidden, transcoder: probedAdmission{probed: make(chan struct{}, 9)}, inputs: []string{"none", "none2", "none3", "late"}, openings: 4},
+		// The last of the three knows that it is the last and goes on in its one opening.
+		"shared, the dead one first": {status: http.StatusForbidden, transcoder: probedAdmission{probed: make(chan struct{}, 9)}, inputs: []string{"gone", "none", "none2", "none3"}, openings: 3},
+		"shared, no address":         {lost: true, transcoder: probedAdmission{probed: make(chan struct{}, 9)}, inputs: []string{"none", "none2", "none3", "late"}, openings: 3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			db, err := store.OpenPath(context.Background(), filepath.Join(t.TempDir(), "ether.db")) // a bubble cannot own a PostgreSQL connection
@@ -423,9 +427,9 @@ func TestAnInputThatGaveWayGetsOneTurnMore(t *testing.T) {
 				s.SetPluginStreamURLAuthorizer(func(ctx context.Context, _ string, _ *url.URL, _ func() bool) (context.Context, bool, error) {
 					return ctx, true, nil
 				})
-				var asked atomic.Int32
+				var asked sync.Map
 				s.SetStreamOpener(func(_ context.Context, _ Channel, src StreamSource) (OpenedStream, error) {
-					if src.ID == "none" && asked.Add(1) > 1 && tc.lost {
+					if _, again := asked.LoadOrStore(src.ID, true); again && tc.lost {
 						return OpenedStream{}, core.ErrNotAvailable
 					}
 					return OpenedStream{URL: "http://p.invalid/" + src.ID + ".ts"}, nil
@@ -444,7 +448,15 @@ func TestAnInputThatGaveWayGetsOneTurnMore(t *testing.T) {
 				}
 				inputs.mu.Lock()
 				defer inputs.mu.Unlock()
-				if inputs.openings["/none.ts"] != tc.openings || inputs.openings["/gone.ts"] != 1 {
+				all := 0
+				for path, n := range inputs.openings {
+					if dead := path == "/gone.ts" || path == "/late.ts"; dead && n != 1 || n > 2 {
+						t.Fatalf("%s was opened %d times: %v", path, n, inputs.openings)
+					} else if !dead {
+						all += n
+					}
+				}
+				if all != tc.openings {
 					t.Fatalf("openings: %v, want %d", inputs.openings, tc.openings)
 				}
 			})

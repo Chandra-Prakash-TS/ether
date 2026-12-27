@@ -74,10 +74,17 @@ func TestSourceSettingsAreSavedWithoutItsGuide(t *testing.T) {
 				t.Fatal(err)
 			}
 			panel.set(brokenGuide)
+			if _, err := s.RefreshSource(t.Context(), "x"); err == nil {
+				t.Fatal("the source was read without its guide")
+			}
 			asked := panel.count()
 			changed = nil
 
 			edit := sourceByID(t, s, "x")
+			failed := edit
+			if failed.LastError == "" || failed.LastErrorAt == nil || failed.RefreshFailures != 1 {
+				t.Fatalf("the failure was not noted: %+v", failed)
+			}
 			edit.Priority, edit.Auth.Server = 0, tc.edited // as the console sends it
 			edit.PlaybackMode, edit.SlotWaitSeconds, edit.VOD, edit.MaxConnections = PlaybackAutomatic, 0, false, 1
 			got, err := s.ImportSource(t.Context(), edit)
@@ -88,6 +95,10 @@ func TestSourceSettingsAreSavedWithoutItsGuide(t *testing.T) {
 				if v.PlaybackMode != PlaybackAutomatic || v.SlotWaitSeconds != 0 || v.VOD || v.MaxConnections != 1 || v.Priority != 2 ||
 					v.ChannelCount != 1 || !v.UpdatedAt.Equal(first.UpdatedAt) || v.Auth.Password != redactedSecret {
 					t.Errorf("%s: %+v", where, v)
+				}
+				if v.LastError != failed.LastError || v.LastErrorAt == nil || !v.LastErrorAt.Equal(*failed.LastErrorAt) || v.RefreshFailures != 1 ||
+					(v.NextRefresh == nil) != (failed.NextRefresh == nil) || v.NextRefresh != nil && !v.NextRefresh.Equal(*failed.NextRefresh) {
+					t.Errorf("%s: the save changed what is known of the provider: %q at %v, %d times, next at %v", where, v.LastError, v.LastErrorAt, v.RefreshFailures, v.NextRefresh)
 				}
 			}
 			if n := panel.count() - asked; n != 0 || len(changed) != 1 || changed[0] {

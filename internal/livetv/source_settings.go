@@ -89,7 +89,13 @@ func (s *Service) saveSourceSettings(ctx context.Context, src Source) (Source, b
 	if err != nil {
 		return old, false, err
 	}
-	b, err := s.encodeSource(current)
+	sealed, err := s.sealSource(storedSource(current))
+	if err != nil {
+		return old, false, err
+	}
+	// A save says nothing about the provider: its failure and the wait after it stay.
+	sealed.LastError, sealed.LastErrorAt, sealed.RefreshFailures = current.LastError, current.LastErrorAt, current.RefreshFailures
+	b, err := json.Marshal(sealed)
 	if err != nil {
 		return old, false, err
 	}

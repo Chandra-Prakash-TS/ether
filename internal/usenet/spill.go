@@ -106,7 +106,7 @@ func (p *pool) spare(prio core.Priority, until time.Time) int {
 		return 0
 	}
 	p.mu.Lock()
-	if len(p.idle) == 0 && time.Now().Before(p.limit.dialAfter) {
+	if len(p.idle) == 0 && time.Now().Before(p.limit.pausedUntil(prio)) {
 		n = 0
 	}
 	p.mu.Unlock()

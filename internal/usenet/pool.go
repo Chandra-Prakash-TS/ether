@@ -641,13 +641,13 @@ func (p *pool) dialConn(ctx context.Context, probe uint64, prio core.Priority, h
 	// Re-check the breaker: another request may have tripped it while we
 	// waited for a slot.
 	if err := p.brk.allow(); err != nil {
-		p.releaseFailedDial(ticket, false)
+		p.releaseFailedDial(false)
 		return nil, err
 	}
 	policy := socketDialPolicy{hedge: hedge, wakeIdle: wakeIdle, opened: new(atomic.Bool)}
 	if err := p.waitSocket(ctx, policy, false); err != nil {
 		ferr := p.accountDialFailure(ctx, err, probe, hedge, ticket)
-		p.releaseFailedDial(ticket, false)
+		p.releaseFailedDial(false)
 		return nil, ferr
 	}
 	if probe == 0 && !hedge && wakeIdle {
@@ -656,7 +656,7 @@ func (p *pool) dialConn(ctx context.Context, probe uint64, prio core.Priority, h
 	c, err := p.dialHandshake(ctx, "usenet: connection dialed", probe != 0, policy)
 	if err != nil {
 		// Keep this dial in the wave until its refusal is accounted for.
-		defer p.releaseFailedDial(ticket, policy.admitted(err))
+		defer p.releaseFailedDial(policy.admitted(err))
 		return nil, p.accountDialFailure(ctx, err, probe, hedge, ticket)
 	}
 	p.dials.Add(1)
@@ -724,7 +724,7 @@ func (p *pool) dialDetachable(ctx context.Context, ticket dialTicket, policy soc
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		p.releaseFailedDial(ticket, false)
+		p.releaseFailedDial(false)
 		return nil, ErrPoolClosed
 	}
 	p.wg.Add(1)
@@ -757,7 +757,7 @@ func (p *pool) dialDetachable(ctx context.Context, ticket dialTicket, policy soc
 				handoff <- dialOutcome{err: ferr}
 			}
 			p.live--
-			p.dialEndedLocked(ticket)
+			p.limit.dialing--
 			if policy.admitted(err) {
 				p.noteCloseLocked(1)
 			}
@@ -842,13 +842,6 @@ func (p *pool) depositDetachedConn(c *Conn) {
 const maxPoolHandshakes = 8
 
 func (p *pool) reserveDial(ctx context.Context, probe uint64, prio core.Priority, hedge, wakeIdle bool) (dialTicket, error) {
-	// Only a pool whose last handshake failed waits here; cold dials start
-	// at once and in parallel. Speculative hedges never wait on a dial pause.
-	if probe == 0 && !hedge {
-		if err := p.paceDial(ctx); err != nil {
-			return dialTicket{}, err
-		}
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if hedge {
@@ -863,17 +856,26 @@ func (p *pool) reserveDial(ctx context.Context, probe uint64, prio core.Priority
 	// Speculative hedges additionally account for sockets still tearing down
 	// on the server and bail out while any dial pause is active.
 	if hedge {
-		now := time.Now()
-		if full, _ := p.loginsFullLocked(now); full || p.handshakesLocked() >= maxPoolHandshakes || p.limit.liveDialWaiters > 0 {
+		if p.handshakesLocked() >= maxPoolHandshakes || p.limit.liveDialWaiters > 0 {
 			return dialTicket{}, errHedgeDialSkipped
 		}
+		now := time.Now()
 		if now.Before(p.limit.dialAfter) || now.Before(p.limit.hedgeDialAfter) ||
 			p.live+p.closingLocked(now) >= p.effectiveLocked() {
 			return dialTicket{}, errAtLimit
 		}
 	} else {
+		// Only a pool whose last handshake failed waits here; cold dials start
+		// at once and in parallel.
 		if err := p.waitForDialLocked(ctx, probe, prio, wakeIdle); err != nil {
 			return dialTicket{}, err
+		}
+		now := time.Now()
+		p.forgetOldRefusalsLocked(now)
+		if l := &p.limit; l.asking > 0 {
+			if l.started++; l.started >= l.asking {
+				p.pauseRefusedLocked(now, prio == core.PriorityLive)
+			}
 		}
 	}
 	if p.limit.dialing == 0 {
@@ -881,9 +883,7 @@ func (p *pool) reserveDial(ctx context.Context, probe uint64, prio core.Priority
 	}
 	p.live++
 	p.limit.dialing++
-	ticket := dialTicket{widenGeneration: p.limit.widenGeneration, refusalRound: p.limit.refusalRound, since: time.Now()}
-	p.limit.dialsSince = append(p.limit.dialsSince, ticket.since)
-	return ticket, nil
+	return dialTicket{widenGeneration: p.limit.widenGeneration, refusalRound: p.limit.refusalRound, viewer: prio == core.PriorityLive}, nil
 }
 
 // waitForDialLocked waits for teardown and a handshake slot with p.mu held
@@ -929,15 +929,11 @@ func (p *pool) waitForDialLocked(ctx context.Context, probe uint64, prio core.Pr
 		}
 		blocked := p.handshakesLocked() >= maxPoolHandshakes ||
 			(probe == 0 && prio != core.PriorityLive && p.limit.liveDialWaiters > 0)
-		// A refusal or failed handshake while this dial waited (or since
-		// paceDial let it through) paces it too: every normal dial is
-		// reserved outside a dial pause, so refusal rounds are a pause apart.
+		// A refusal or failed handshake while this dial waited paces it too:
+		// every normal dial is reserved outside a dial pause.
 		var delay time.Duration
 		if probe == 0 {
-			delay = time.Until(p.limit.dialAfter)
-			if full, wait := p.loginsFullLocked(time.Now()); full && delay <= 0 {
-				blocked, delay = true, wait
-			}
+			delay = time.Until(p.limit.pausedUntil(prio))
 		}
 		if !tearingDown && !waitingOnDetached && !blocked && delay <= 0 {
 			return nil
@@ -951,35 +947,6 @@ func (p *pool) waitForDialLocked(ctx context.Context, probe uint64, prio core.Pr
 		}
 	}
 	return ErrPoolClosed
-}
-
-// loginsFullLocked reports whether another handshake has to wait for one in flight, and
-// how long at most. For a few seconds after a server refused because it still counts
-// sockets we closed, one asks for all: the others would be refused with it. Every one it
-// admits makes room for one more, and one that gets no answer holds nobody back for long.
-// p.mu must be held.
-func (p *pool) loginsFullLocked(now time.Time) (bool, time.Duration) {
-	l := &p.limit
-	wait := l.oneAsksUntil.Sub(now)
-	if len(l.excused) == 0 || wait <= 0 {
-		return false, 0
-	}
-	asking := 0
-	for _, since := range l.dialsSince {
-		if left := since.Add(p.o.limits.slowLogin).Sub(now); left > 0 {
-			asking++
-			wait = min(wait, left)
-		}
-	}
-	return asking > l.acceptedSinceRefusal, wait
-}
-
-// dialEndedLocked takes a handshake that came to an end off the counts. p.mu must be held.
-func (p *pool) dialEndedLocked(ticket dialTicket) {
-	p.limit.dialing--
-	if i := slices.Index(p.limit.dialsSince, ticket.since); i >= 0 {
-		p.limit.dialsSince = slices.Delete(p.limit.dialsSince, i, i+1)
-	}
 }
 
 func (p *pool) handshakesLocked() int {
@@ -1031,10 +998,10 @@ func (p *pool) waitDialSlotLocked(ctx context.Context, wakeIdle, checkBreaker bo
 // server admitted before the handshake failed (or its caller gave up) becomes
 // a ghost in the same step, so it is never missing from what the server may
 // count.
-func (p *pool) releaseFailedDial(ticket dialTicket, admitted bool) {
+func (p *pool) releaseFailedDial(admitted bool) {
 	p.mu.Lock()
 	p.live--
-	p.dialEndedLocked(ticket)
+	p.limit.dialing--
 	if admitted {
 		p.noteCloseLocked(1)
 	}

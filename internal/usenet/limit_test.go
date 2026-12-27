@@ -3,11 +3,12 @@ package usenet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"runtime"
-	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -355,126 +356,26 @@ func ticketNow(p *pool) dialTicket {
 	return dialTicket{widenGeneration: p.limit.widenGeneration, refusalRound: p.limit.refusalRound}
 }
 
+// teardownPause is how long the next dial of the read-ahead still waits.
 func teardownPause(p *pool) (pause time.Duration, paused bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.teardownPauseLocked(), time.Now().Before(p.limit.dialAfter)
+	pause = time.Until(p.limit.dialAfter)
+	return pause, pause > 0
 }
 
-// loginWaves is a pool of 6 whose server has just refused because it still counts sockets
-// we closed, and that has none left. Nothing in it goes by the clock.
-type loginWaves struct {
-	t       *testing.T
-	p       *pool
-	tickets chan dialTicket
-}
-
-func newLoginWaves(t *testing.T) *loginWaves {
-	s := nntptest.Start(t, nntptest.Options{})
-	p := poolFor(t, newFetcher(t, []config.UsenetProvider{s.Provider("p", 6)},
-		Options{limits: limitTiming{widen: time.Hour, refusalPause: time.Nanosecond, countsOn: time.Hour, slowLogin: time.Hour}}), "p")
-	p.noteClose(1)
-	if !refuseDial(p, ticketNow(p), 5, 0) {
-		t.Fatal("the refusal was not excused")
-	}
+// inStreak reports whether refusals stand that nothing has explained yet.
+func inStreak(p *pool) bool {
 	p.mu.Lock()
-	p.live = 0 // the reads that held them are over
-	p.mu.Unlock()
-	return &loginWaves{t: t, p: p, tickets: make(chan dialTicket, 8)}
-}
-
-func (w *loginWaves) ask(reads int) {
-	for range reads {
-		go func() {
-			ticket, err := w.p.reserveDial(w.t.Context(), 0, core.PriorityLive, false, false)
-			if err != nil {
-				w.t.Error(err)
-			}
-			w.tickets <- ticket
-		}()
-	}
-}
-
-// wave takes the handshakes that may start now: the rest say that they wait.
-func (w *loginWaves) wave(want, waiting int) (got []dialTicket) {
-	w.t.Helper()
-	for len(got) < want {
-		got = append(got, <-w.tickets)
-	}
-	for {
-		w.p.mu.Lock()
-		asleep, started := w.p.limit.liveDialWaiters, len(w.tickets)
-		w.p.mu.Unlock()
-		if started > 0 {
-			w.t.Fatalf("%d handshakes at once, want %d", want+started, want)
-		}
-		if asleep >= waiting {
-			return got
-		}
-		runtime.Gosched()
-	}
-}
-
-// While the server still counts sockets we closed, one handshake asks for all that wait:
-// each one admitted makes room for one more. A hedge does not go around it, and a probe
-// from the settings page does not wait for it.
-func TestOneHandshakeAsksWhileTheServerRefuses(t *testing.T) {
-	w := newLoginWaves(t)
-	w.ask(4)
-	first := w.wave(1, 3)
-	if _, err := w.p.reserveDial(t.Context(), 0, core.PriorityLive, true, false); !errors.Is(err, errHedgeDialSkipped) {
-		t.Fatalf("a hedge beside it = %v", err)
-	}
-	probe, err := w.p.reserveDial(t.Context(), 1, core.PriorityPrefetch, false, false)
-	if err != nil {
-		t.Fatalf("a probe beside it = %v", err)
-	}
-	w.p.releaseFailedDial(probe, false)
-	w.p.dialSucceeded(first[0])
-	for _, ticket := range w.wave(2, 1) {
-		w.p.dialSucceeded(ticket)
-	}
-	w.wave(1, 0)
-}
-
-// A login that gets no answer holds the others back only for a moment. Each such one lets
-// one more start, and it makes no room a second time when it ends.
-func TestAHangingLoginLetsTheNextOneAsk(t *testing.T) {
-	w := newLoginWaves(t)
-	w.ask(4)
-	hangs := func(ticket dialTicket) dialTicket {
-		w.p.mu.Lock()
-		defer w.p.mu.Unlock()
-		i := slices.Index(w.p.limit.dialsSince, ticket.since)
-		ticket.since = ticket.since.Add(-2 * time.Hour)
-		w.p.limit.dialsSince[i] = ticket.since
-		w.p.signalDialLocked()
-		return ticket
-	}
-	first := hangs(w.wave(1, 3)[0])
-	second := w.wave(1, 2)[0]
-	w.p.releaseFailedDial(first, false)
-	w.wave(0, 2)
-	w.p.dialSucceeded(second)
-	w.wave(2, 0)
-}
-
-// A few seconds after its last refusal a server has long forgotten the closed sockets: the
-// first film of the next day starts all its connections at once.
-func TestARefusalOfLongAgoHoldsNoLoginBack(t *testing.T) {
-	w := newLoginWaves(t)
-	w.p.mu.Lock()
-	w.p.limit.oneAsksUntil = w.p.limit.oneAsksUntil.Add(-2 * time.Hour)
-	w.p.mu.Unlock()
-	w.ask(6)
-	w.wave(6, 0)
+	defer p.mu.Unlock()
+	return len(p.limit.excused) > 0
 }
 
 // Whether a refusal is the server still counting a socket Ether closed is
 // decided from counts, never from how long ago the socket closed: our own
 // sockets must reach the pool's size, a round of dials that raced the same
-// teardown spends one excuse however many it refused, a pool excuses at most
-// teardownRounds rounds in a row, only a dial accepted above a round's
+// teardown spends one excuse however many it refused, a pool excuses rounds in
+// a row for at most teardownFor, only a dial accepted above a round's
 // level (or a pool turned over without a refusal) ends that streak, and a
 // dial the server
 // accepts retires the closed sockets it could no longer be counting.
@@ -484,6 +385,23 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 		f := newFetcher(t, []config.UsenetProvider{s.Provider("p", 6)}, Options{limits: limitTiming{widen: time.Hour}})
 		return poolFor(t, f, "p")
 	}
+	// In a synctest bubble, for what takes time.
+	inBubble := func(t *testing.T, test func(*testing.T, *pool)) {
+		synctest.Test(t, func(t *testing.T) {
+			s := nntptest.Start(t, nntptest.Options{Pipe: true})
+			f := newFetcher(t, []config.UsenetProvider{s.Provider("p", 6)}, Options{DialContext: nntptest.Dialer(s), limits: limitTiming{widen: time.Hour}})
+			test(t, poolFor(t, f, "p"))
+		})
+	}
+	// Every pause is as short as the first.
+	short := func(t *testing.T, p *pool, when string) time.Duration {
+		t.Helper()
+		got, paused := teardownPause(p)
+		if longest := p.o.limits.refusalPause * 9 / 8; !paused || got > longest {
+			t.Fatalf("%s: pause %v, want at most %v", when, got, longest)
+		}
+		return got
+	}
 	t.Run("below the pool's size is a limit", func(t *testing.T) {
 		p := newPool(t)
 		p.noteClose(1)
@@ -492,7 +410,8 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 		if refuseDial(p, ticketNow(p), 3, 0) {
 			t.Fatal("refusal our sockets cannot explain was excused")
 		}
-		if st := p.stats(); st.LimitRefusals != 1 || st.MaxConnections != 3 {
+		// The limit is 3 or, if it still counted the closed one, 4.
+		if st := p.stats(); st.LimitRefusals != 1 || st.MaxConnections != 4 {
 			t.Fatalf("limit not learned: %+v", st)
 		}
 	})
@@ -503,64 +422,71 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 		}
 	})
 	t.Run("one round per dial wave", func(t *testing.T) {
-		p := newPool(t)
-		p.noteClose(1)
-		// Three dials in flight together, all refused for the one socket
-		// still counted: one round, however many dials it refused, and
-		// the dials that raced it share its verdict even as they drop out.
-		wave := ticketNow(p)
-		for i := range 3 {
-			if !refuseDial(p, wave, 5, 2-i) {
-				t.Fatalf("refusal %d of one wave not excused", i)
+		inBubble(t, func(t *testing.T, p *pool) {
+			p.noteClose(1)
+			// Three dials in flight together, all refused for the one socket
+			// still counted: one round, however many dials it refused, and
+			// the dials that raced it share its verdict even as they drop out.
+			wave, began := ticketNow(p), time.Now()
+			for i := range 3 {
+				if !refuseDial(p, wave, 5, 2-i) {
+					t.Fatalf("refusal %d of one wave not excused", i)
+				}
 			}
-		}
-		// Each later round doubles the pause before the next dial.
-		base := p.o.limits.refusalPause
-		for round := 1; round <= teardownRounds; round++ {
-			if round > 1 && !refuseDial(p, ticketNow(p), 5, 0) {
-				t.Fatalf("round %d not excused", round)
+			rounds := 1
+			for time.Sleep(short(t, p, "the wave")); time.Since(began) < teardownFor; rounds++ {
+				if !refuseDial(p, ticketNow(p), 5, 0) {
+					t.Fatalf("not excused after %v", time.Since(began))
+				}
+				time.Sleep(short(t, p, "a later round"))
 			}
-			if got, paused := teardownPause(p); got != base<<(round-1) || !paused {
-				t.Fatalf("round %d: pause %v (paused %v), want %v", round, got, paused, base<<(round-1))
+			// A server that keeps counting a closed socket holds the pool
+			// below its size: a closed socket must not hide that forever.
+			if refuseDial(p, ticketNow(p), 5, 0) {
+				t.Fatalf("excused after %v", time.Since(began))
 			}
-		}
-		// A server that keeps counting a closed socket holds the pool
-		// below its size: a closed socket must not hide that forever.
-		if refuseDial(p, ticketNow(p), 5, 0) {
-			t.Fatalf("round %d excused", teardownRounds+1)
-		}
-		if st := p.stats(); st.TeardownRefusals != int64(teardownRounds+2) || st.LimitRefusals != 1 || st.MaxConnections != 5 {
-			t.Fatalf("rounds: %+v", st)
-		}
+			if st := p.stats(); st.TeardownRefusals != int64(rounds+2) || st.LimitRefusals != 1 || st.MaxConnections != 5 {
+				t.Fatalf("%d rounds: %+v", rounds, st)
+			}
+		})
 	})
 	t.Run("a close every round does not hide a limit", func(t *testing.T) {
 		// The server allows 5 of the pool's 6. Every round a socket
 		// closes and its redial is accepted at 5, then the sixth dial is
 		// refused: a fresh ghost each time, but the server never accepts
 		// more than it refused at.
-		p := newPool(t)
-		base := p.o.limits.refusalPause
-		for round := 1; ; round++ {
-			p.noteClose(1)
-			acceptDial(p, 5, 1)
-			if round > 1 {
-				if got, paused := teardownPause(p); !paused || got != base<<(round-2) {
-					t.Fatalf("round %d: a redial at the refused level cleared the pause (%v, paused %v)", round, got, paused)
+		inBubble(t, func(t *testing.T, p *pool) {
+			began := time.Now()
+			for {
+				p.noteClose(1)
+				acceptDial(p, 5, 1)
+				if !refuseDial(p, ticketNow(p), 5, 0) {
+					break
+				}
+				time.Sleep(defaultRefusalPause)
+				if time.Since(began) > teardownFor+time.Second {
+					t.Fatalf("not learned after %v", time.Since(began))
 				}
 			}
-			if !refuseDial(p, ticketNow(p), 5, 0) {
-				if round != teardownRounds+1 {
-					t.Fatalf("learned in round %d, want %d", round, teardownRounds+1)
+			if took := time.Since(began); took < teardownFor {
+				t.Fatalf("learned after %v, want %v", took, teardownFor)
+			}
+			if st := p.stats(); st.LimitRefusals != 1 || st.MaxConnections != 5 {
+				t.Fatalf("limit not learned: %+v", st)
+			}
+		})
+	})
+	t.Run("a refusal an hour later begins anew", func(t *testing.T) {
+		inBubble(t, func(t *testing.T, p *pool) {
+			for hour := range 6 {
+				p.noteClose(1)
+				if !refuseDial(p, ticketNow(p), 5, 0) {
+					t.Fatalf("the refusal in hour %d was taken for a limit", hour)
 				}
-				break
+				short(t, p, "a refusal each hour")
+				time.Sleep(time.Hour)
 			}
-			if round > teardownRounds {
-				t.Fatalf("round %d excused", round)
-			}
-		}
-		if st := p.stats(); st.LimitRefusals != 1 || st.MaxConnections != 5 {
-			t.Fatalf("limit not learned: %+v", st)
-		}
+		})
 	})
 	t.Run("a dial that raced the refusal does not end the streak", func(t *testing.T) {
 		// Two dials in flight; one is refused at 4 established, the
@@ -573,12 +499,12 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 			t.Fatal("teardown refusal learned")
 		}
 		acceptDialTicket(p, wave, 5, 0)
-		if _, paused := teardownPause(p); !paused {
+		if paused := inStreak(p); !paused {
 			t.Fatal("a dial that raced the refusal ended the streak")
 		}
 		acceptDial(p, 6, 0)
-		if _, paused := teardownPause(p); paused {
-			t.Fatal("pause kept after the server accepted more than it refused at")
+		if paused := inStreak(p); paused {
+			t.Fatal("streak kept after the server accepted more than it refused at")
 		}
 	})
 	t.Run("a dial above the refused level ends the streak", func(t *testing.T) {
@@ -592,38 +518,14 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 		// The server accepts a sixth socket: it allows more than the 5
 		// it refused at, so those refusals were teardown.
 		acceptDial(p, 6, 0)
-		if _, paused := teardownPause(p); paused {
-			t.Fatal("pause kept after the server accepted more than it refused at")
+		if paused := inStreak(p); paused {
+			t.Fatal("streak kept after the server accepted more than it refused at")
 		}
 		p.noteClose(1)
 		if !refuseDial(p, ticketNow(p), 5, 0) {
 			t.Fatal("a fresh teardown refusal was learned")
 		}
-		if got, _ := teardownPause(p); got != p.o.limits.refusalPause {
-			t.Fatalf("a fresh streak starts at pause %v", got)
-		}
-	})
-	t.Run("leftover ghosts do not stretch a later pause", func(t *testing.T) {
-		// Two closed sockets excuse two rounds, then the server accepts
-		// more than it refused at and the pool settles at 4 of 6, room
-		// for both closed sockets. A later seek closes another and its
-		// redial is refused: a new streak, at the shortest pause.
-		p := newPool(t)
-		p.noteClose(2)
-		for range 2 {
-			if !refuseDial(p, ticketNow(p), 4, 0) {
-				t.Fatal("teardown refusal learned")
-			}
-		}
-		acceptDial(p, 5, 0)
-		acceptDial(p, 4, 0)
-		p.noteClose(1)
-		if !refuseDial(p, ticketNow(p), 4, 0) {
-			t.Fatal("teardown refusal learned")
-		}
-		if got, _ := teardownPause(p); got != p.o.limits.refusalPause {
-			t.Fatalf("closed sockets from an earlier streak stretched the pause to %v", got)
-		}
+		short(t, p, "a fresh streak")
 	})
 	t.Run("a pool turned over without a refusal ends the streak", func(t *testing.T) {
 		// Two rounds refused at 5, then demand falls: the pool runs at 4
@@ -637,21 +539,19 @@ func TestTeardownRefusalNeedsOurSocketsAtTheLimit(t *testing.T) {
 			}
 		}
 		for i := range 6 {
-			if _, paused := teardownPause(p); !paused {
+			if paused := inStreak(p); !paused {
 				t.Fatalf("streak ended after %d dials accepted below the refused level", i)
 			}
 			acceptDial(p, 4, 0)
 		}
-		if _, paused := teardownPause(p); paused {
+		if paused := inStreak(p); paused {
 			t.Fatal("streak kept after the pool turned over without a refusal")
 		}
 		p.noteClose(1)
 		if !refuseDial(p, ticketNow(p), 5, 0) {
 			t.Fatal("teardown refusal learned")
 		}
-		if got, _ := teardownPause(p); got != p.o.limits.refusalPause {
-			t.Fatalf("a settled streak stretched the pause to %v", got)
-		}
+		short(t, p, "after a settled streak")
 	})
 	t.Run("accepted dial retires ghosts", func(t *testing.T) {
 		p := newPool(t)
@@ -812,5 +712,158 @@ func TestHeldLevelResetsWidenBackoff(t *testing.T) {
 	p.mu.Unlock()
 	if got := widenStep(p); got != 40*time.Second {
 		t.Fatalf("an in-flight dial counted as held: step %v", got)
+	}
+}
+
+// A server counts a closed connection for five seconds. A viewer who stopped a film and
+// starts another gets it as soon as the server has a place again: the pause between two
+// logins doesn't grow while it refuses. However many reads wait, one login asks in each
+// pause, a viewer's beside one of the read-ahead's, also when whoever asked has left.
+func TestASlowServersFreePlaceIsTakenAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const size, teardown, latency = 10, 5 * time.Second, 50 * time.Millisecond
+		s := nntptest.Start(t, nntptest.Options{Pipe: true, MaxConns: size, TeardownDelay: teardown, Latency: latency})
+		f := newFetcher(t, []config.UsenetProvider{s.Provider("p", size)}, Options{DialContext: nntptest.Dialer(s), limits: limitTiming{widen: time.Hour}})
+		for i := range 2 * size {
+			addSeg(t, s, fmt.Sprintf("a%d@x", i), []byte("next film"))
+		}
+		p := poolFor(t, f, "p")
+		var film []*Conn
+		for range size {
+			c, err := p.dialNew(t.Context(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			film = append(film, c)
+		}
+		for _, c := range film {
+			p.discard(c)
+		}
+		pressed := time.Now()
+		var wg sync.WaitGroup
+		read := func(ctx context.Context, i int, prio core.Priority) {
+			wg.Go(func() {
+				if _, err := f.Body(ctx, fmt.Sprintf("a%d@x", i), nil, prio); err != nil && ctx.Err() == nil {
+					t.Error(err)
+				}
+			})
+		}
+		gone, leave := context.WithTimeout(t.Context(), latency)
+		defer leave()
+		read(gone, 0, core.PriorityLive) // the first to ask, and it leaves
+		time.Sleep(latency / 2)
+		for i := range size - 1 {
+			read(t.Context(), size+i, core.PriorityReadahead)
+		}
+		if _, err := f.Body(t.Context(), "a1@x", nil, core.PriorityLive); err != nil {
+			t.Fatal(err)
+		}
+		// Its login was at most a pause late. Then come the greeting and the article.
+		if took := time.Since(pressed); took > teardown+defaultRefusalPause*9/8+4*latency {
+			t.Errorf("the film came after %v, the server had a place after %v", took, teardown)
+		}
+		wg.Wait()
+		// The first ones went together, before the server had refused any.
+		if refused, most := s.Stats().Rejected, size+2*int(teardown/defaultRefusalPause+1); refused > most {
+			t.Errorf("%d logins refused in %v, want at most %d", refused, teardown, most)
+		}
+		if st := p.stats(); st.LimitRefusals != 0 || st.MaxConnections != size {
+			t.Errorf("a slow server's refusals were taken for a limit: %+v", st)
+		}
+	})
+}
+
+// A login refused to the read-ahead holds the next ones of the read-ahead, not that of a
+// viewer's own read. One refused to a viewer holds both.
+func TestAViewersLoginDoesNotWaitForTheReadAheads(t *testing.T) {
+	s := nntptest.Start(t, nntptest.Options{})
+	for _, viewer := range []bool{false, true} {
+		f := newFetcher(t, []config.UsenetProvider{s.Provider("p", 6)}, Options{limits: limitTiming{widen: time.Hour}})
+		p := poolFor(t, f, "p")
+		p.noteClose(1)
+		ticket := ticketNow(p)
+		ticket.viewer = viewer
+		if !refuseDial(p, ticket, 5, 0) {
+			t.Fatal("a refusal while the server lets a connection go was taken for a limit")
+		}
+		p.mu.Lock()
+		now := time.Now()
+		live, ahead := now.Before(p.limit.pausedUntil(core.PriorityLive)), now.Before(p.limit.pausedUntil(core.PriorityReadahead))
+		p.mu.Unlock()
+		if live != viewer || !ahead {
+			t.Errorf("refused to a viewer %v: a viewer's login waits %v, the read-ahead's %v", viewer, live, ahead)
+		}
+		if n := p.spare(core.PriorityLive, time.Time{}); (n > 0) == viewer {
+			t.Errorf("refused to a viewer %v: %d places for a viewer", viewer, n)
+		}
+	}
+}
+
+// What one film met says nothing about the next: an hour after a refusal, for a closed
+// connection or for the account's limit, all logins start together again.
+func TestAnHourAfterARefusalAllLoginsStartTogether(t *testing.T) {
+	for _, excused := range []bool{true, false} {
+		for _, prio := range []core.Priority{core.PriorityLive, core.PriorityReadahead} {
+			t.Run(fmt.Sprintf("excused=%v/%v", excused, prio), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const size = 10
+					s := nntptest.Start(t, nntptest.Options{Pipe: true})
+					f := newFetcher(t, []config.UsenetProvider{s.Provider("p", size)}, Options{DialContext: nntptest.Dialer(s), limits: limitTiming{widen: time.Hour}})
+					p := poolFor(t, f, "p")
+					if excused {
+						p.noteClose(1)
+					}
+					if refuseDial(p, ticketNow(p), size-1, 0) != excused {
+						t.Fatal("the refusal was judged otherwise")
+					}
+					p.mu.Lock()
+					p.live = 0 // those connections close
+					p.mu.Unlock()
+					time.Sleep(time.Hour)
+					pressed := time.Now()
+					together := min(maxPoolHandshakes, p.stats().MaxConnections)
+					for i := range together {
+						if _, err := p.reserveDial(t.Context(), 0, prio, false, false); err != nil {
+							t.Fatal(err)
+						}
+						if waited := time.Since(pressed); waited > 0 {
+							t.Fatalf("login %d of %d began %v after the press", i+1, together, waited)
+						}
+					}
+					for range together {
+						p.releaseFailedDial(false)
+					}
+				})
+			})
+		}
+	}
+}
+
+// Two entries for one account that allows 8: beside six connections of the one, open or
+// just closed, the other learns that it can have two, not eight.
+func TestALearnedLimitIsForThisEntryAlone(t *testing.T) {
+	s := nntptest.Start(t, nntptest.Options{MaxConns: 8})
+	f := newFetcher(t, []config.UsenetProvider{s.Provider("a", 10), s.Provider("b", 10)}, Options{limits: limitTiming{widen: time.Hour}})
+	open := func(id string, n int) (conns []*Conn) {
+		t.Helper()
+		for range n {
+			c, err := poolFor(t, f, id).dialNew(t.Context(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			conns = append(conns, c)
+		}
+		t.Cleanup(func() { runtime.KeepAlive(conns) }) // open until the end
+		return conns
+	}
+	a, b := poolFor(t, f, "a"), poolFor(t, f, "b")
+	conns := open("a", 7)
+	a.discard(conns[0])
+	open("b", 2)
+	if _, err := b.dialNew(t.Context(), 0); err == nil {
+		t.Fatal("a ninth connection was accepted")
+	}
+	if st := b.stats(); st.LimitRefusals != 1 || st.MaxConnections != 2 {
+		t.Errorf("the account has two places left: %+v", st)
 	}
 }

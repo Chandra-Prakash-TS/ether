@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -912,17 +913,24 @@ func (c *decodeProbeCache) probe(ctx context.Context, k decodeKey) (bool, string
 	defer cancel()
 	detail, refused := "", true
 	run := func(args []string) bool {
-		var stderr bytes.Buffer
-		err := c.runner.Run(ctx, Command{Path: c.ffmpeg, Args: append([]string{"-hide_banner", "-nostdin", "-loglevel", "error", "-xerror", "-abort_on", "empty_output", "-threads", "1", "-filter_threads", "1"}, args...), Stderr: &stderr, Background: true, hardwareProbe: true})
+		var progress, stderr bytes.Buffer
+		err := c.runner.Run(ctx, Command{Path: c.ffmpeg, Args: append([]string{"-hide_banner", "-nostdin", "-loglevel", "level+error", "-progress", "pipe:1", "-xerror", "-abort_on", "empty_output", "-threads", "1", "-filter_threads", "1"}, args...), Stdout: &progress, Stderr: &stderr, Background: true, hardwareProbe: true})
 		detail = strings.TrimSpace(stderr.String())
-		refused = refused && ctx.Err() == nil && (!hasHardwareDecode(args) || cardRefusedFormat(err, detail))
+		refused = refused && ctx.Err() == nil && (!hasHardwareDecode(args) || cardRefusedFormat(err, detail) && ffmpegError.MatchString(detail))
 		if len(detail) > 500 {
 			detail = textclip.Bytes(detail, 500)
 		}
-		if err != nil && detail == "" {
-			detail = err.Error()
+		if err != nil {
+			if detail == "" {
+				detail = err.Error()
+			}
+			return false
 		}
-		return err == nil && (contains(args, "libsvtav1") || probeStderrClean(stderr.String()))
+		if why := probeFault(progress.String(), stderr.String()); why != "" {
+			detail = why
+			return false
+		}
+		return true
 	}
 	failed := func() (bool, string) {
 		if refused {
@@ -1162,17 +1170,26 @@ func unsupportedHardwareDecode(stderr string) bool {
 	return false
 }
 
-// probeStderrClean reports whether a probe's stderr holds no FFmpeg error.
-// libva prints "libva info: …" banner lines to stderr whatever FFmpeg's log
-// level, so on Intel and AMD Linux hosts every VAAPI and QSV probe would
-// otherwise read as failed and decoding would fall back to the CPU.
-func probeStderrClean(stderr string) bool {
-	for _, line := range strings.Split(stderr, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "libva info:") {
-			continue
+// ffmpegError is the mark that FFmpeg puts on its own errors at -loglevel level+error.
+var ffmpegError = regexp.MustCompile(`\[(error|fatal|panic)\] `)
+
+// probeFault tells what is wrong with a check that ended without an error code: FFmpeg
+// itself wrote an error, or didn't make both pictures. Drivers and libraries write to
+// the same stderr, on some cards at every start, and that decides nothing.
+func probeFault(progress, stderr string) string {
+	for line := range strings.Lines(stderr) {
+		if ffmpegError.MatchString(line) {
+			return textclip.Bytes(strings.TrimSpace(line), 500)
 		}
-		return false
 	}
-	return true
+	pictures := "0"
+	for line := range strings.Lines(progress) {
+		if frame, ok := strings.CutPrefix(line, "frame="); ok {
+			pictures = strings.TrimSpace(frame)
+		}
+	}
+	if pictures != "2" {
+		return "made " + pictures + " of 2 pictures"
+	}
+	return ""
 }

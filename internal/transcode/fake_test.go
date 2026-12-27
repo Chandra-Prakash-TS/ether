@@ -130,6 +130,17 @@ func hasArg(args []string, flag string) bool {
 }
 
 func (f *fakeRunner) Run(ctx context.Context, cmd Command) error {
+	if hasArg(cmd.Args, "level+error") { // a check of the card makes its two pictures unless told otherwise
+		progress := &bytes.Buffer{}
+		out := cmd.Stdout
+		cmd.Stdout = progress
+		defer func() {
+			if progress.Len() == 0 {
+				progress.WriteString("frame=2\nprogress=end\n")
+			}
+			_, _ = progress.WriteTo(out)
+		}()
+	}
 	f.mu.Lock()
 	f.runCalls = append(f.runCalls, cmd.Args)
 	rf := f.runFunc

@@ -123,6 +123,27 @@ func (o *openings) next() time.Time {
 	return o.last.Add(openingRest)
 }
 
+// earlyForDoor refuses an opening the door would refuse once the login's queue
+// has let it through. Nothing is counted or booked.
+func (s *Service) earlyForDoor(g *inputGrant) error {
+	g.mu.Lock()
+	raw := g.resources["0"].url
+	g.mu.Unlock()
+	if !g.opens(raw) {
+		return nil
+	}
+	now := time.Now()
+	queue := s.inputRelay.taps.queued(g.source, now)
+	d := &s.inputRelay.door
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	o := d.inputs[g.openingKey(raw)]
+	if o == nil || !o.next().After(now.Add(queue+openingWait)) {
+		return nil
+	}
+	return &earlyOpeningError{until: o.next().Add(-queue), why: o.why}
+}
+
 // due is when a channel's source may be opened again; zero for at once.
 func (d *openingDoor) due(channel, source string) (at time.Time) {
 	d.mu.Lock()

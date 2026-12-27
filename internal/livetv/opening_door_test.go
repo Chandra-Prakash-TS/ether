@@ -528,3 +528,69 @@ func TestAPressWaitsOnceAndLeavesNoMark(t *testing.T) {
 		t.Fatalf("started %d times, %d marks left", starts, len(s.inputRelay.door.waits))
 	}
 }
+
+// Channels on one login take turns. One whose input rests must not take a turn it
+// cannot use, nor one of the login's hourly starts.
+func TestARestingInputTakesNoTurnOnItsLogin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		s := &Service{ctx: ctx, o: Options{Now: time.Now, Logger: slog.New(slog.DiscardHandler)}}
+		s.authCache.m = map[string]authEntry{"login": {gap: 5 * time.Second, perHour: 50}}
+		grant := func(channel string) *inputGrant {
+			return &inputGrant{ctx: ctx, source: "login", histChannel: channel, histSrc: StreamSource{ID: "one"},
+				resources: map[string]*relayResource{"0": {url: "http://provider.test/" + channel}}}
+		}
+		opened := func() int { return len(s.inputRelay.taps.pace["login"].opens) }
+		door := &s.inputRelay.door
+		key := grant("a").openingKey("http://provider.test/a")
+		for range openingBurst {
+			if err := door.enter(ctx, key); err != nil {
+				t.Fatal(err)
+			}
+			door.failed(key, &TuneError{UpstreamStatus: http.StatusServiceUnavailable})
+		}
+		rests := door.inputs[key].next()
+
+		// Another channel of the login waits for its own turn only.
+		if _, err := s.paceGrant(ctx, grant("b")); err != nil {
+			t.Fatal(err)
+		}
+		before := s.inputRelay.taps.pace["login"].next
+		a := grant("a")
+		for range 6 {
+			_, err := s.paceGrant(ctx, a)
+			var early *earlyOpeningError
+			if !errors.As(err, &early) || a.paced.Load() {
+				t.Fatalf("an input that rests was let into the queue: %v", err)
+			}
+			if want := rests.Add(-s.inputRelay.taps.queued("login", time.Now())); !early.until.Equal(want) {
+				t.Fatalf("asked again at %s, want %s", early.until, want)
+			}
+		}
+		if opened() != 1 || !s.inputRelay.taps.pace["login"].next.Equal(before) || door.inputs[key].failed != openingBurst {
+			t.Fatal("a start that was refused was counted")
+		}
+		if _, err := s.paceGrant(ctx, grant("c")); err != nil {
+			t.Fatal(err)
+		}
+		if opened() != 2 {
+			t.Fatalf("%d starts booked, want 2", opened())
+		}
+
+		// Its own start waits for the door or the login's queue, not for both.
+		_, err := s.paceGrant(ctx, a)
+		for err != nil {
+			if !waitForOpening(ctx, err) {
+				t.Fatal(err)
+			}
+			_, err = s.paceGrant(ctx, a)
+		}
+		if err := door.enter(ctx, key); err != nil {
+			t.Fatal(err)
+		}
+		if late := time.Since(rests); late > 0 {
+			t.Fatalf("opened %s after its input might be asked", late)
+		}
+	})
+}

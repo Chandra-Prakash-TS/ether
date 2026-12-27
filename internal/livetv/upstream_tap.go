@@ -300,6 +300,16 @@ func (r *tapRegistry) reserveOpen(source string, gap time.Duration, perHour int,
 	return start.Sub(now), nil
 }
 
+// queued is how long an opening of source would wait now. It books nothing.
+func (r *tapRegistry) queued(source string, now time.Time) time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if p := r.pace[source]; p != nil {
+		return max(p.next.Sub(now), 0)
+	}
+	return 0
+}
+
 // tapReader is one reader's position, for health and for resuming a
 // restarted decoder where its grant's previous reader stopped.
 type tapReader struct {

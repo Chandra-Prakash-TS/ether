@@ -498,7 +498,13 @@ func (s *Service) paceNewSessionInput(ctx context.Context, g *inputGrant) (time.
 // Subsequent HLS manifest reloads on the same grant reuse that initial open
 // instead of pacing the stream against itself.
 func (s *Service) paceGrant(ctx context.Context, g *inputGrant) (time.Duration, error) {
-	if g == nil || g.source == "" || !g.paced.CompareAndSwap(false, true) {
+	if g == nil || g.source == "" || g.paced.Load() {
+		return 0, nil
+	}
+	if err := s.earlyForDoor(g); err != nil {
+		return 0, err // before it takes a place in the provider's queue
+	}
+	if !g.paced.CompareAndSwap(false, true) {
 		return 0, nil
 	}
 	e, _ := s.sourceEntry(ctx, g.source)

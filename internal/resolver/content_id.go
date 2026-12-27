@@ -766,10 +766,12 @@ func (s *Service) recordFailedValidation(ctx context.Context, rel core.Release, 
 
 // markKeptCopyDead gives a failed check the last word on the copy's kept record. The
 // first articles of a set that lacks volumes read well, which marks the record healthy.
-// It holds until the Usenet accounts change or a check by hand passes.
+// It holds until the Usenet accounts change or a check by hand passes, so only a set
+// that lacks volumes and articles every account denied count: an account that did not
+// answer proves nothing.
 func (s *Service) markKeptCopyDead(ctx context.Context, rel core.Release, contentKeys []string, v validation) {
 	if s.vault == nil || rel.Target != nil || protocolOf(rel) != core.ProtocolUsenet ||
-		v.err != nil && !errors.Is(v.err, stream.ErrIncomplete) && !errors.Is(v.err, core.ErrSampledArticlesAbsent) {
+		!errors.Is(v.err, stream.ErrIncomplete) && !errors.Is(v.err, core.ErrSampledArticlesAbsent) && core.ConfirmedArticleAbsence(v.err) == nil {
 		return
 	}
 	scope, locked := s.checkScope()

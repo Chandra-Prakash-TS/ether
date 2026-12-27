@@ -344,8 +344,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 				}
 				if sameFiles(res.files, ready.p.vols) {
 					if res.out.missing > 0 {
-						core.ReleaseEvidenceFrom(ctx).ConfirmMissing(res.out.absentID)
-						return false, fmt.Errorf("stream: sampled BODY or STAT unavailable: %w", core.ErrArticleMissing)
+						return false, missingSample(ctx, res.out.absentID, "stream: sampled BODY or STAT unavailable")
 					}
 					if errors.Is(res.out.err, core.ErrSourceUnavailable) ||
 						(res.out.err != nil && !errors.Is(res.out.err, context.Canceled) && !errors.Is(res.out.err, context.DeadlineExceeded)) {
@@ -380,8 +379,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 				if res.out.err != nil {
 					return false, res.out.err
 				}
-				core.ReleaseEvidenceFrom(ctx).ConfirmMissing(res.out.absentID)
-				return false, fmt.Errorf("stream: sampled BODY or STAT unavailable: %w", core.ErrArticleMissing)
+				return false, missingSample(ctx, res.out.absentID, "stream: sampled BODY or STAT unavailable")
 			}
 		case ready = <-planCh:
 			gotPlan = true
@@ -395,8 +393,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 				if res.out.err != nil {
 					return false, res.out.err
 				}
-				core.ReleaseEvidenceFrom(ctx).ConfirmMissing(res.out.absentID)
-				return false, fmt.Errorf("stream: sampled BODY or STAT unavailable: %w", core.ErrArticleMissing)
+				return false, missingSample(ctx, res.out.absentID, "stream: sampled BODY or STAT unavailable")
 			}
 			// Fire PlanReady immediately so early_warm (OpenForProbe + NativeProbe
 			// + MKV Cues + opening prefetch) overlaps with PAR2 download/verify
@@ -476,8 +473,7 @@ func (e *Engine) CheckRelease(ctx context.Context, releaseID string, nzbData []b
 		return false, res.out.err
 	}
 	if res.out.missing > 0 {
-		core.ReleaseEvidenceFrom(ctx).ConfirmMissing(res.out.absentID)
-		return false, fmt.Errorf("stream: %d of %d sampled articles of %s missing: %w", res.out.missing, res.out.total, p.name, core.ErrArticleMissing)
+		return false, missingSample(ctx, res.out.absentID, fmt.Sprintf("stream: %d of %d sampled articles of %s missing", res.out.missing, res.out.total, p.name))
 	}
 	awaitOpening := func() {
 		if openingDone != nil {
@@ -854,6 +850,21 @@ func (e *Engine) healthProbes(files []*postedFile, maxSamples int) (probes []hea
 		probes[i] = healthProbe{ref: ref, body: body[i], full: i == fullSlot}
 	}
 	return probes, spreadLen, statUntrusted
+}
+
+// missingSample is the verdict on a check whose article id is missing. The error
+// names the providers when every one of them denied the article.
+func missingSample(ctx context.Context, id, what string) error {
+	err := fmt.Errorf("%s: %w", what, core.ErrArticleMissing)
+	evidence := core.ReleaseEvidenceFrom(ctx)
+	if evidence == nil {
+		return err
+	}
+	evidence.ConfirmMissing(id)
+	if _, hosts := evidence.Hosts(); len(hosts) > 0 {
+		return core.WithConfirmedArticleAbsence(err, hosts)
+	}
+	return err
 }
 
 // checkProbes checks one health sample: BODY probes run concurrently with

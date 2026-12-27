@@ -201,6 +201,9 @@ type Entry struct {
 	// and the stale listing (not by list pages); a conditional health write
 	// compares it. It is never shown.
 	Scope string
+	// Looks counts the automatic checks since the current providers called the record
+	// Dead. Only DueDead reads it.
+	Looks int
 }
 
 // PutRequest stores a release.

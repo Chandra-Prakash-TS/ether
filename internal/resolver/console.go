@@ -1101,6 +1101,9 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 	if rel.Protocol == core.ProtocolTorrent {
 		ctx = core.WithReleaseHealthCheck(ctx)
 	}
+	if memory, ok := s.verifier.(interface{ ForgetMissing() }); ok {
+		memory.ForgetMissing()
+	}
 	vkey := vault.KeyOf(rel)
 	deadHere := false
 	if vkey == "" && s.deadHereKey != nil && s.vault != nil && s.indexer != nil {
@@ -1260,6 +1263,11 @@ func (s *Service) CheckRelease(ctx context.Context, releaseID string, titleKey c
 			err = s.vault.MarkHealth(ctx, vkey, health)
 		}
 		if err != nil {
+			return HealthResult{}, err
+		}
+	}
+	if content := rel.ScopedContentID(rel.ContentID); res.Healthy && protocolOf(rel) == core.ProtocolUsenet && content != "" {
+		if err := s.KeptCopyPassed(ctx, vault.Key(content)); err != nil {
 			return HealthResult{}, err
 		}
 	}

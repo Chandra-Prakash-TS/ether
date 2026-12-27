@@ -660,7 +660,7 @@ func TestRecheckSettlesARemovedRecordOnly(t *testing.T) {
 			if owned, _, _ := run.r.claim(t.Context(), time.Hour, 0); !owned {
 				t.Fatal("the walk is not free")
 			}
-			if got, _, _ := run.r.check(t.Context(), list[0], run.scope, time.Hour); got != tc.settled {
+			if got, _, _ := run.r.check(t.Context(), list[0], run.scope, time.Hour, false); got != tc.settled {
 				t.Fatalf("settled %v, want %v", got, tc.settled)
 			}
 			run.expect("checks", run.v.seen(), "")
@@ -672,7 +672,7 @@ func TestRecheckSettlesARemovedRecordOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			run.lib.DropCache()
-			if got, _, _ := run.r.check(t.Context(), list[0], run.scope, time.Hour); !got {
+			if got, _, _ := run.r.check(t.Context(), list[0], run.scope, time.Hour, false); !got {
 				t.Fatal("not settled once the payload reads")
 			}
 			run.expect("after a later read", run.state("a"), "1/")

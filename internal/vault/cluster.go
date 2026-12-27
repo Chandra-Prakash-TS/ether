@@ -156,6 +156,32 @@ func (s *clusteredStore) StaleDead(ctx context.Context, after Key, limit int) ([
 	return nil, nil
 }
 
+func (s *clusteredStore) DueDead(ctx context.Context, after Key, limit int) ([]Entry, error) {
+	if l, ok := s.ReplicaStore.(DueHealth); ok {
+		return l.DueDead(ctx, after, limit)
+	}
+	return nil, nil
+}
+
+func (s *clusteredStore) NextLook(ctx context.Context) (time.Time, bool, error) {
+	if l, ok := s.ReplicaStore.(DueHealth); ok {
+		return l.NextLook(ctx)
+	}
+	return time.Time{}, false, nil
+}
+
+func (s *clusteredStore) MarkLook(ctx context.Context, observed Entry, h Health, scope string) error {
+	l, ok := s.ReplicaStore.(DueHealth)
+	if !ok {
+		return nil
+	}
+	err := l.MarkLook(ctx, observed, h, scope)
+	if err == nil {
+		s.iv.Notify(string(observed.Key))
+	}
+	return err
+}
+
 func (s *clusteredStore) SetProviderScope(scope string) {
 	if h, ok := s.ReplicaStore.(HealthScope); ok {
 		h.SetProviderScope(scope)

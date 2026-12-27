@@ -729,6 +729,9 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				healthKeys := s.releaseHealth.KeysForObservation(rel)
 				if s.releaseHealth != nil && protocolOf(rel) == core.ProtocolUsenet && playbackSearch(ctx) && s.releaseHealth.Observing() {
 					healthCtx, evidence = core.WithReleaseEvidence(healthCtx)
+				} else if protocolOf(rel) == core.ProtocolUsenet && core.ReleaseEvidenceFrom(healthCtx) == nil {
+					// A miss proves nothing until every account denied it (markKeptCopyDead).
+					healthCtx, _ = core.WithReleaseEvidence(healthCtx)
 				}
 				var staged *stagedCheck
 				if s.stagedHealthFor(ctx, rel, pinned) && !s.usenetBackingOff() {

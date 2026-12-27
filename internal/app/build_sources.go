@@ -79,7 +79,6 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	a.startRechecker(ctx, cfg.Server.NodeRoles)
 	a.diskRoom = diskroom.New(log.With("component", "cache"))
 	a.engine = stream.New(a.fetcher, a.cache, a.vaultStreamOptions(cfg), log.With("component", "stream"))
 	a.closers = append(a.closers, a.shutdownCloser("Usenet stream engine", "services", func() { _ = a.engine.Close() }))
@@ -335,6 +334,7 @@ func (a *App) buildSources(ctx context.Context, cfg config.Config) error {
 	}, SeasonSplits: a.catalog.FetchSeasonParts, StoredSeasonSplits: a.catalog.KnownSeasonParts, EpisodeNumbers: a.catalog.EpisodeNumbers, LocalSeasonSplit: a.catalog.LocalReleaseSeasonSplit, EpisodeIdentity: a.catalog.EpisodeIdentity, BroadcastEpisodes: a.catalog.BroadcastEpisodes, BroadcastTitles: a.catalog.BroadcastTitles, MovieTitleConflict: a.catalog.MovieTitleConflict, MovieNamesake: a.movieNamesake, SpecialTitles: a.cachedSpecialTitles, Now: parityClock(), PersistSearch: a.observeSearch, Discovered: a.discoveredReleases,
 		SavedVersionCandidates: a.savedVersionCandidates, FilmCopies: a.savedFilmCopies, EpisodeFacts: a.catalog.EpisodeFacts, EpisodesByDate: a.episodesByDate, FilmNamesakes: a.catalog.FilmNamesakes, FilmShown: a.filmShown, OtherFilmNamed: a.catalog.OtherFilmNamed, BeginObservation: a.beginReleaseObservation, Invalidated: a.invalidateRelease, SeriesYearConflict: a.seriesYearConflict, ReleaseTitleIDs: releaseTitleIDs, VerifyTitleIDs: verifyTitleIDs, SeriesNamesake: a.seriesNamesake, AnimeCour: animeCour, AnimeIDs: animeIDs, LibraryProfiles: a.libProfiles, UsenetServing: usenetServing, BeginNZBOpening: beginNZBOpening, Logger: log.With("component", "resolver")})
 	a.resolver.SetSourceSignals(a.debrid)
+	a.startRechecker(ctx, cfg.Server.NodeRoles)
 	a.closers = append(a.closers, func() {
 		if err := a.resolver.Close(); err != nil {
 			a.log.Warn("resolver: writes still pending at shutdown", "err", err)

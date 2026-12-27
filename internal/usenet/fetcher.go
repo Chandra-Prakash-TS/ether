@@ -1570,7 +1570,7 @@ func (f *Fetcher) eachOnce(ctx context.Context, id, kind string, req routeReq, o
 			lastMissing = m.err
 			// A provider skipped for capacity or policy did not answer
 			// this race. Leave it eligible for the ordinary loop.
-			f.misses.add(id, q.key)
+			f.misses.add(id, q.key, true)
 			known = append(known, q.key)
 			if hint != nil {
 				hint.Miss(q.key)
@@ -1837,7 +1837,7 @@ providers:
 			// Keep the original NNTP reply available through errors.As.
 			miss = fmt.Errorf("%s: %w: %w", id, core.ErrArticleMissing, lastMissing)
 		}
-		if evidence != nil && directMisses == len(pools) {
+		if directMisses == len(pools) || f.misses.answeredBy(id, pools) {
 			hosts := evidencePoolHosts(pools)
 			evidence.NoteAbsent(id, hosts)
 			miss = core.WithConfirmedArticleAbsence(miss, hosts)

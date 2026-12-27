@@ -331,6 +331,8 @@ CREATE TABLE vault_recheck_lease (id INTEGER PRIMARY KEY, node_id TEXT NOT NULL 
 INSERT INTO vault_recheck_lease(id) VALUES (1);
 `)
 	store.RegisterLocalTable("vault_recheck_lease")
+	// How often the Rechecker looked again at a Dead record (Entry.Looks).
+	store.Register("vault", 27, `ALTER TABLE vault_releases ADD COLUMN dead_looks INTEGER NOT NULL DEFAULT 0;`)
 }
 
 const (

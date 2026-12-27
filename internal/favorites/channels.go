@@ -74,11 +74,12 @@ func ChannelList(ctx context.Context, db *sql.DB, lists core.WaitingLists, viewe
 	if lists != nil {
 		waiting = lists.WaitingList(viewerID, core.FavoritesList)
 	}
-	ids, err := ChannelIDs(ctx, db, viewerID, 0)
+	// Asked before the list is read: a first change stored in between is in both then.
+	chosen, err := channelsChosen(ctx, db, viewerID)
 	if err != nil {
 		return nil, err
 	}
-	chosen, err := channelsChosen(ctx, db, viewerID)
+	ids, err := ChannelIDs(ctx, db, viewerID, 0)
 	if err != nil {
 		return nil, err
 	}

@@ -234,6 +234,39 @@ func TestPlexQueueTimeoutKeepsSelectedSourceForPlay(t *testing.T) {
 	}
 }
 
+// A copy that opens and then sends nothing is only guessed at, not read: it makes room
+// for the next one while the queue still waits.
+func TestQueueGoesOnFromACopyItCouldOnlyGuessAt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newBubbleHarness(t, []*fakeRelease{mkv("mute", 20<<20, time.Minute), mkv("good", 20<<20, time.Minute)}, []string{"mute", "good"})
+		h.m.deps.NativeProbe = func(_ context.Context, src core.MediaSource) (*core.MediaInfo, error) {
+			h.tr.mu.Lock()
+			defer h.tr.mu.Unlock()
+			h.tr.failAll = src.ReleaseID() == "mute"
+			return nil, errors.New("not by this probe")
+		}
+		h.m.deps.AugmentMedia = func(ctx context.Context, _ *core.Title, _ *core.User, res *core.Resolution, _ core.MediaSource, _ *core.MediaInfo) {
+			if res.Release.ID == "mute" {
+				<-ctx.Done()
+			}
+		}
+		caps := defaultCaps("shield")
+		caps.Protocol, caps.Product = "plex", "Plex for Android (TV)"
+		started := time.Now()
+		queue, cancel := context.WithTimeout(core.WithQueuePlayProbe(core.WithExplicitPlay(t.Context())), core.SelectedSourcePreparationTimeout)
+		defer cancel()
+		if err := h.m.ProbePlexPlayHeaders(queue, owner, movieKey, caps, "", true); err != nil {
+			t.Fatalf("the queue found nothing after %s: %v", time.Since(started), err)
+		}
+		if took := time.Since(started); took > startupCandidateIdle+time.Second {
+			t.Errorf("the queue waited %s", took)
+		}
+		if _, release, ok := h.m.WarmProbeRelease(owner, caps, movieKey); !ok || release != "good" {
+			t.Errorf("the queue prepared %q, %t; want the good copy", release, ok)
+		}
+	})
+}
+
 func TestProbeMetadataWaitsUntilCallerDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

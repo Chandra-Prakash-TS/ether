@@ -345,17 +345,21 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	var cached *probeCache
 	var fromResume, resuming bool
 	var probeViewer *core.User
+	var silentLead core.Resolution // the queue had begun to open it, and it sent nothing
 	var warmHolds []func()
 	defer func() {
 		for _, release := range warmHolds {
 			release()
 		}
 	}()
+	if auto && m.copySilent(s.ident.key) {
+		m.dropSilentFlights(s.ident.key)
+	}
 	if !replaying {
 		finishPrepared := m.velaSelectionStage(ctx, s, "prepared_source")
 		resuming = auto && !s.caps.Download && s.caps.BroadcastBitrateKbps == 0 && !core.DiscNavigation(ctx) &&
 			m.resume != nil && m.ResumeInProgress(ctx, s.ident.userID, s.ident.key)
-		res, cached, fromResume, probeViewer = m.preparedResolution(ctx, s, profile, original, s.prefer, resuming, &warmHolds)
+		res, cached, fromResume, probeViewer = m.preparedResolution(context.WithValue(ctx, silentWarmKey{}, &silentLead), s, profile, original, s.prefer, resuming, &warmHolds)
 		finishPrepared()
 	}
 	resumeRelease := ""
@@ -754,6 +758,11 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 		videoCopyAlternates = res.VideoCopyAlternates
 	}
 	uncheckedLead := false
+	leadWasSilent := res == nil && auto && silentLead.Release.ID != ""
+	if leadWasSilent {
+		tried = append(tried, silentLead.Release.ID)
+		alternates, videoCopyAlternates, verifiedAlternates = silentLead.Alternates, silentLead.VideoCopyAlternates, silentLead.VerifiedAlternates
+	}
 	var cooldown core.EarliestSourceCooldown
 	openFailuresSettled := true
 	noteOpenCooldown := func(err error) {
@@ -808,8 +817,9 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				s.caps.BroadcastReadyRelease == "" && !s.isKind() && fallbackGen == nil &&
 				(slotLanguage == "" || !slices.ContainsFunc(alternates, untaggedSlotCandidate))
 		}
-		if besideLead != nil || openTogether && res == nil && attempt > 0 && mayRace(alternates) &&
-			(len(alternates) >= 2 || len(verifiedAlternates) > 0 && len(alternates) > 0) {
+		afterSilence := auto && m.copySilent(s.ident.key)
+		if besideLead != nil || openTogether && res == nil && (attempt > 0 || leadWasSilent) && mayRace(alternates) &&
+			(len(alternates) >= 2 || afterSilence && len(alternates) > 0 || len(verifiedAlternates) > 0 && len(alternates) > 0) {
 			maxBudget := 0
 			if m.opts.MaxAttempts > 0 {
 				maxBudget = m.opts.MaxAttempts - attempt
@@ -819,7 +829,11 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 				out, besideLead = *besideLead, nil
 			} else {
 				finishRace := m.velaSelectionStage(ctx, s, "alternate_open")
-				out = m.raceInitialAlternates(alternateCtx, s, profile, tried, audioRejected, alternates, fallback, failoverRaceWidth, maxBudget)
+				width := failoverRaceWidth
+				if afterSilence {
+					alternateCtx, width = context.WithValue(alternateCtx, afterSilenceKey{}, true), 1
+				}
+				out = m.raceInitialAlternates(alternateCtx, s, profile, tried, audioRejected, alternates, fallback, width, maxBudget)
 				finishRace()
 			}
 			tried = append(tried, out.failed...)
@@ -2129,6 +2143,14 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 	}
 	ctx, doubted := m.doubtOldChecks(ctx, s.ident.key)
 	_, canDeferHealth := m.deps.Resolver.(deferredPlaybackHealthChecker)
+	if canDeferHealth && core.HasSilentCopy(ctx) && !doubted && !s.exact && !res.HealthVerified && res.Release.Protocol == core.ProtocolUsenet &&
+		!debrid.IsPayload(res.NZB) && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
+		// Copies that hang hold the connections. The opening says at once whether this one
+		// sends anything; the full check takes most of an account and comes after the start.
+		unchecked := *res
+		unchecked.DeferredPlaybackHealth = true
+		res = &unchecked
+	}
 	deferHealth := canDeferHealth && !doubted && res.DeferredPlaybackHealth && !res.HealthVerified && !pinned &&
 		core.ExplicitPlay(ctx) && !core.IsBackgroundCheck(ctx) && !core.DiscNavigation(ctx)
 	if verifier, ok := m.deps.Resolver.(interface {
@@ -2347,7 +2369,7 @@ func confirmPlaybackOpening(ctx context.Context, src core.MediaSource) error {
 
 func (m *Manager) probeGeneration(ctx context.Context, s *session, res *core.Resolution, src core.MediaSource, finish func(error), fallback func(int64) core.MediaInfo, cached ...*probeCache) (*generation, error) {
 	if probeOnly, _ := ctx.Value(startupProbeOnlyKey{}).(bool); probeOnly {
-		attempt, progress, cancel := startupAttemptContext(ctx)
+		attempt, progress, cancel := startupAttemptContext(ctx, 0)
 		defer cancel()
 		g, err := m.probeGenerationFile(attempt, s, res, src, finish, fallback, 0, cached...)
 		return m.finishStartupAttempt(attempt, progress, s, res, g, err)
@@ -2831,6 +2853,9 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 	// stripped before they reached disk, so they augment again.
 	augmentStarted := time.Now()
 	noteStartupPhase(ctx, "source_metadata")
+	if facts == nil && !mi.Estimated { // the facts are of this moment and no guess
+		noteSourceRead(ctx)
+	}
 	if s.offlineOriginal == nil && (facts == nil || facts.needsAugment) && m.deps.AugmentMedia != nil {
 		m.deps.AugmentMedia(ctx, s.title, &s.user, res, src, &mi)
 	}

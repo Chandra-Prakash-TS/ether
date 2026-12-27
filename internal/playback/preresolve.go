@@ -2,6 +2,7 @@ package playback
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -100,6 +101,7 @@ type warmEntry struct {
 	opening        *core.Resolution // mu; the current candidate, published before opening
 	openingPinned  bool             // mu; whether opening is covered by an owner pin
 	openingTitle   *core.Title      // mu; title metadata for opening
+	silent         *core.Resolution // mu; the first candidate given up because it sent nothing
 	openingUpdate  chan struct{}    // mu; signals a change in candidate or probe ownership
 	probing        bool             // mu; this entry owns the current candidate's probe
 	playOpenRacers int              // mu; Play selections taking over the pending open
@@ -922,6 +924,73 @@ func (m *Manager) SourceArriving(user *core.User, key core.RatingKey, caps core.
 	}
 	return arriving, disk
 }
+
+// AutoSourceArriving is SourceArriving for the copy that is opened for Auto. The search
+// for one, and its first two seconds, count as getting somewhere, unless a copy of the
+// title sent nothing just before.
+func (m *Manager) AutoSourceArriving(user *core.User, key core.RatingKey, caps core.ClientCaps) (arriving, disk bool) {
+	if user == nil || caps.ClientID == "" {
+		return false, false
+	}
+	m.mu.Lock()
+	e := m.warm[identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}]
+	silent := m.copySilentLocked(key)
+	m.mu.Unlock()
+	if silent && e != nil {
+		return e.arrival.coming(time.Now()), e.arrival.files.Pending()
+	}
+	return e == nil || !e.arrival.silent(&e.arrival.quiet, time.Now(), autoSourceGrace), e != nil && e.arrival.files.Pending()
+}
+
+// CopySilent reports that a copy of the title sends nothing, or did so in the last
+// minutes: then the one a viewer picks gets no more time than a copy that Auto took.
+func (m *Manager) CopySilent(user *core.User, key core.RatingKey, caps core.ClientCaps) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.copySilentLocked(key) {
+		return true
+	}
+	if user == nil || caps.ClientID == "" {
+		return false
+	}
+	surface := m.playbackSurface(string(caps.Protocol))
+	for id, e := range m.warm {
+		if id.userID != user.ID || id.clientID != caps.ClientID || id.key != key || id.surface != surface {
+			continue
+		}
+		select {
+		case <-e.done: // it found one
+		default:
+			if e.arrival.silent(&e.arrival.quiet, time.Now(), autoSourceGrace) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// silentWarmKey carries the place for a copy that a queue or page had begun to open and
+// that Play gave up. What was listed after it is opened next.
+type silentWarmKey struct{}
+
+func (e *warmEntry) noteSilent(m *Manager, res *core.Resolution) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e.silent == nil {
+		first := *res
+		e.silent = &first
+	}
+}
+
+// handOverLocked fills that place. The caller holds m.mu.
+func (e *warmEntry) handOverLocked(ctx context.Context) {
+	place, ok := ctx.Value(silentWarmKey{}).(*core.Resolution)
+	if first := cmp.Or(e.silent, e.opening); ok && first != nil {
+		*place = *first
+	}
+}
+
+const autoSourceGrace = 2 * time.Second
 
 // waitActivePrepare joins a foreground Prepare until it publishes the probed
 // session. Once either path has a source, use the remaining probe budget.
@@ -1872,11 +1941,23 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				candidate := *res
 				m.mu.Lock()
 				e.opening = &candidate
+				e.arrival.chose(time.Now().Add(-res.SilentFor))
 				e.openingPinned = pinned
 				e.openingTitle = title
 				e.notifyCandidateChangedLocked()
 				m.mu.Unlock()
 			}
+			// Somebody waits for this copy, or presses again soon: one that sends nothing
+			// makes room for the next.
+			probeCtx, settled := ctx, func() {}
+			if playProbe && auto && !pinned && !cachedMetadata && !detailOnly {
+				var endOpen context.CancelFunc
+				probeCtx, endOpen, settled = e.arrival.whileComing(ctx, &e.arrival.began)
+				//nolint:gocritic // what opened is read until the warm-up ends
+				defer endOpen()
+				openCtx = core.WithCatalogViewer(probeCtx, &u)
+			}
+			wentSilent := func() bool { return probeCtx.Err() != nil && ctx.Err() == nil }
 			src, finish, err := m.openSource(openCtx, session.sources, res)
 			if tap && waitTransientSourceOpen(openCtx, err) && !e.openingAborted() {
 				// A recent checkFiles read can be retiring this payload.
@@ -1884,6 +1965,11 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				src, finish, err = m.openSource(openCtx, session.sources, res)
 			}
 			if err != nil {
+				if wentSilent() {
+					err = core.ErrPlaybackSourceTimeout
+					e.noteSilent(m, res)
+				}
+				settled()
 				if searchEnded() {
 					break
 				}
@@ -1924,7 +2010,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				return
 			}
 			m.noteWarmCause(res, src, reason, cacheTitle(*title))
-			probeCtx := withDeferredGenerationFills(ctx)
+			probeCtx = withDeferredGenerationFills(probeCtx)
 			if !cachedMetadata && !detailOnly {
 				probeCtx = withRuntimeTracker(probeCtx, rt)
 			}
@@ -1935,7 +2021,12 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 				cached = e.tapHeaders.probeFor(probeCtx, res.Release.ID)
 			}
 			generation, err := m.probeGeneration(probeCtx, session, res, src, finish, fallbackInfo, cached)
+			settled()
 			if err != nil {
+				if wentSilent() {
+					err = core.ErrPlaybackSourceTimeout
+					e.noteSilent(m, res)
+				}
 				if searchEnded() {
 					break
 				}
@@ -3194,6 +3285,9 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			return nil
 		}
 		if !warmID.exact && e.opening != nil && !e.openingPinned && m.preparedSourceCoolingDownLocked(ctx, id.key, prefer, e.opening, now) {
+			if m.copySilentLocked(id.key) {
+				e.handOverLocked(ctx)
+			}
 			if warmID == id {
 				m.removeWarmLocked(warmID)
 				e.cancelOpening()
@@ -3240,7 +3334,16 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		} else if deadline, ok := ctx.Deadline(); ok {
 			budget = min(budget, deadline.Sub(started)/2)
 		}
-		waitErr := waitFlightDone(ctx, e.done, started.Add(budget))
+		// For a version somebody picked, the press says when it has had its time.
+		coming, endWait := ctx, func() {}
+		if !warmID.exact && isAutoVersionSelector(prefer) {
+			coming, endWait, _ = e.arrival.whileComing(ctx, &e.arrival.quiet)
+		}
+		waitErr := waitFlightDone(coming, e.done, started.Add(budget))
+		endWait()
+		if errors.Is(waitErr, context.Canceled) && ctx.Err() == nil {
+			waitErr = core.ErrPlaybackSourceTimeout // the copy sent nothing
+		}
 		m.mu.Lock()
 		if waitErr != nil {
 			// Publication and expiry can race. Prefer a result that is
@@ -3250,6 +3353,9 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 			default:
 				var stalled *core.Resolution
 				var stalledTitle *core.Title
+				if e.silent != nil {
+					e.handOverLocked(ctx)
+				}
 				// The joining attempt's deadline expiring while this
 				// candidate is still opening is the remembering event.
 				// Requiring a wall-clock share of the warm entry's life
@@ -3268,6 +3374,9 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 				m.mu.Unlock()
 				if stalled != nil {
 					m.noteTransientAttemptFailure(id.key, stalledTitle, stalled, waitErr)
+					if silent, ok := ctx.Value(silentWarmKey{}).(*core.Resolution); ok && silent.Release.ID == "" {
+						*silent = *stalled
+					}
 				}
 				return nil
 			}

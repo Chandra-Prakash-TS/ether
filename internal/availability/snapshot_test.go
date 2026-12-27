@@ -160,8 +160,8 @@ func TestDiscoverySnapshotConcurrentUpdateAndInvalidation(t *testing.T) {
 	}
 	x.f.sources[0].Generation = "changed"
 	x.reviewCarried(t)
-	if got := x.s.FilterDiscovery(t.Context(), []core.Title{title}); len(got) != 0 {
-		t.Fatal("source generation reused visibility")
+	if got := x.s.FilterDiscovery(t.Context(), []core.Title{title}); len(got) != 1 {
+		t.Fatal("a changed source took a title with a real copy away")
 	}
 	t.Log("in-flight inputs isolated; next-call source updates and concurrent generation invalidation honored")
 }

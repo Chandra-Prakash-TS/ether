@@ -93,11 +93,12 @@ func TestRowAndPageJudgeAFilmAlike(t *testing.T) {
 		older  bool // the indexer's settings were changed since
 		stays  bool
 	}{
-		"filmed in a cinema":             {copies: []string{cam}},
-		"filmed in a cinema, named WEB":  {copies: []string{screenNamedWeb}},
-		"a real copy among those":        {copies: []string{screenNamedWeb, cam, realHomeCopy}, stays: true},
-		"no copy stored any more":        {stays: true},
-		"saved under the older settings": {copies: []string{realHomeCopy}, older: true},
+		"filmed in a cinema":                                 {copies: []string{cam}},
+		"filmed in a cinema, named WEB":                      {copies: []string{screenNamedWeb}},
+		"a real copy among those":                            {copies: []string{screenNamedWeb, cam, realHomeCopy}, stays: true},
+		"no copy stored any more":                            {stays: true},
+		"real, from before the indexer's settings changed":   {copies: []string{realHomeCopy}, older: true, stays: true},
+		"filmed, from before the indexer's settings changed": {copies: []string{screenNamedWeb}, older: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			x, key := filmFixture(t)

@@ -232,10 +232,6 @@ func (s *Service) evaluateCarriedGates(ctx context.Context, input discoverySnaps
 		seen[key] = true
 		// Copies can't speak against a film whose cinema dates aren't stored.
 		keep[key] = keep[key] || again[key] && releasepolicy.MoviePublicationFor(t, input.now).DatesIncomplete
-		if source != "probe" && f.Generation != generation {
-			settings[key] = settings[key] || !again[key]
-			continue
-		}
 		r, err := s.decode(payload)
 		if err != nil {
 			keep[key] = true
@@ -258,7 +254,9 @@ func (s *Service) evaluateCarriedGates(ctx context.Context, input discoverySnaps
 		pairs = append(pairs, feedPair{t: t, r: r})
 		firstSeen, opened = append(firstSeen, seenAt), append(opened, openedAt)
 		verifiedSource := ""
-		if state == "verified" {
+		// A copy from before the indexer's address or categories were changed is judged
+		// like any other. It holds a title that is shown, but opens none.
+		if state == "verified" && (source == "probe" || f.Generation == generation) {
 			verifiedSource = source
 		}
 		verifiedSources = append(verifiedSources, verifiedSource)

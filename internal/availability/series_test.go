@@ -81,7 +81,7 @@ func TestPremiereSeriesRequiresVisibleEpisode(t *testing.T) {
 	check(show, true) // Sticky gate stays open once opened.
 	x.f.sources[0].Generation = "changed"
 	x.reviewCarried(t)
-	check(show, false)
+	check(show, true) // The copy from before the change is still a real one.
 	x.f.sources[0].Generation = "one"
 	check(show, true)
 	ep := core.Title{Key: core.EpisodeKey(7, 1, 1), ShowKey: show.Key, Type: core.TypeEpisode, Season: 1, Episode: 1, Released: x.now.Add(time.Hour)}

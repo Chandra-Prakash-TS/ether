@@ -122,7 +122,8 @@ describe("PluginOverview Live TV guide strip", () => {
       if (url.includes(`/plugins/${detail.id}/journal`)) return jsonResp({ entries: [] });
       if (url.includes(`/plugins/${detail.id}/jobs`)) return jsonResp([]);
       if (url.includes(`/plugins/${detail.id}/actions`)) return jsonResp({ actions: [], jobs: [] });
-      if (url.includes(`/plugins/${detail.id}/setup`)) return jsonResp({ pluginId: detail.id, steps: [] });
+      if (url.includes(`/plugins/${detail.id}/setup`))
+        return jsonResp({ pluginId: detail.id, steps: [] });
       if (url.includes(`/plugins/${detail.id}`)) return jsonResp(detail);
       return jsonResp({});
     });
@@ -142,7 +143,9 @@ describe("PluginOverview Live TV guide strip", () => {
       expect(screen.getByText("Championship Match")).toBeInTheDocument();
     });
     expect(screen.getByText(/Postgame Show/)).toBeInTheDocument();
-    expect(screen.queryByText("No programme guide for the next few hours.")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("No programme guide for the next few hours."),
+    ).not.toBeInTheDocument();
 
     expect(guideCalls).toHaveLength(1);
     const call = guideCalls[0]!;
@@ -185,7 +188,8 @@ describe("PluginOverview Live TV guide strip", () => {
       if (url.includes(`/plugins/${detail.id}/journal`)) return jsonResp({ entries: [] });
       if (url.includes(`/plugins/${detail.id}/jobs`)) return jsonResp([]);
       if (url.includes(`/plugins/${detail.id}/actions`)) return jsonResp({ actions: [], jobs: [] });
-      if (url.includes(`/plugins/${detail.id}/setup`)) return jsonResp({ pluginId: detail.id, steps: [] });
+      if (url.includes(`/plugins/${detail.id}/setup`))
+        return jsonResp({ pluginId: detail.id, steps: [] });
       if (url.includes(`/plugins/${detail.id}`)) return jsonResp(detail);
       return jsonResp({});
     });

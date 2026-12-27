@@ -83,19 +83,30 @@ func (l *logoSource) Get(_ context.Context, path string, _ int) ([]byte, string,
 	return nil, "", core.ErrNotFound
 }
 
-// A title that was only ever listed has no logo on record. Its card still
-// shows the one the metadata source has.
-func TestClearlogoComesFromTheSourceWhenNoneIsOnRecord(t *testing.T) {
+// A title that was only ever listed has no logo on record. Its card shows the
+// one that came with its artwork, and the source is asked once for both.
+func TestClearlogoComesWithTheArtworkWhenNoneIsOnRecord(t *testing.T) {
 	images := &logoSource{data: map[string][]byte{"/right.png": makeTestLogoPNG(t, 300, 90)}}
+	asked := 0
 	s := New(nil, Options{Images: images, Variants: func(context.Context, *core.Title, string) (Artwork, error) {
-		return Artwork{Logos: []Variant{{Path: "/other.png", Language: "ja"}, {Path: "/right.svg", Language: "en"}}}, nil
+		asked++
+		return Artwork{
+			Backdrops: []Variant{{Path: "/plain.png"}},
+			Logos:     []Variant{{Path: "/other.png", Language: "ja"}, {Path: "/right.svg", Language: "en"}},
+		}, nil
 	}})
+	cfg := Settings{ArtworkMode: ArtworkModeTextless, Layers: &DesignLayers{Logo: &LogoBox{}}}
 	for name, title := range map[string]*core.Title{
 		"none on record":    {Type: core.TypeShow, Title: "Andor"},
 		"the one on record": {Type: core.TypeShow, Title: "Andor", LogoPath: "/gone.png"},
 	} {
-		if len(s.loadClearlogo(context.Background(), title, "en", 1000)) == 0 {
-			t.Errorf("%s: no logo, asked for %s", name, strings.Join(images.asked, ", "))
+		asked = 0
+		art := s.resolveArtwork(context.Background(), nil, title, cfg, "en", true, artworkTargetLandscape)
+		if len(s.loadClearlogo(context.Background(), title, art.Logos, "en", 1000)) == 0 {
+			t.Errorf("%s: no logo, read %s", name, strings.Join(images.asked, ", "))
+		}
+		if asked != 1 {
+			t.Errorf("%s: asked the source %d times", name, asked)
 		}
 	}
 }

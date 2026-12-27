@@ -92,14 +92,19 @@ func (s *Service) logoLayerReport(ctx context.Context, u *core.User, t *core.Tit
 		return l
 	}
 	explains := ctx.Value(studioExplainKey{}) == true
-	if !explains && t.LogoPath == "" || explains && len(s.loadClearlogo(ctx, t, lang, 500)) == 0 {
+	noLogo := func() LayerReport {
 		l.State = "unavailable"
 		l.Reason = "No clearlogo available for this title"
 		return l
 	}
+	if !explains && t.LogoPath == "" {
+		return noLogo()
+	}
 	var isTextless bool
+	var offered []Variant
 	if landscape {
 		art := s.resolveArtwork(ctx, u, t, cfg, lang, true, artworkTargetLandscape)
+		offered = art.Logos
 		if art.Backdrop != "" {
 			isTextless = art.BackdropTextless
 		} else {
@@ -107,7 +112,10 @@ func (s *Service) logoLayerReport(ctx context.Context, u *core.User, t *core.Tit
 		}
 	} else if !s.usesExternalPosterOverride(ctx, t) {
 		art := s.resolveArtwork(ctx, u, t, cfg, lang, true, artworkTargetPoster)
-		isTextless = art.PosterTextless
+		isTextless, offered = art.PosterTextless, art.Logos
+	}
+	if explains && len(s.loadClearlogo(ctx, t, offered, lang, 500)) == 0 {
+		return noLogo()
 	}
 	if !isTextless {
 		l.State = "unavailable"

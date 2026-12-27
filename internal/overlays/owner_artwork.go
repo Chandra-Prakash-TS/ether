@@ -136,7 +136,7 @@ func (s *Service) orderedStudioPoster(ctx context.Context, source studioPosterSo
 		textless = func(ctx context.Context) string {
 			art := s.resolveArtwork(ctx, u, t, cfg, lang, true, artworkTargetPoster)
 			if art.PosterTextless {
-				logo = s.loadClearlogo(ctx, t, lang, width)
+				logo = s.loadClearlogo(ctx, t, art.Logos, lang, width)
 				if len(logo) != 0 || cfg.wantsStudioTitle(t) {
 					return art.Poster
 				}

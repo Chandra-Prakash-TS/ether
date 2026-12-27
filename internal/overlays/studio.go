@@ -182,7 +182,6 @@ type Preset struct {
 
 func boolPtr(v bool) *bool { return &v }
 
-// Presets returns the built-in curated Poster Studio presets.
 // marqueePresets are whole looks for posters and wide cards together: the title
 // logo on textless art over a soft shade, with the facts in one quiet line.
 func marqueePresets() []Preset {
@@ -237,6 +236,7 @@ func marqueePresets() []Preset {
 	}
 }
 
+// Presets returns the built-in curated Poster Studio presets.
 func Presets() []Preset {
 	presets := append(marqueePresets(), []Preset{
 		{

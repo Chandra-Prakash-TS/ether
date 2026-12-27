@@ -261,11 +261,23 @@ func (s *Service) readyAuto(ctx context.Context, req core.ResolveRequest, search
 			break
 		}
 	}
+	plays := func(i int) bool {
+		return core.HasSilentCopy(ctx) && s.recentlyVerifiedKeys(ctx, s.allVerificationKeys(ranked[i].rel))
+	}
+	slices.SortStableFunc(ready, func(a, b int) int {
+		switch x, y := plays(a), plays(b); {
+		case x == y:
+			return 0
+		case x:
+			return -1
+		}
+		return 1
+	})
 	for _, i := range ready {
 		if attempt.Err() != nil {
 			return nil
 		}
-		if !s.canReuseAutoWinner(req.Title.Key, ranked, i, &local) {
+		if !plays(i) && !s.canReuseAutoWinner(req.Title.Key, ranked, i, &local) {
 			continue
 		}
 		var payload []byte

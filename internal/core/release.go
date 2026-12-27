@@ -733,6 +733,9 @@ type Resolution struct {
 	DeferredPlaybackHealth bool `json:"-"`
 	// UnverifiedPlaybackFallback identifies a lead used after ranked health checks timed out.
 	UnverifiedPlaybackFallback bool `json:"-"`
+	// SilentFor is how long the provider answered nothing to the check of this copy when
+	// Play stopped waiting for it. The opening does not wait that long once more.
+	SilentFor time.Duration `json:"-"`
 	// CacheTier is the cache tier the decision gave the chosen copy: 2 =
 	// complete in the segment cache, 1 = the last-played copy, partly cached,
 	// 0 = neither.

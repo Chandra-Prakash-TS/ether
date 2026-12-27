@@ -381,6 +381,11 @@ func (p *pool) get(ctx context.Context, prio core.Priority) (*Conn, error) {
 }
 
 func (p *pool) getFor(ctx context.Context, prio core.Priority, body *bodyFlight, yield *context.CancelCauseFunc, preferFresh bool) (_ *Conn, resultErr error) {
+	defer func() {
+		if resultErr == nil {
+			core.NoteProviderAsked(ctx)
+		}
+	}()
 	if prio == core.PriorityLive {
 		defer func() { p.reportThrottleImpact(ctx, resultErr) }()
 	}

@@ -561,8 +561,17 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 	}
 	_, kept := keptNZBFrom(ctx, rel)
 	if key := vault.KeyOf(rel); !pinned && key != "" && s.vault != nil && !kept {
-		if err := s.verifyVault(ctx, key); err != nil {
-			return validation{err: err}
+		checkCtx, silent, endWatch := ctx, func() bool { return false }, func() {}
+		if opensAnyway(ctx, rel) {
+			checkCtx, silent, endWatch = watchSilence(ctx)
+		}
+		err := s.verifyVault(checkCtx, key)
+		endWatch()
+		if err != nil {
+			if ctx.Err() != nil || !silent() || !errors.Is(err, context.Canceled) {
+				return validation{err: err}
+			}
+			noteSilentCheck(ctx, rel.ID) // no second check below: the opening shows whether it sends anything
 		}
 	}
 	if !pinned && protocolOf(rel) == core.ProtocolUsenet && s.usenetVerdicts != nil {
@@ -723,6 +732,10 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 					}
 				}
 			}
+			if !reusedVerdict && !pinned && protocolOf(rel) == core.ProtocolUsenet && opensUnchecked(ctx) && !s.recentlyVerifiedKeys(ctx, verifyKeys) {
+				v.healthy, v.err = false, context.DeadlineExceeded
+				return v
+			}
 			if !reusedVerdict {
 				healthCtx, cancelHealth := withHealthDeadline(ctx, minForegroundHealthCheck, rel.GrantedLocalFile())
 				var evidence *core.ReleaseEvidence
@@ -740,8 +753,22 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 				}
 				observationCtx := healthCtx
 				backingOff := s.usenetBackingOff() && protocolOf(rel) == core.ProtocolUsenet
+				identifyCtx, silent := ctx, func() bool { return false }
+				if !pinned && !backingOff && opensAnyway(ctx, rel) {
+					var endWatch, giveUp func()
+					healthCtx, silent, endWatch = watchSilence(healthCtx)
+					defer endWatch()
+					// Files that are identified first have a time limit of their own.
+					identifyCtx, giveUp = context.WithCancel(ctx)
+					defer giveUp()
+					defer context.AfterFunc(healthCtx, func() {
+						if silent() {
+							giveUp()
+						}
+					})()
+				}
 				if end := obfuscatedPlayDeadline(ctx, rel); !end.IsZero() && !backingOff {
-					healthCtx = core.WithObfuscatedHealthBudget(healthCtx, ctx, end, func() {
+					healthCtx = core.WithObfuscatedHealthBudget(healthCtx, identifyCtx, end, func() {
 						noteObfuscatedPlayCheck(ctx, rel.ID)
 						observationCtx = ctx
 					})
@@ -753,6 +780,14 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 					}
 				} else {
 					v.healthy, v.healthCached, v.err = s.checkHealthCachedKeys(healthCtx, rel.ID, verifyKeys, v.nzb)
+				}
+				if !v.healthy && silent() && ctx.Err() == nil && errors.Is(v.err, context.Canceled) {
+					noteSilentCheck(ctx, rel.ID)
+					unknown := errors.Is(v.err, core.ErrSourceLayoutUnknown)
+					v.err = context.DeadlineExceeded
+					if unknown {
+						v.err = fmt.Errorf("%w: %w", core.ErrSourceLayoutUnknown, v.err)
+					}
 				}
 				if protocolOf(rel) == core.ProtocolUsenet && !v.healthCached && errors.Is(v.err, core.ErrArticleMissing) {
 					core.ReportMissingUsenetCheck(ctx, rel.ID, time.Since(at))

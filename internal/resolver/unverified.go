@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -42,8 +43,9 @@ type unverifiedPool struct {
 	unsafeLayout map[string]bool   // layout rejected or still unidentified
 	previous     map[string][]byte // prior capped passes, read-only
 	final        bool
-	warm         recentWarmPick // consumed by this Resolve only
-	playDeadline time.Time      // zero for speculative/background resolves
+	warm         recentWarmPick  // consumed by this Resolve only
+	playDeadline time.Time       // zero for speculative/background resolves
+	silent       map[string]bool // their checks got no answer at all
 }
 
 type autoPlayChecksKey struct{}
@@ -304,10 +306,111 @@ func (p *unverifiedPool) identifying(id string) bool {
 	return p.obfuscated[id]
 }
 
+// silentCheckTime is how long a check in a Play may go without any answer. One that is
+// given up then is cancelled and does not count against the provider, as a timeout would.
+const silentCheckTime = 2 * time.Second
+
+// watchSilence ends the returned context once the check under it gets no answer, unless
+// another copy passed its check already: then that one waits for a better one as long as it
+// always does. given says whether it ended the check. What that receives is still reported
+// to who asked before.
+func watchSilence(ctx context.Context) (watched context.Context, given func() bool, end func()) {
+	pool, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
+	watched, cancel := context.WithCancel(ctx)
+	before := core.SourceProgressFrom(ctx)
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
+	progress := &core.SourceProgress{Answered: func() { last.Store(time.Now().UnixNano()) }}
+	// Only from here on it can be silent. Later connections are no answer.
+	var asked atomic.Bool
+	progress.Asked = func() {
+		if !asked.Swap(true) {
+			progress.Answered()
+		}
+	}
+	progress.Received = func(n int) {
+		progress.Answered()
+		if before != nil && before.Received != nil {
+			before.Received(n)
+		}
+	}
+	if before != nil {
+		progress.Read = before.Read
+	}
+	watched = core.WithSourceProgress(watched, progress)
+	var silent atomic.Bool
+	waitedBefore, _ := core.UsenetConnectWaitTime(ctx)
+	go func() {
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-watched.Done():
+				return
+			case <-tick.C:
+			}
+			waited, dialing := core.UsenetConnectWaitTime(ctx)
+			if (waited != waitedBefore || dialing) && !asked.Load() {
+				waitedBefore = waited
+				progress.Answered() // it is still being connected to
+			}
+			if time.Since(time.Unix(0, last.Load())) >= silentCheckTime && !pool.hasVerified() {
+				silent.Store(true)
+				cancel()
+				return
+			}
+		}
+	}()
+	return watched, silent.Load, cancel
+}
+
+// opensAnyway reports a check whose copy Play opens when the check has no result.
+func opensAnyway(ctx context.Context, rel core.Release) bool {
+	p, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
+	return p != nil && !p.playDeadline.IsZero() && core.ExplicitPlay(ctx) && playbackSearch(ctx) && !core.DiscNavigation(ctx) &&
+		protocolOf(rel) == core.ProtocolUsenet && !rel.GrantedLocalFile() && !rel.OpensOnDemand()
+}
+
+func noteSilentCheck(ctx context.Context, id string) {
+	p := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.silent == nil {
+		p.silent = make(map[string]bool)
+	}
+	p.silent[id] = true
+}
+
+func (p *unverifiedPool) hasVerified() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.verified) > 0
+}
+
+func (p *unverifiedPool) hasSilent() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.silent) > 0
+}
+
+// opensUnchecked reports a Play of a title one copy of which lately sent nothing. A check
+// of the next one can hang as long, and one that runs out of its time makes the provider
+// rest, for the good copies too. Opening them finds out sooner: Play goes on to the next
+// copy after a second, and what it opens is checked then.
+func opensUnchecked(ctx context.Context) bool {
+	p, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
+	_, auto := equivalentGraceFrom(ctx)
+	auto = auto || ctx.Value(autoPlayChecksKey{}) != nil // the checks that run beside the search
+	return p != nil && !p.playDeadline.IsZero() && (auto && core.HasSilentCopy(ctx) || p.hasSilent())
+}
+
 func pastPlayDeadline(ctx context.Context) bool {
 	p, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool)
 	if p == nil || p.playDeadline.IsZero() {
 		return false
+	}
+	if opensUnchecked(ctx) {
+		return true
 	}
 	waited, active := core.UsenetConnectWaitTime(ctx)
 	if active {
@@ -582,6 +685,9 @@ func (s *Service) lastResort(ctx context.Context, p *unverifiedPool, key core.Ra
 			!core.IsOwnerPinnedRelease(ctx, c.rel.ID) && protocolOf(c.rel) == core.ProtocolUsenet &&
 			!debrid.IsPayload(nzb) && !c.rel.GrantedLocalFile() && !c.rel.OpensOnDemand()
 		res.UnverifiedPlaybackFallback = res.DeferredPlaybackHealth
+		if res.DeferredPlaybackHealth && p.silent[c.rel.ID] {
+			res.SilentFor = silentCheckTime
+		}
 		if c.fallback || c.belowScore {
 			res.QualityFallback = qualityFallbackReason(c.rel, tr)
 			tr.Downgrade = res.QualityFallback

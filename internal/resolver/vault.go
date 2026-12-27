@@ -141,6 +141,13 @@ func (s *Service) libraryCandidates(ctx context.Context, req core.ResolveRequest
 		if ctx.Err() != nil {
 			return nil, nil, false, ctx.Err()
 		}
+		if pool, _ := ctx.Value(unverifiedPoolKey{}).(*unverifiedPool); req.Prefer != "" && pool != nil && pool.hasSilent() {
+			if res := s.lastResort(ctx, pool, req.Title.Key, ranked[pickIdx:pickIdx+1], &local); res != nil {
+				tr.Candidates, tr.Winner, tr.Unverified = local.Candidates, local.Winner, true
+				tr.Discovery = append(tr.Discovery, DiscoveryTrace{Path: "vault", Count: len(releases)})
+				return nil, res, false, nil
+			}
+		}
 		// An exact version pick that matched a vault entry does not need a
 		// forced live search when it is dead or transiently unreachable,
 		// unless its payload is missing on disk and the ID can still be

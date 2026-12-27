@@ -394,6 +394,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 
 	var status []string
 	var studioStatus []string
+	var statusFact string
 	if enabled && cfg.Status {
 		var newLabel, studioNewLabel, leavingLabel string
 		switch {
@@ -426,8 +427,8 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 		}
 
 		facts := cfg.badgeFacts()
-		if label := highlightLabel(facts, t, f, now, lang); label != "" {
-			status, studioStatus = []string{label}, []string{label}
+		if fact, label := highlight(facts, t, f, now, lang); label != "" {
+			statusFact, status, studioStatus = fact, []string{label}, []string{label}
 		}
 		switch trigger := cfg.RibbonTrigger; {
 		case len(facts) > 0:
@@ -594,6 +595,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 	if enabled {
 		out.Elements = PosterElements{
 			StatusLabels:       studioStatus,
+			StatusFact:         statusFact,
 			QualityTokens:      qualityTokens,
 			RatingLabels:       studioRatings,
 			DetailParts:        detailBase,

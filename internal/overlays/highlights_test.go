@@ -73,15 +73,15 @@ func TestBadgeTakesTheFirstTrueFact(t *testing.T) {
 
 func TestShortNameFitsABadge(t *testing.T) {
 	for name, want := range map[string]string{
-		"Denis Villeneuve":        "D. Villeneuve",
-		"Guillermo del Toro":      "G. del Toro",
-		"Christopher Nolan":       "C. Nolan",
-		"Robert Downey Jr.":       "R. Downey Jr.",
-		"Bong Joon Ho":            "Bong Joon Ho",
-		"Greta Gerwig":            "Greta Gerwig",
-		"Francis Ford Coppola":    "F. Coppola",
+		"Denis Villeneuve":     "D. Villeneuve",
+		"Guillermo del Toro":   "G. del Toro",
+		"Christopher Nolan":    "C. Nolan",
+		"Robert Downey Jr.":    "R. Downey Jr.",
+		"Bong Joon Ho":         "Bong Joon Ho",
+		"Greta Gerwig":         "Greta Gerwig",
+		"Francis Ford Coppola": "F. Coppola",
 		"Андрей Звягинцев Петров": "Андрей Звягинцев Петров",
-		"Prince":                  "Prince",
+		"Prince": "Prince",
 	} {
 		if got := shortName(name); got != want {
 			t.Errorf("shortName(%q) = %q, want %q", name, got, want)

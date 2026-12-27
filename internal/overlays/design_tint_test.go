@@ -29,7 +29,7 @@ func TestExactLayersDrawOnEmptyCanvas(t *testing.T) {
 	for name, paint := range map[string]func(dst, under *image.RGBA) error{
 		"shade": func(d, u *image.RGBA) error { paintShadeBands(d, u, l, colors, true); return nil },
 		"notch": func(d, u *image.RGBA) error { return s.paintNotch(d, u, l, colors, "New Season") },
-		"sash":  func(d, u *image.RGBA) error { return s.paintSash(d, l, colors, "New Season") },
+		"sash":  func(d, u *image.RGBA) error { return s.paintSash(d, l, colors, "New Season", "") },
 		"marks": func(d, u *image.RGBA) error { return s.paintMarks(d, l, []string{"4K", "DV"}) },
 		"bar":   func(d, u *image.RGBA) error { return s.paintBarLine(d, u, l, colors, "Drama", 2025, 86) },
 	} {

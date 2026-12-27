@@ -49,7 +49,15 @@ var sashTones = map[string]SashColors{
 	"prestige": {Hi: "#a064e6", Lo: "#6437a0", Border: "#be8cff"},
 }
 
-func sashTone(label string) string {
+func sashTone(label, fact string) string {
+	switch fact {
+	case factAward, factMaker:
+		return "prestige"
+	case factNewSeason, factNewEpisode, factLeaving, factStatus:
+		return "alert"
+	case factTrending, factRelease, factNetwork:
+		return "info"
+	}
 	switch strings.ToLower(strings.TrimSpace(label)) {
 	case "new season", "new episode", "returning", "ended", "canceled", "cancelled", "in production", "leaving", "last chance":
 		return "alert"
@@ -199,7 +207,7 @@ func premul(c color.NRGBA, alpha float64) [4]float64 {
 }
 
 // paintSash draws the exact sash with label at the poster's top corner.
-func (s *Service) paintSash(dst *image.RGBA, l *DesignLayers, art *artColors, label string) error {
+func (s *Service) paintSash(dst *image.RGBA, l *DesignLayers, art *artColors, label, fact string) error {
 	v := l.Sash
 	b := dst.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -207,7 +215,7 @@ func (s *Service) paintSash(dst *image.RGBA, l *DesignLayers, art *artColors, la
 	g := layoutSash(w, h, v)
 	cv := newPremulCanvas(g.canvas)
 
-	colors := sashTones[sashTone(label)]
+	colors := sashTones[sashTone(label, fact)]
 	if v.Fill == "custom" && v.Colors != nil {
 		colors = *v.Colors
 	}

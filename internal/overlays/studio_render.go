@@ -29,6 +29,7 @@ type PosterElements struct {
 	statusFallback     string
 	StatusColor        string   `json:"statusColor,omitempty"`
 	StatusLabels       []string `json:"statusLabels,omitempty"`
+	StatusFact         string   `json:"statusFact,omitempty"` // what the label tells, for a badge that picks a fact
 	QualityTokens      []string `json:"qualityTokens,omitempty"`
 	RatingLabels       []string `json:"ratingLabels,omitempty"`
 	ratingIcons        []ratingIcon
@@ -1185,7 +1186,7 @@ func (s *Service) paintStudioInterior(ctx context.Context, dst *image.RGBA, elem
 			case exact.Notch != nil && topPlan.ribbonShape == RibbonShapeNotch:
 				return s.paintNotch(target, under, exact, art, topPlan.ribbonText)
 			case exact.Sash != nil:
-				return s.paintSash(target, exact, art, topPlan.ribbonText)
+				return s.paintSash(target, exact, art, topPlan.ribbonText, elements.StatusFact)
 			}
 			return s.paintPlannedRibbon(target, topPlan, cfg, tint, posterAccent, customAccent, scale)
 		})

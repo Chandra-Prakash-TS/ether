@@ -43,6 +43,7 @@ type fidelityTitle struct {
 	Art    string `json:"art"`
 	Cert   string `json:"cert"`
 	Label  string `json:"label"`
+	Fact   string `json:"fact"` // what the label tells
 	Score  int    `json:"score"`
 	Logo   *bool  `json:"logo"`
 	Genres []struct {
@@ -164,7 +165,7 @@ func renderFidelityEther(s *Service, dir string, v fidelityTitle, wide bool, imp
 	plan := posterPlan(&title, cfg, time.Time{}, Facts{}, scores, nil, nil, "en-US")
 	plan.Elements.titleFallback = typed
 	if v.Label != "" {
-		plan.Elements.StatusLabels = []string{v.Label}
+		plan.Elements.StatusLabels, plan.Elements.StatusFact = []string{v.Label}, v.Fact
 	}
 	return art, s.paintStudio(context.Background(), art, plan.Elements, plan.Labels, logo, cfg)
 }

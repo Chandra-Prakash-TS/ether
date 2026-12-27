@@ -97,15 +97,14 @@ func (s *Service) highlight(ctx context.Context, cfg Settings, t *core.Title) Hi
 	return page[t.Key]
 }
 
-// highlightLabel is the text of the first of the facts that is true of the
-// title.
-func highlightLabel(facts []string, t *core.Title, f Facts, now time.Time, lang string) string {
+// highlight is the first of the facts that is true of the title, and its text.
+func highlight(facts []string, t *core.Title, f Facts, now time.Time, lang string) (fact, label string) {
 	for _, fact := range facts {
 		if label := factLabel(fact, t, f, now, lang); label != "" {
-			return label
+			return fact, label
 		}
 	}
-	return ""
+	return "", ""
 }
 
 func factLabel(fact string, t *core.Title, f Facts, now time.Time, lang string) string {

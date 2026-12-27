@@ -69,6 +69,7 @@ func TestPlayAsksTheNextCopiesBesideASilentOne(t *testing.T) {
 		{"the better one in 0.9 s", [4]time.Duration{900 * ms, slow, slow, slow}, 300 * ms, "source00", 900 * ms, 900 * ms, 5},
 		{"the third in 0.5 s", [4]time.Duration{slow, slow, 500 * ms, slow}, 300 * ms, "source02", 0, 2200 * ms, 5},
 		{"the better one answers a question every 0.9 s", [4]time.Duration{3600 * ms, slow, slow, slow}, 1200 * ms, "source00", 3600 * ms, 3600 * ms, 5},
+		{"every copy answers a question every 0.9 s", [4]time.Duration{3600 * ms, 3600 * ms, 3600 * ms, 3600 * ms}, 3600 * ms, "source00", 3600 * ms, 3600 * ms, 1},
 		{"all whole and quick", [4]time.Duration{200 * ms, 200 * ms, 200 * ms, 200 * ms}, 200 * ms, "source00", 200 * ms, 200 * ms, 1},
 	} {
 		for _, language := range []bool{false, true} {
@@ -106,6 +107,9 @@ func TestPlayAsksTheNextCopiesBesideASilentOne(t *testing.T) {
 						}
 						if err != nil || res.Release.ID != tc.plays || res.UnverifiedPlaybackFallback || took < tc.from || took > tc.until {
 							t.Fatalf("Play = %s, %v after %s; want %s, checked, after %s to %s", played(res), err, took, tc.plays, tc.from, tc.until)
+						}
+						if !language && tc.checked == 1 && took > time.Second {
+							tc.checked = 3 // without a language two more are asked after a short time, as ever
 						}
 						if len(checked) > tc.checked {
 							t.Fatalf("%d checks: %v; want at most %d", len(checked), checked, tc.checked)

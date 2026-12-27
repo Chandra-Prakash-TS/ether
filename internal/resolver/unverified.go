@@ -53,7 +53,7 @@ type unverifiedPool struct {
 // checkAnswers tells how a running check is answered.
 type checkAnswers struct {
 	last  *atomic.Int64 // when the latest answer came, or the check began
-	quiet bool          // that was longer ago than coldPlayGrabDelay
+	quiet bool          // that was longer ago than quietCheckTime
 }
 
 type autoPlayChecksKey struct{}
@@ -331,6 +331,11 @@ func (p *unverifiedPool) identifying(id string) bool {
 // given up then is cancelled and does not count against the provider, as a timeout would.
 const silentCheckTime = 2 * time.Second
 
+// quietCheckTime is when the next copies are asked beside it: early enough for a good one to
+// answer before silentCheckTime, and not yet when a provider only takes long over every
+// question. Each copy asked costs an NZB.
+const quietCheckTime = 1200 * time.Millisecond
+
 // checksBesideQuiet is how many copies a Play checks at once while the best of them gets no
 // answer. That one takes nobody's place: the next ones are asked beside it.
 const checksBesideQuiet = 5
@@ -340,7 +345,7 @@ const checksBesideQuiet = 5
 type besideQuietKey struct{}
 
 // noteWaiting records whether the running check of release id gets answers. The first
-// coldPlayGrabDelay without one makes it quiet.
+// quietCheckTime without one makes it quiet.
 func (p *unverifiedPool) noteWaiting(id string, last *atomic.Int64, quiet bool) {
 	p.mu.Lock()
 	if p.waiting == nil {
@@ -465,7 +470,7 @@ func watchSilence(ctx context.Context, id string, onQuiet func()) (watched conte
 				progress.Answered() // it is still being connected to
 			}
 			idle := time.Since(time.Unix(0, last.Load()))
-			if now := idle >= coldPlayGrabDelay; now != quiet {
+			if now := idle >= quietCheckTime; now != quiet {
 				quiet = now
 				if quiet {
 					onQuiet()

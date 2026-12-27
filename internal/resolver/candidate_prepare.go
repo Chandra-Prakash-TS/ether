@@ -516,7 +516,7 @@ func (s *Service) fetchPlaybackCandidate(ctx context.Context, rel core.Release) 
 func (s *Service) validateOne(ctx context.Context, rel core.Release) (result validation) {
 	playChecks, _ := ctx.Value(autoPlayChecksKey{}).(*autoPlayChecks)
 	leavePlace := func() {}
-	if playChecks != nil {
+	if beside, _ := ctx.Value(besideQuietKey{}).(bool); playChecks != nil && !beside {
 		select {
 		case playChecks.slots <- struct{}{}:
 			leavePlace = sync.OnceFunc(func() { <-playChecks.slots })

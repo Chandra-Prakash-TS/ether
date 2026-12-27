@@ -239,8 +239,10 @@ Ether supplies no media, provider accounts or indexer access.
 
 Add and edit Usenet providers, debrid accounts, and Newznab or Torznab indexers
 under **Sources › Usenet**, **Debrid**, and **Indexers**. Each editor shows its
-stable **Source ID** and **Priority**. Lower priorities are tried first, and
-indexers and plugin sources share the same search order. On Usenet providers,
+stable **Source ID** and **Priority**. Providers and accounts with lower
+priorities are tried first. Indexers are all searched together: their priority
+decides between equally good releases, and which indexer a post comes from when
+several list it. Plugin sources share that order. On Usenet providers,
 **Warm connections** uses the Usenet default at zero and disables the warm
 floor for that provider with a negative value. On debrid accounts,
 **Account capacity** uses automatic measurement at zero. On indexers and
@@ -1943,7 +1945,8 @@ new releases and upcoming titles. Settings apply without a restart.
 off by default. When enabled, a season that has already started can list unaired
 episodes with known air dates.
 They show an **Unaired** label and the scheduled date in their description, with
-no playable media. Unknown dates and wholly future seasons stay hidden. Autoplay,
+no playable media. Aired episodes that no playable copy has been found for are
+listed in the same way then; with the option off they stay hidden until there is one. Unknown dates and wholly future seasons stay hidden. Autoplay,
 Continue Watching and alternate episode-order lists keep their released episodes.
 Turning the option off removes access to these placeholders and their artwork.
 **Show upcoming movies**, also off by default, lists movies before their release date.
@@ -2206,9 +2209,23 @@ gap is read in later cycles from what the day's allowance has left. **Catch-up**
 (off by default) additionally walks the recent feed history once, ending at the
 feed's available history or a page entirely older than 61 days. Unfinished gaps
 retain their boundaries and page progress across restarts, and a mismatched
-boundary triggers a rescan. Provider retention, rate limits and exhausted daily
-allowances can still leave gaps; these stay visible instead of being reported as
-a successful sync. Feed discovery is not equivalent to an Arr-completed download.
+boundary triggers a rescan. All pages of a feed, polls and gaps together, take at
+most a twentieth of the indexer's daily limit, but at least 48 and at most 150 a
+day, or 500 at an indexer set to Unlimited. A gap that isn't closed after two
+days is given up, and so is one whose indexer has no older pages; the feed's
+status says so. Many trackers, also through Prowlarr or Jackett, only give their
+newest releases. When one of them posts more than that between two syncs, Ether
+reads its feed more often from then on, with the same number of requests a day
+at most and at most every ten minutes. While a gap has been open for six hours,
+and for four days after one was given up, Ether searches for the episodes of the
+last four days that are still hidden: once when the day is over, once more six
+hours later, for a series somebody watches also once on the day itself, and once
+a day after a gap was given up. After the episodes it also searches for hidden
+films that came home since two weeks before the gap: once when their home
+release day is over and again after a gap was given up, at most 40 films a day.
+What a search finds passes the same checks as a feed's releases; a film without
+a known home release date isn't searched for. Feed discovery is not equivalent
+to an Arr-completed download.
 These are normal API hits, not free RSS traffic.
 
 Ether searches a recent movie by ID only on events, never on a timer: once when

@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -32,7 +33,7 @@ func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until tim
 	limit = min(max(limit, 1), homeChannelLimit)
 	snapshot, err := s.homeAvailability(ctx, u)
 	if err != nil {
-		return nil, err
+		return nil, homeReadError(ctx, err)
 	}
 	wanted := func(kind string) bool { return len(kinds) == 0 || slices.Contains(kinds, kind) }
 	wantTrending := wanted(core.LiveHomeTrending) || !snapshot.liveHistory && wanted(core.LiveHomeForYou)
@@ -47,7 +48,7 @@ func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until tim
 		var err error
 		favorites, err = s.favoriteHomeIDs(ctx, u)
 		if err != nil {
-			return nil, err
+			return nil, homeReadError(ctx, err)
 		}
 		favorites = favorites[:min(len(favorites), limit*2)]
 	}
@@ -68,24 +69,30 @@ func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until tim
 			}
 		}
 	}
-	cs, ps, err := s.OnNowForIDs(ctx, u, now, until, ids)
-	if err != nil {
+	channels := make(map[string]Channel, len(ids))
+	programmes := make(map[string][]Programme, len(ids))
+	current := make(map[string]time.Time, len(ids))
+	read := func(ids []string) error {
+		cs, ps, err := s.OnNowForIDs(ctx, u, now, until, ids)
+		if err != nil {
+			return homeReadError(ctx, err)
+		}
+		for _, c := range cs {
+			channels[c.ID] = c
+		}
+		for _, p := range ps {
+			if p.Item.Slate != "" {
+				continue
+			}
+			programmes[p.ChannelID] = append(programmes[p.ChannelID], p)
+			if !p.Start.After(now) && p.End.After(now) {
+				current[p.ChannelID] = p.Start
+			}
+		}
+		return nil
+	}
+	if err := read(ids); err != nil {
 		return nil, err
-	}
-	channels := make(map[string]Channel, len(cs))
-	programmes := make(map[string][]Programme, len(cs))
-	current := make(map[string]time.Time, len(cs))
-	for _, c := range cs {
-		channels[c.ID] = c
-	}
-	for _, p := range ps {
-		if p.Item.Slate != "" {
-			continue
-		}
-		programmes[p.ChannelID] = append(programmes[p.ChannelID], p)
-		if !p.Start.After(now) && p.End.After(now) {
-			current[p.ChannelID] = p.Start
-		}
 	}
 	over := false
 	appendChannel := func(kind, id string, start time.Time) {
@@ -121,10 +128,41 @@ func (s *Service) HomeLiveRows(ctx context.Context, u *core.User, now, until tim
 		row.TrendingFallback = true
 		out[core.LiveHomeForYou] = row
 	}
+	if wanted(core.LiveHomeForYou) && !over && len(out[core.LiveHomeForYou].Channels) == 0 && len(snapshot.homeIDs) > 0 {
+		// Nothing is known of the viewer, nor of anybody else: what is on now, so that
+		// Live TV isn't missing on the Home of a server where nobody has watched it yet.
+		if more := slices.DeleteFunc(slices.Clone(snapshot.homeIDs), func(id string) bool { return seen[id] }); len(more) > 0 {
+			if err := read(more); err != nil {
+				return nil, err
+			}
+		}
+		var row HomeLiveRow
+		for _, guide := range []bool{true, false} { // those without a programme last
+			for _, id := range snapshot.homeIDs {
+				_, allowed := channels[id]
+				if _, on := current[id]; allowed && on == guide && len(row.Channels) < limit {
+					row.Channels = append(row.Channels, channels[id])
+					row.Programmes = append(row.Programmes, programmes[id]...)
+				}
+			}
+		}
+		if len(row.Channels) > 0 {
+			out[core.LiveHomeForYou] = row
+		}
+	}
 	if !wanted(core.LiveHomeTrending) {
 		delete(out, core.LiveHomeTrending)
 	}
 	return out, nil
+}
+
+// homeReadError tells a database that was only busy, or gone for a moment, from a source
+// that can't be read: its rows are late, and a page may wait for them.
+func homeReadError(ctx context.Context, err error) error {
+	if err != nil && ctx.Err() == nil && (store.IsTemporary(err) || store.IsDatabaseWriteContention(err)) {
+		return fmt.Errorf("%w: %w", core.ErrPreparing, err)
+	}
+	return err
 }
 
 type HomeLiveRow struct {
@@ -138,7 +176,7 @@ func (s *Service) favoriteHomeIDs(ctx context.Context, u *core.User) ([]string, 
 		return nil, nil
 	}
 	return reqmemo.Do(ctx, "livetv-home-favourites:"+strconv.FormatInt(u.ID, 10), func() ([]string, error) {
-		return favorites.ChannelIDs(ctx, s.o.DB, u.ID, homeChannelLimit*2)
+		return favorites.ViewerChannelIDs(ctx, s.o.DB, s.o.WaitingLists, u.ID, homeChannelLimit*2)
 	})
 }
 

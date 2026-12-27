@@ -224,6 +224,7 @@ func (s *Session) watch(r *run, stderr *lineWriter) {
 					r.textSubtitleEOF[index] = state.drained
 				}
 			}
+			s.judgeSilentCardLocked(r, true)
 			s.mu.Unlock()
 			s.finish(r)
 			s.mu.Lock()
@@ -249,6 +250,7 @@ func (s *Session) watch(r *run, stderr *lineWriter) {
 			}
 			collect(false)
 			s.mu.Lock()
+			s.judgeSilentCardLocked(r, false)
 			s.advanceHandoffLocked(r)
 			s.observeEncodeSpeedLocked(r)
 			if warm := s.adjacentWarm; warm != nil && warm.run == r && r.maxDone >= warm.through && !r.paused && r.proc.Pause() == nil {
@@ -561,6 +563,10 @@ func (s *Session) noteInitLocked(r *run, t int) error {
 	rel, err := filepath.Rel(s.dir, filepath.Join(r.spec.Dir, r.spec.InitName))
 	if err != nil {
 		return nil
+	}
+	if err := r.stripMatroskaDolbyVision(filepath.Join(s.dir, rel)); err != nil {
+		// Most players play on with the record there. A start is worth more.
+		s.log.Warn("the Matroska header keeps its Dolby Vision record", "run", r.seq, "err", err)
 	}
 	if err := s.holdInitEditsLocked(r, t, rel); err != nil {
 		return err
@@ -920,6 +926,17 @@ func (s *Session) finish(r *run) {
 			s.resumeFailedInputLocked(drained)
 		}
 	}
+	if s.restartKilledLocked(r, err) {
+		return
+	}
+	if s.cur == r && !s.liveInput && inputGoneFor(r) && (err != nil || r.produced == 0 || s.total > 0 && r.maxDone < s.total-1) {
+		if next := r.next(); r.produced > 0 && !s.clientNearLocked(next) {
+			s.resumeAt = next // the player has more to play, and the server may be back then
+			return
+		}
+		s.endGoneLocked(r)
+		return
+	}
 	if s.adaptiveHLS && !s.isDASH() && !s.liveInput && r.track >= 0 && r.track < len(s.rungs) &&
 		r.produced == 0 && s.headerFallbackPending == "" && r.spec.Decision.EncodesVideo(r.spec.Info) {
 		if err == nil {
@@ -934,6 +951,13 @@ func (s *Session) finish(r *run) {
 		return
 	}
 	stderr := r.stderr.String()
+	if err != nil && !s.liveInput && s.total > 0 && r.startSeg < s.total && s.headerFallbackPending != s.input && r.ranEmpty(stderr) {
+		if s.askProcessorLocked(r) {
+			return
+		}
+		s.log.Info("the source has no more picture here", "run", r.seq, "segment", r.startSeg, "err", err)
+		err, r.err = nil, nil
+	}
 	copyOpeningFailed := err != nil && !s.liveInput && r.produced == 0 && r.spec.Decision.VideoCopy && !r.stalled &&
 		!outputStorageFailure(stderr) && (deterministicHeaderFailure(stderr) || invalidMediaOpening(stderr))
 	copyMuxFailed := err != nil && !s.liveInput && r.spec.Decision.VideoCopy && !r.stalled && copyMuxInputFailure(stderr)
@@ -1121,7 +1145,7 @@ func (s *Session) finish(r *run) {
 			}
 			return
 		}
-		if err != nil && r.hw && !s.forceCPU && (looksLikeEncoderFailure(r.stderr.String(), r.spec) || r.produced == 0) {
+		if err != nil && r.hw && !s.forceCPU && !killedFromOutside(err) && (looksLikeEncoderFailure(r.stderr.String(), r.spec) || r.produced == 0) {
 			enc, _ := videoEncoder(r.spec.Decision.VideoCodec, r.spec.Accel, r.spec.Features)
 			if looksLikeEncoderFailure(r.stderr.String(), r.spec) {
 				s.gpuFailover.rejectEncoderFailure(s.m, r.spec, r.args, r.stderr.String(), "live hardware encoder failed")
@@ -1160,7 +1184,7 @@ func (s *Session) finish(r *run) {
 				// ahead of the playhead; declaring EOF there drops the rest
 				// of the title.
 				log.Debug("ffmpeg finished at plan boundary; chaining", "segment", r.planEnd, "playhead", s.lastReq)
-				if err := s.startRunForLocked(r.planEnd, false, "plan boundary exit"); err != nil {
+				if err := s.startRunForLocked(r.planEnd, false, "plan boundary exit"); err != nil && s.resumeAt < 0 {
 					s.failErr = err
 				}
 				return
@@ -1186,6 +1210,11 @@ func (s *Session) finish(r *run) {
 			s.lastReal = r.maxDone
 			if s.total > 0 && r.maxDone < s.total-1 {
 				next := r.maxDone + 1
+				if s.pastEndLocked(next) {
+					s.endSeg = r.maxDone
+					log.Info("ffmpeg finished", "lastSegment", s.endSeg, "reason", "the copy that plays ends here", "total", s.total)
+					return
+				}
 				if s.clientNearLocked(next) {
 					log.Info("transcode run ended before the title; continuing", "segment", next, "playhead", s.lastReq, "total", s.total)
 					if err := s.startRunForLocked(next, false, "title continues"); err != nil {
@@ -1204,7 +1233,9 @@ func (s *Session) finish(r *run) {
 				s.endSeg = r.maxDone
 			}
 		} else if s.total > 0 && r.startSeg > 0 && r.startSeg < s.total {
-			s.handleEmptyRestartLocked(r)
+			if !s.askProcessorLocked(r) {
+				s.handleEmptyRestartLocked(r)
+			}
 			return
 		} else {
 			s.endSeg = r.startSeg - 1
@@ -1301,7 +1332,7 @@ func (s *Session) finish(r *run) {
 	// A DASH hardware graph can fail before writing its first fragment with
 	// driver-specific text or a missing hardware filter. Retry the same
 	// segment with another device before classifying it as a graph error.
-	if s.isDASH() && r.hw && r.produced == 0 && !s.forceCPU && !r.stalled && !s.inputFailed {
+	if s.isDASH() && r.hw && r.produced == 0 && !s.forceCPU && !r.stalled && !s.inputFailed && !killedFromOutside(err) {
 		if !s.deferVAAPIRungLocked(r, "VAAPI DASH startup failed", err) {
 			if looksLikeEncoderFailure(stderr, r.spec) {
 				s.gpuFailover.rejectEncoderFailure(s.m, r.spec, r.args, stderr, "hardware DASH startup failed")
@@ -1331,7 +1362,7 @@ func (s *Session) finish(r *run) {
 			return
 		}
 	}
-	if !r.stalled && r.hw && !s.forceCPU && looksLikeEncoderFailure(stderr, r.spec) {
+	if !r.stalled && r.hw && !s.forceCPU && !killedFromOutside(err) && looksLikeEncoderFailure(stderr, r.spec) {
 		next := r.next()
 		if !s.deferVAAPIRungLocked(r, "VAAPI encoder failed", err) {
 			s.gpuFailover.rejectEncoderFailure(s.m, r.spec, r.args, stderr, "hardware encoder failed")
@@ -1725,7 +1756,8 @@ func looksLikeEncoderFailure(stderr string, spec runSpec) bool {
 	if strings.TrimSpace(stderr) == "" || (spec.Accel.Name == AccelVAAPI && vaapiVulkanDeviceLost(stderr)) {
 		return true
 	}
-	l := strings.ToLower(stderr)
+	// A run past the end of the picture says this, and it is no filter's fault.
+	l := strings.ReplaceAll(strings.ToLower(stderr), "no filtered frames for output stream", "")
 	enc, _ := videoEncoder(spec.Decision.VideoCodec, spec.Accel, spec.Features)
 	for _, k := range []string{strings.ToLower(enc), "encoder", "hwaccel", "hwupload", "hw_frames", "hardware",
 		"device", "vaapi", "cuda", "nvenc", "qsv", "videotoolbox", "amf", "d3d11", "dxva2", "scale_vt", "tonemap_vaapi", "tonemap_d3d11", "impossible to convert",

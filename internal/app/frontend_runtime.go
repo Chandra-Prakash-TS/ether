@@ -525,7 +525,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 			return a.catalog.NextBrowseBoundary(ctx, now, a.cfg.Read().Availability, hasPluginItems, revision)
 		}, ObserveLineupBuild: func(ctx context.Context, build func(context.Context) error) error {
 			return a.perf.observeLineupBuild(ctx, build)
-		}, PageFreshness: pageFreshness, BeginPageBuild: a.beginPageBuild, StrictViewer: a.liveTitlesRestricted, RecommendationRevision: a.recommendationRevision, CollectionRevision: func(ctx context.Context) (string, error) {
+		}, PageFreshness: pageFreshness, BeginPageBuild: a.beginPageBuild, StrictViewer: a.liveTitlesRestricted, SavedPageInputs: a.savedPageInputs, SavedPageTitles: a.savedPageTitles, RatingsSince: a.ratingsSince, RatedAbove: a.ratedAbove, ShownRows: a.shownRows, RecommendationRevision: a.recommendationRevision, CollectionRevision: func(ctx context.Context) (string, error) {
 			if a.collections == nil {
 				return "", nil
 			}
@@ -565,6 +565,7 @@ func newFrontendRuntime(a *App, cfg config.Config) (*frontendRuntime, error) {
 	r.control.listeners.sqliteBulkAdmission = a.sqliteBulkAdmission
 	r.control.listeners.sqliteBulkRender = a.sqliteBulkRender
 	r.control.listeners.sqliteReadGate = a.sqliteReadGate
+	r.control.listeners.pageBuilds = &a.pageBuilds
 	r.control.listeners.trustedProxies = a.trustedProxyPrefixes
 	r.control.listeners.discovery = newSharedDiscovery(r.ctx)
 	if a.opts.fixtureListenPacket != nil {
@@ -1076,6 +1077,7 @@ func (a *App) browseFreshness() frontend.PageFreshness {
 	}
 	if a.cfg != nil {
 		f.Config = a.cfg.Generation()
+		f.HomeLook, f.HomeLimits = a.homeSettings(f.Config)
 	}
 	if a.state != nil {
 		f.Watch = a.state.Generation()

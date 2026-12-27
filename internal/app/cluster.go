@@ -524,7 +524,7 @@ func (a *App) removeOfflineNodeHandler() http.Handler {
 // clusterLoginLock serialises indexer-site logins across nodes, so one
 // node logs in while the others wait and then reuse the shared session.
 func (a *App) clusterLoginLock(ctx context.Context, key string) (func(), error) {
-	unlock, err := store.SessionLock(ctx, a.db, "cardigann-login:"+key)
+	unlock, err := store.PersonSessionLock(ctx, a.db, "cardigann-login:"+key)
 	if err != nil {
 		return nil, err
 	}

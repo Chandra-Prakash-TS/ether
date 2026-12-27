@@ -492,6 +492,7 @@ func (s *httpSession) ensureAudioSpoolLocked() (*audioSpool, error) {
 		if copyErr == nil && !overflow {
 			copyErr = proc.Err()
 		}
+		inputMissed(s.req.InputLease)
 		if copyErr != nil || (!overflow && written == 0) {
 			// Serialize detaching the failed spool with opening it for a
 			// request. Existing readers keep their own handles and see the error.
@@ -622,6 +623,10 @@ func (s *httpSession) serveAudioSpool(w http.ResponseWriter, r *http.Request) bo
 		}
 	}
 }
+
+// httpHeaderBytes is more than the header of a converted file, and less than a picture:
+// eight packets of MPEG-TS, or what comes before the first Matroska cluster.
+const httpHeaderBytes = 8 * 188
 
 func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Each path records pacing after its own request snapshot, where it
@@ -869,7 +874,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			work[0].finish()
 		}()
 		stopCancel := context.AfterFunc(r.Context(), func() { _ = pr.CloseWithError(r.Context().Err()); proc.Stop() })
-		var started atomic.Bool
+		var over atomic.Bool // the wait for the first output
 		var timer *time.Timer
 		var guardDone <-chan string
 		var input io.Reader = pr
@@ -877,21 +882,42 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if hwDecode {
 			reader := &decodePipeReader{PipeReader: pr}
 			input = reader
-			guardDone = watchHTTPDecode(proc, reader, corruption, trackDecodeInput(spec.Input, lease), timeout, stderr)
+			guardDone = watchHTTPDecode(proc, reader, corruption, trackDecodeInput(spec.Input, lease), lease, timeout, stderr)
 		} else if timeout > 0 {
-			timer = time.AfterFunc(timeout, func() {
-				if !started.Load() {
-					coolDownHardwareProcess(proc)
-					_ = pr.CloseWithError(errors.New("transcode: HTTP startup stalled"))
-					proc.Stop()
+			first, step := make(chan struct{}), min(time.Second, timeout)
+			clock := inputClock{lease: lease, from: time.Now()}
+			timer = time.AfterFunc(step, func() {
+				<-first // timer is set
+				if over.Load() {
+					return
 				}
+				if clock.since(time.Now()) < timeout {
+					timer.Reset(step)
+					return
+				}
+				if !inputGone(lease) {
+					coolDownHardwareProcess(proc)
+				}
+				_ = pr.CloseWithError(errors.New("transcode: HTTP startup stalled"))
+				proc.Stop()
 			})
+			close(first)
 		}
 		buf := make([]byte, 32*1024)
 		n, readErr := input.Read(buf)
-		if n > 0 {
-			started.Store(true)
+		// A converter can write the file's header and die on the first picture.
+		// Once that has gone out there is no second try.
+		for encoding && n <= httpHeaderBytes && readErr == nil {
+			var more int
+			more, readErr = input.Read(buf[n:])
+			n += more
 		}
+		if encoding && n > 0 && n <= httpHeaderBytes && readErr != nil {
+			if <-proc.Done(); proc.Err() != nil {
+				n = 0
+			}
+		}
+		over.Store(true)
 		if timer != nil {
 			timer.Stop()
 		}
@@ -912,7 +938,8 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					s.mu.Unlock()
 				},
 			}
-			if spec.usesHW() {
+			// Only Matroska can be cut between two whole clusters when a card fails.
+			if spec.usesHW() && httpContentType(spec.Info, spec.Decision) == "video/x-matroska" {
 				copyErr = copyHTTPMatroska(fw, io.MultiReader(bytes.NewReader(buf[:n]), input))
 			} else {
 				_, copyErr = fw.Write(buf[:n])
@@ -944,6 +971,9 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		procErr := proc.Err()
+		if r.Context().Err() == nil && !clientWriteFailed {
+			inputMissed(lease)
+		}
 		s.mu.Lock()
 		current := !s.closed && s.requestSeq == seq
 		streamFailed := current && r.Context().Err() == nil && !clientWriteFailed && (procErr != nil || copyErr != nil)
@@ -987,6 +1017,10 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.log.Warn("progressive hardware decode failed; retrying with software decode", "hwaccel", spec.Accel.Name)
 		} else if hardwareFailed {
 			s.gpuFailover.rejectFor(s.m, spec.Accel, "hardware video processing failed")
+		} else if streamFailed && procErr != nil && n == 0 && hwDecode && attempt > 0 && !inputGone(lease) {
+			// Twice for a reason that nobody knows: the processor decodes.
+			s.softwareDecode = true
+			hardwareFailed = true
 		}
 		s.lastAccess = s.m.now()
 		if s.proc == proc {

@@ -114,6 +114,8 @@ type generation struct {
 	deadRead               atomic.Pointer[sourceRead] // most recent hard stall
 	deadReadAttempt        atomic.Pointer[sourceRead] // most recent attempted recovery
 	backgroundFailover     atomic.Bool                // at most one recovery worker for this source
+	refusalLooked          atomic.Int64               // when another copy was looked for because of a refusal
+	refusal                refusal                    // guarded by mu
 	badReadMarked          atomic.Bool                // record permanent read failure once per source
 	originalRejected       bool                       // guarded by the failover semaphore
 	admissionIndexExtended bool                       // guarded by mu; Android Matroska uses the shared longer window
@@ -303,6 +305,7 @@ type session struct {
 	trials               *debrid.PlayTrials
 	rawTicket            bool // accounting for a raw ticket response that owns its own reader
 	adapterReported      bool
+	silentCopies         []string // left out of this start because their server still sends nothing; guarded by mu
 	adapterDeviceName    string
 	adapterDuration      time.Duration
 	rawTicketDuration    time.Duration
@@ -516,6 +519,7 @@ type session struct {
 	deliverySlowChecks slowSpeedChecks
 	speed              speedTracker
 	clientWrites       speedTracker
+	deliveryTimes      deliveryTimes // for the log
 	delivery           deliveryTracker
 	genSince           time.Time     // when the current generation started serving
 	graceUntil         time.Time     // slow-source checks are ignored before this

@@ -49,14 +49,18 @@ import (
 // Deps are the components playback orchestrates. Resolver, Engine,
 // Transcoder, Catalog and SelectProfile are required.
 type Deps struct {
-	QueueVideoLoudness     func(core.VideoLoudnessInput)
 	AwaitingDigitalRelease func(context.Context, core.Title) bool
 	OpenResolution         func(context.Context, *core.Resolution) (core.MediaSource, error)
 	CheckResolution        func(context.Context, *core.Resolution) error
 	AugmentMedia           func(context.Context, *core.Title, *core.User, *core.Resolution, core.MediaSource, *core.MediaInfo) // synchronous enrichment before publishing a generation
-	OnDetailTracks         func(*core.Title, *core.User, core.ClientCaps, core.Release, core.MediaInfo)
+	// OnUpNext reports the file of what begins after this, while this still plays.
+	OnUpNext       func(core.RatingKey, core.MediaInfo)
+	OnDetailTracks func(*core.Title, *core.User, core.ClientCaps, core.Release, core.MediaInfo)
 	// OnPlayTracks reports the file of a Plex Play as soon as its tracks are known.
 	OnPlayTracks func(*core.Title, *core.User, core.ClientCaps, core.Release, core.MediaInfo)
+	// OnPageMeasured runs when the file behind a title's open page has been
+	// measured, so that the page can show it.
+	OnPageMeasured func(*core.Title, *core.User, core.ClientCaps)
 	// NativeProbe, when set, reads stream parameters straight from the
 	// source's container headers before falling back to Transcoder.Probe.
 	// It must return an error unless every decision-relevant field is
@@ -254,6 +258,9 @@ type Options struct {
 	// DeliveryOutboundPolicy supplies the live routing policy for redirect
 	// decisions (defaults to egress.Current).
 	DeliveryOutboundPolicy func() egress.Policy
+	// DirectReadBudget is how long a read of the original file may bring nothing
+	// from a source that can try again (default 25s).
+	DirectReadBudget time.Duration
 	// Now is the clock (tests).
 	Now func() time.Time
 }
@@ -279,6 +286,7 @@ func (o *Options) defaults() {
 	def(&o.IndexTimeout, 60*time.Second)
 	def(&o.SpeedCheckInterval, 2*time.Second)
 	def(&o.SpeedGrace, 20*time.Second)
+	def(&o.DirectReadBudget, 25*time.Second)
 	if o.SpeedThreshold <= 0 {
 		o.SpeedThreshold = 0.8
 	}
@@ -322,6 +330,7 @@ type Manager struct {
 	stalledMu         sync.Mutex
 	stalledRanges     map[stalledReleaseKey]map[stalledFileRange]uint64
 	stalledVersion    uint64
+	stalledChecked    map[stalledReleaseKey]time.Time // last check that got no answer
 	subtitleScheduled map[string]bool
 	subtitleRunning   bool
 	channelWarmActive int
@@ -383,6 +392,10 @@ type Manager struct {
 	warm           map[identity]*warmEntry
 	warmRequests   map[warmBudgetKey][]time.Time
 	warmFocus      *lru.Cache[warmViewerDevice, warmForegroundFocus]
+	allowances     map[core.RatingKey]titleAllowance // mu
+	pagesAsked     map[int64][]time.Time             // by viewer; mu
+	pageSlots      chan struct{}                     // pages that may ask an indexer at once
+	pageHold       time.Duration                     // tests; 0 is onDemandWarmHold
 	warmPlayProbes map[identity]int
 	warmMisses     map[identity]time.Time // warm-ups that ended without a source (warmMissTTL)
 
@@ -402,6 +415,7 @@ type Manager struct {
 	namesakeEpisodes    *lru.Cache[core.RatingKey, namesakeEpisodeAnswer]   // cached same-name episode runtimes (namesake.go)
 	confirmedEpisodes   *lru.Cache[core.RatingKey, confirmedEpisodeRuntime] // episodes whose catalogue length another copy confirmed (namesake.go)
 	probedRuntimes      map[core.RatingKey]probedRuntime                    // probed runtimes overriding stale metadata (namesake.go)
+	encoderSilence      time.Duration                                       // maxEncoderSilence, shorter in tests
 	episodeRuntimes     map[core.RatingKey]episodeRuntimeObservation
 
 	pinReconcileMu sync.Mutex // serializes reconciliation through resume and payload cleanup
@@ -645,18 +659,19 @@ func New(deps Deps, cfg config.Config, opts Options) (*Manager, error) {
 		deps.HLSLookup = func(id string) (core.HLSSession, bool) { return tr.Session(id) }
 	}
 	m := &Manager{
-		deps:     deps,
-		opts:     opts,
-		log:      deps.Logger.With("component", "playback"),
-		now:      opts.Now,
-		cfg:      cfg,
-		sessions: map[string]*session{},
-		byIdent:  map[identity]*session{},
-		tokens:   map[string]*generation{},
-		flights:  map[flightKey]*flight{},
-		pending:  map[int64]int{},
-		lastCaps: map[int64]core.ClientCaps{},
-		warm:     map[identity]*warmEntry{}, warmRequests: map[warmBudgetKey][]time.Time{}, warmMisses: map[identity]time.Time{},
+		deps:      deps,
+		opts:      opts,
+		log:       deps.Logger.With("component", "playback"),
+		now:       opts.Now,
+		cfg:       cfg,
+		sessions:  map[string]*session{},
+		byIdent:   map[identity]*session{},
+		tokens:    map[string]*generation{},
+		flights:   map[flightKey]*flight{},
+		pending:   map[int64]int{},
+		pageSlots: make(chan struct{}, 2),
+		lastCaps:  map[int64]core.ClientCaps{},
+		warm:      map[identity]*warmEntry{}, warmRequests: map[warmBudgetKey][]time.Time{}, warmMisses: map[identity]time.Time{},
 		livePins:         map[string]int{},
 		progressPins:     map[string]bool{},
 		pinKick:          make(chan struct{}, 1),
@@ -2113,6 +2128,13 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 				"prepare_to_resolve_ms", openStart.Sub(prepareAt).Milliseconds())
 		}
 		g, err = m.selectInitial(allowStagedHealth(ctx, s), s, profile, admit)
+		if m.takeSilentCopies(ctx, s, err) || m.pressAgain(ctx, s, openStart, err) {
+			if releaseClaim != nil {
+				releaseClaim() // of a copy admitted in the first round, if any
+			}
+			releaseClaim = func() {}
+			g, err = m.selectInitial(allowStagedHealth(ctx, s), s, profile, admit)
+		}
 	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {
 		var relID string
@@ -3163,6 +3185,9 @@ func (m *Manager) finishSessionStop(ctx context.Context, s *session, g *generati
 	}
 	if stopEv, ok := timelineStopEvent(s, m.now()); ok {
 		m.recordTimelineContext(ctx, s, stopEv)
+	}
+	if g != nil {
+		m.tellSourceGone(s, g)
 	}
 	if !s.discPrewarm {
 		m.emitEventContext(ctx, "stop", s, nil)

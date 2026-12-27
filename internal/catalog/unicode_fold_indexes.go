@@ -172,6 +172,7 @@ func init() {
 	store.Register("catalog_unicode_fold", 1, "SELECT 1;")
 	store.RegisterDialect("catalog_unicode_fold", 1, store.Postgres, "SELECT 1;")
 	store.RegisterSQLiteApply("catalog_unicode_fold", 1, applyCatalogUnicodeFoldSQLite)
+	store.RegisterOnlinePlace("catalog_unicode_fold", store.OnlineLate)
 	store.Register("catalog_unicode_fold", 3, "")
 	store.RegisterSQLiteChunks("catalog_unicode_fold", 3, migrateUnicodeFoldPage)
 	var legacy, folds strings.Builder

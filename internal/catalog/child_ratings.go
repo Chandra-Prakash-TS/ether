@@ -65,6 +65,7 @@ const (
 
 func init() {
 	store.RegisterAfter(childRatingComponent, "catalog")
+	store.RegisterOnlinePlace(childRatingComponent, store.OnlineSoon)
 	store.Register(childRatingComponent, childRatingVersion, "")
 	store.RegisterAfterVersion(ratingScaleComponent, ratingScaleV3, childRatingComponent, childRatingVersion)
 	store.Register(ratingScaleComponent, ratingScaleV3, `CREATE INDEX IF NOT EXISTS `+ratingScaleV3DriftIndex+

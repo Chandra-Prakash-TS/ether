@@ -317,7 +317,6 @@ type AudioProcessing struct {
 	PlexBoostDialog *bool
 	Loudness        *bool
 	VolumePercent   int
-	Measurement     *Loudness
 }
 
 // RequestsFilters reports an explicit request to process the audio.
@@ -361,8 +360,8 @@ type DecideOptions struct {
 
 	DirectPlay   bool // client allows direct play
 	DirectStream bool // client allows remux
-	// PreferHLSCopyContainer selects an explicitly requested HLS container
-	// over direct play when both video and audio can be copied.
+	// PreferHLSCopyContainer is the HLS container an app names for a film that has to be
+	// repackaged. It is no reason to repackage one.
 	PreferHLSCopyContainer string `json:",omitempty"`
 	// ServerHLS records when Ether chooses HLS instead of the allowed original delivery.
 	ServerHLS       bool            `json:",omitempty"`
@@ -787,6 +786,9 @@ type PlayExperience struct {
 	StartFailure string `json:"startFailure,omitempty"`
 	// StartupStalled records playing reports that stayed at the starting position.
 	StartupStalled bool `json:"startupStalled,omitempty"`
+	// PositionTold is set once the app has told where it is while it plays. Some
+	// only say that they begin and stop, or nothing at all.
+	PositionTold bool `json:"positionTold,omitempty"`
 	// BufferEvents counts mid-play stalls after the first picture; Buffering
 	// is their total length (startup excluded).
 	BufferEvents int           `json:"bufferEvents"`

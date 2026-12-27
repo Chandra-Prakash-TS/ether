@@ -64,11 +64,18 @@ func (c *Catalog) upsertSummaryBatch(ctx context.Context, titles []core.Title, b
 		})
 		if err == nil {
 			c.writeGen.Add(1)
+			c.noteSlowTitle(ctx, titles[start:end])
 			c.publishSourceAliases(ctx, aliases, titles[start:end])
 		}
 		return err
 	}
-	return c.writeSummaryChunks(ctx, len(titles), write)
+	return c.writeSummaryChunks(ctx, len(titles), func(ctx context.Context, start, end int) {
+		ahead := make([]savedTitle, 0, end-start)
+		for _, t := range titles[start:end] {
+			ahead = append(ahead, savedAs(t))
+		}
+		c.readTitlesAhead(ctx, ahead)
+	}, write)
 }
 
 func limitTitles(items []core.Title, limit int) []core.Title {
@@ -147,7 +154,9 @@ func (c *Catalog) reloadSummariesIndividually(ctx context.Context, titles []core
 func (c *Catalog) reloadSearchRows(ctx context.Context, titles []core.Title) []core.Title {
 	byKey := make(map[core.RatingKey]core.Title, len(titles))
 	const batch = 200
-	for chunk := range store.Chunks(titles, batch) {
+	notStored := c.notStored(ctx, titleKeys(titles))
+	stored := slices.DeleteFunc(slices.Clone(titles), func(t core.Title) bool { return notStored(t.Key) })
+	for chunk := range store.Chunks(stored, batch) {
 		part := chunk
 		args := make([]any, len(part))
 		for i := range part {
@@ -311,7 +320,7 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 	tmdbLookupStarted := false
 	awaitedTMDB := false
 	externalID, personID := false, false
-	rankedRoots := false
+	rankedRoots, joinedSearch := false, false
 	finish := func(items []core.Title) ([]core.Title, error) {
 		defer core.MeasureSearch(ctx, "catalog_finish")()
 		doneVisibility := core.MeasureSearch(ctx, "catalog_policy")
@@ -365,7 +374,10 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			}
 		}
 		if !personID {
-			if !rankedRoots {
+			// As the stored search does: what the viewer has watched moves a
+			// title only in a search for several titles at once. In any other
+			// it put a watched sequel before the film the viewer had typed.
+			if joinedSearch {
 				applySearchAffinity(ctx, items)
 			}
 		} else if PersonSearchCandidatesRequested(ctx) {
@@ -562,7 +574,8 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 		if err != nil {
 			return nil, err
 		}
-		picker = ready
+		// Whoever picks a title asks once, and has to hear of every one there is.
+		picker = ready && !c.searchFileInPart()
 	}
 	if picker {
 		waitSearchLoads(ctx, nil, c.startTailLoad())
@@ -614,7 +627,9 @@ func (c *Catalog) searchTitlesOpts(ctx, coldCtx context.Context, query string, t
 			// same name cannot crowd out a different requested title.
 			pageLimit := limit
 			limit = len(out)
+			joinedSearch = true
 			joined, err := finish(out)
+			joinedSearch = false
 			limit = pageLimit
 			if err != nil {
 				return nil, err
@@ -1860,7 +1875,7 @@ func (c *Catalog) collection(ctx context.Context, tmdbCollection int64) (string,
 		if name == "" {
 			name = items[0].CollectionName
 		}
-		return name, c.releasedTitles(ctx, items), nil
+		return name, c.seriesTitles(ctx, items), nil
 	}
 	if c.TMDBConfigured() {
 		if !core.LocalResponse(ctx) {
@@ -1912,7 +1927,7 @@ func (c *Catalog) fetchCollection(ctx context.Context, tmdbCollection int64, bac
 		_ = c.hydrate(ctx, fmt.Sprintf("collection-refresh:%d", tmdbCollection), 0, save)
 	}
 	out := c.reloadSummaries(ctx, items)
-	return d.Name, c.releasedTitles(ctx, out), nil
+	return d.Name, c.seriesTitles(ctx, out), nil
 }
 
 func isNotFound(err error) bool {

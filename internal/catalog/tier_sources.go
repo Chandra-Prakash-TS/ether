@@ -204,7 +204,6 @@ var tierTouchSources = []touchSource{
 var tierUntouchedTables = []string{
 	"catalog_title_short_", "catalog_alt_short_", "catalog_short_bootstrap", // Derived short-search index and repair state.
 	"catalog_person_search_fold", // Unicode mapping, independent of titles.
-	"catalog_person_title_rank",  // Derived from titles and credits by triggers.
 	"arr_downloaded_",            // Rebuilt from arr_titles, which already pins the parent keys.
 	// Pending favourite-episode alert totals carry their own show and episode
 	// text, so delivering them never reads the catalogue row.
@@ -239,7 +238,7 @@ var tierUntouchedTables = []string{
 	// Per-viewer counters track changes to watchlist_items, which holds the title keys.
 	"watchlist_revisions",
 	"watchlist_home_items", // Home saved-title projection maintained by watchlist_items triggers, which already keep the title keys.
-	"loudness_",            // Measured loudness, rebuilt on the next play-through.
+	"loudness_",            // Measured loudness is an extra; no title is kept for it.
 	"personalize_meta",     // One-time migration markers, no titles.
 	// Revision and sequencing rows scoped to a viewer, or aggregated globally.
 	"favorites_kind_revisions", "watchlist_snapshot_order", "personalize_ranker_outcomes",
@@ -407,6 +406,7 @@ var tierUntouchedTables = []string{
 	// repeats its rating keys, so it does not independently pin titles.
 	"stats_report_viewer_hours", "stats_report_title_hours", "stats_report_breakdown_minutes",
 	"stats_report_edges", "stats_report_edge_hours", "stats_source_play_hours",
+	"stats_report_fill",         // The watermark row of their fill; no title references.
 	"stats_history_labels",      // Activity search labels are derived from stats_plays, which already pins titles.
 	"stats_history_labels_fill", // The label backfill's watermark row; no title references.
 	"stats_live_home",           // Live watch totals keyed by channel ID.

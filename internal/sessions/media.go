@@ -230,6 +230,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 		if !s.opts.DirectPlay && !s.opts.DirectStream {
 			return "", core.ErrNotAvailable
 		}
+		if err := b.restoreRuntimePin(ctx, s); err != nil {
+			return "", err
+		}
 		if b.deps.Transcoder != nil {
 			if s.public.Protocol == "vela" && !s.live {
 				b.rememberVelaMediaGeneration(id)
@@ -866,6 +869,22 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 			}
 		}
 	}
+	if !distributed && !ownsDistributed(remote, id) {
+		// A change that can't be converted (a subtitle in the picture, another
+		// quality) must not end the film that runs.
+		if admission, ok := b.deps.Transcoder.(interface {
+			AdmitReplacement(context.Context, core.HLSRequest) error
+		}); ok {
+			if running, ok := b.deps.Transcoder.Session(id); ok && running != nil && !core.OutputStopped(running) {
+				if err := admission.AdmitReplacement(ctx, request); err != nil {
+					if b.deps.Logger != nil {
+						b.deps.Logger.Info("a change was refused; the stream goes on as it was", "session", id, "protocol", string(s.public.Protocol), "err", err)
+					}
+					return "", capacityError(err)
+				}
+			}
+		}
+	}
 	// The encoder registry has a gap between stopping an HLS producer and
 	// installing its replacement. Requests from the outgoing playlist can
 	// arrive during this gap, even though the public media grant stays valid.
@@ -1120,6 +1139,9 @@ func (b *Broker) StartStream(ctx context.Context, a frontend.SessionAccess, id s
 	b.mu.Unlock()
 	if !req.PrepareOnly || s.format != frontend.StreamDirect {
 		b.recordPlaybackDecision(ctx, s.playID, dec, openingDecision)
+	}
+	if !req.PrepareOnly {
+		b.releaseRuntimePin(s)
 	}
 	if b.deliveryWrites != nil {
 		b.queueDeliveryAuthority(s, ps)
@@ -2066,7 +2088,8 @@ func (b *Broker) serveMediaAt(protocol frontend.Protocol, access *frontend.Sessi
 					return
 				}
 			}
-			w, finish := trackMedia()
+			core.SetMediaPaced(w, false)
+			w, finish := frontend.TrackEncodedStream(w, r, b.Playback(), s.playID)
 			defer finish()
 			httpSess.ServeHTTP(w, r)
 			return

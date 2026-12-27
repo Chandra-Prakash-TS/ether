@@ -1807,6 +1807,9 @@ func chooseFile(files []File, target *core.ReleaseTarget, allowUnnumbered bool) 
 			if releaseparse.EpisodeMatches(baseInfo, cand.Season, cand.Episode) ||
 				(len(baseInfo.Episodes) == 0 && (len(videos) == 1 || len(fullInfo.Episodes) == 1) && releaseparse.EpisodeMatches(fullInfo, cand.Season, cand.Episode)) ||
 				(cand.Season > 0 && len(baseInfo.Episodes) == 0 && len(baseInfo.AbsoluteEpisodes) == 0 && releaseparse.EpisodeMatchesAirDateString(baseInfo, target.AirDate)) {
+				if len(videos) > 1 && onlyAnotherShow(videos, target) {
+					return File{}, fmt.Errorf("debrid: S%02dE%02d in the torrent belongs to another show (%s): %w", target.Season, target.Episode, torrentFileSummary(files), core.ErrWrongContent)
+				}
 				return ownShowFile(f, videos, target, cand, func(o File) bool {
 					return stereo[o.Path] == stereo[f.Path] && sizeGate.Accept(o.Path, o.Size)
 				}), nil
@@ -2062,13 +2065,14 @@ func fileIdentityMatches(f File, target *core.ReleaseTarget) bool {
 	full := strings.NewReplacer("/", " ", "\\", " ").Replace(f.Path)
 	info := releaseparse.Parse(full)
 	year := releaseparse.EpisodeSeriesYear(full, info.Year)
+	aired, _ := time.Parse(time.DateOnly, target.AirDate)
 	if target.BroadcastDate != "" {
 		baseInfo := releaseparse.Parse(path.Base(strings.ReplaceAll(f.Path, "\\", "/")))
 		if matches, dated := releaseparse.BroadcastFileMatch(baseInfo, target); dated {
-			return matches && releaseparse.SeriesYearMatches(year, target.ShowYear)
+			return matches && releaseparse.EpisodeYearMatches(year, target.ShowYear, aired.Year())
 		}
 	}
-	return releaseparse.SeriesYearMatches(year, target.ShowYear) && (target.Season == 0 || year != 0 || idMatch || releaseparse.EpisodeTitleMatches(path.Base(strings.ReplaceAll(f.Path, "\\", "/")), target.EpisodeTitle))
+	return releaseparse.EpisodeYearMatches(year, target.ShowYear, aired.Year()) && (target.Season == 0 || year != 0 || idMatch || releaseparse.EpisodeTitleMatches(path.Base(strings.ReplaceAll(f.Path, "\\", "/")), target.EpisodeTitle))
 }
 
 func targetEpisodeCandidates(target *core.ReleaseTarget) []core.EpisodeNumber {

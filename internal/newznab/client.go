@@ -1876,8 +1876,8 @@ func recordHTTPStatus(ctx context.Context, status int) {
 // "joined in-flight request", "reused fresh result" or "own request".
 func (c *Client) flightLog(kind string) func(string, ...any) {
 	return func(msg string, attrs ...any) {
-		// A fingerprint tells sources apart without naming them.
-		c.logger().Info("indexer "+kind+" "+msg, append([]any{"indexer", logredact.Fingerprint(c.indexerID())}, attrs...)...)
+		// A reference tells sources apart without naming them.
+		c.logger().Info("indexer "+kind+" "+msg, append([]any{"indexer", logredact.IndexerRef(c.indexerID())}, attrs...)...)
 	}
 }
 
@@ -3222,7 +3222,7 @@ func (c *Client) fetchNZBReporting(ctx context.Context, r core.Release) ([]byte,
 		return nil, false, err
 	}
 	defer vault.Hold(c.vault, c.nzbHoldIDs(r)...)()
-	if core.WarmingUsesKnownSources(ctx) && !core.NextEpisodeDownload(ctx) {
+	if core.WarmingUsesKnownSources(ctx) && !core.PreparationDownload(ctx) {
 		body, err := c.keptNZB(ctx, r)
 		if body != nil {
 			c.emit(Event{Kind: "cache", Purpose: usagePurpose(ctx), Success: true, Cached: true})
@@ -3444,7 +3444,7 @@ func (c *Client) joinNZBFlight(ctx context.Context, id string, r core.Release) (
 // recordedFetchNZB is fetchNZB with its download record: a download that
 // reached the indexer is recorded after the bytes are in hand.
 func (c *Client) recordedFetchNZB(ctx context.Context, r core.Release) ([]byte, bool, error) {
-	settle, err := takeNextEpisodeDownload(ctx)
+	settle, err := takePreparationDownload(ctx)
 	if err != nil {
 		return nil, false, err
 	}
@@ -3455,13 +3455,13 @@ func (c *Client) recordedFetchNZB(ctx context.Context, r core.Release) ([]byte, 
 	return body, reserved, err
 }
 
-// takeNextEpisodeDownload claims the one download of a next-episode
-// preparation. settle gives it back when the indexer was never asked, so a
+// takePreparationDownload claims the one download of a title's preparation.
+// settle gives it back when the indexer was never asked, so a
 // source at its limit does not use it up. Other work is not limited here.
-func takeNextEpisodeDownload(ctx context.Context) (settle func(reserved bool, err error), _ error) {
-	a := core.NextEpisodeAllowanceFrom(ctx)
-	if a == nil {
-		return func(bool, error) {}, nil
+func takePreparationDownload(ctx context.Context) (settle func(reserved bool, err error), _ error) {
+	a := core.PreparationAllowanceFrom(ctx)
+	if a == nil || core.SpeculativePromoted(ctx) || core.ExplicitPlay(ctx) {
+		return func(bool, error) {}, nil // a Play took the work over
 	}
 	if !a.TakeDownload() {
 		return nil, core.ErrForegroundOnly
@@ -4183,6 +4183,10 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 				return nil, nil
 			}
 		}
+		if errors.Is(err, vault.ErrPayloadMissing) {
+			noteEvictedRefetch(ctx) // no server has its file any more
+			return nil, nil
+		}
 		return body, err
 	}
 	if documentID := c.pluginSearchNZBIdentity(r); documentID != "" {
@@ -4210,7 +4214,7 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 		}
 	}
 	if isPluginNZB(ctx) && !isPluginSearchNZB(r) && strings.HasPrefix(r.ContentID, nzb.ContentIDPrefix) {
-		if body, err := read(vault.Key(r.ContentID)); !errors.Is(err, vault.ErrNotFound) {
+		if body, err := read(vault.Key(r.ContentID)); !errors.Is(err, vault.ErrNotFound) && !errors.Is(err, vault.ErrPayloadMissing) {
 			return body, err
 		}
 	}
@@ -4225,6 +4229,10 @@ func (c *Client) keptNZB(ctx context.Context, r core.Release) ([]byte, error) {
 				if _, stillKept, lookupErr := names.ByNZBName(ctx, r.Name, r.Size); !stillKept && lookupErr == nil {
 					return nil, nil
 				}
+			}
+			if errors.Is(err, vault.ErrPayloadMissing) {
+				noteEvictedRefetch(ctx)
+				return nil, nil
 			}
 			return body, err
 		}

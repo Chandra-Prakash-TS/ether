@@ -261,8 +261,13 @@ func (s *Service) retainDetailMenu(req core.ResolveRequest, previous, next []cor
 		return v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix)
 	}) {
 		// Keep the prior menu only while its concrete sources remain eligible.
+		// An empty row stood for a copy that the search could still find. It goes
+		// once the new menu lists it no longer.
 		available := slices.DeleteFunc(cloneDetailVariants(previous), func(v core.ReleaseVariant) bool {
-			return (v.Release.ID != v.ID || v.EditionSlot) && s.VersionSourceUnavailable(req.Title.Key, v.Release)
+			if v.Release.ID == v.ID && !v.EditionSlot {
+				return !v.Auto && len(next) > 0 && !slices.ContainsFunc(next, func(n core.ReleaseVariant) bool { return n.ID == v.ID })
+			}
+			return s.VersionSourceUnavailable(req.Title.Key, v.Release)
 		})
 		if len(available) > len(next) && available[0].Auto {
 			mobile := req.Client.Protocol == "plex" && clientreg.AndroidMobile(req.Client)

@@ -132,6 +132,7 @@ func (m *Manager) applyPlaybackProgressWithAction(sessions []*session, watching 
 				s.exp.plexStartUncertain = true
 			}
 			s.exp.earlyPlaying = s.caps.Protocol == "plex"
+			s.exp.told = s.exp.told || !started && state != "stopped"
 			s.exp.observe(now, !s.caps.InferBuffering && s.caps.Protocol != "jellyfin", newPos, state)
 		}
 		s.observeViewing(now, newPos, state, s == watching)
@@ -166,9 +167,6 @@ func (m *Manager) applyPlaybackProgressWithAction(sessions []*session, watching 
 		s.mu.Unlock()
 		if redirectGen != nil {
 			m.recordDeliveredRelease(context.Background(), s, redirectGen)
-		}
-		if s == watching && prevState == "playing" && newPos > prevPos && (state == "playing" || state == "stopped") {
-			m.queueVideoLoudness(s, prevPos, newPos)
 		}
 		m.observeViewerVersionChoice(s, newPos, state, prevState)
 		m.observeProgressDomainEvents(s, prevState, prevPausedAt, prevPos, prevProgressAt, state, newPos, now)

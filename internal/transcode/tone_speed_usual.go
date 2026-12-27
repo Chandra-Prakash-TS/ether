@@ -3,6 +3,8 @@ package transcode
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/hoststat"
@@ -18,6 +20,10 @@ type usualSpeeds struct {
 	waited  int    // passes spent waiting for the processor
 	waits   string // the reason in the log
 	rests   map[vaapiSpeedKey]usualRest
+	synced  bool // the first catalogue sync was seen running
+	// beside holds the speeds measured beside that sync. They are enough for a first
+	// film, but too low for the number of films: they are measured once more after it.
+	beside map[vaapiSpeedKey]bool
 }
 
 // usualRest puts off a speed that could not be measured, longer each time.
@@ -54,8 +60,14 @@ func (c *vaapiSpeedCache) wantUsual() {
 
 // nextUsual is the next of these speeds to measure, if one is missing.
 func (c *vaapiSpeedCache) nextUsual() (vaapiSpeedKey, bool) {
+	syncing := c.firstSyncRuns()
 	c.mu.Lock()
+	if c.usual.synced && !syncing {
+		clear(c.usual.rests) // it was in the way; now an answer counts
+	}
+	c.usual.synced = syncing
 	keys, running := c.usual.keys, c.usual.running
+	beside := maps.Clone(c.usual.beside)
 	c.mu.Unlock()
 	if running {
 		return vaapiSpeedKey{}, false
@@ -63,7 +75,7 @@ func (c *vaapiSpeedCache) nextUsual() (vaapiSpeedKey, bool) {
 	for _, key := range keys {
 		for larger := true; larger; {
 			result, ok := c.measured(key)
-			if !ok {
+			if !ok || beside[key] && !syncing {
 				c.mu.Lock()
 				entry, rest := c.runs[key], c.usual.rests[key]
 				c.mu.Unlock()
@@ -87,13 +99,31 @@ func (e *vaapiSpeedEntry) finished() bool {
 	}
 }
 
+// firstSyncRuns reports a new server's first catalogue sync. The measurement does not
+// wait for it: it can take an hour, and the first film comes sooner. It counts as other
+// work that holds the processor: only a sufficient speed counts, and only until the
+// sync has ended.
+func (c *vaapiSpeedCache) firstSyncRuns() bool {
+	return c.m.opts.firstSync != nil && c.m.opts.firstSync()
+}
+
+// measuredBesideLocked has a speed measured once more when the first catalogue sync has
+// ended, also one that a film asked for.
+func (c *vaapiSpeedCache) measuredBesideLocked(key vaapiSpeedKey) {
+	if c.usual.beside == nil {
+		c.usual.beside = make(map[vaapiSpeedKey]bool)
+	}
+	c.usual.beside[key] = true
+	if !slices.Contains(c.usual.keys, key) {
+		c.usual.keys = append(c.usual.keys, key)
+	}
+}
+
 // usualWaitsFor says why a measurement that nobody waits for may not begin now.
 func (c *vaapiSpeedCache) usualWaitsFor() string {
 	switch m := c.m; {
 	case !m.channelCheckAllowed():
 		return "the database is being updated"
-	case m.opts.firstSync != nil && m.opts.firstSync():
-		return "the first catalogue sync runs"
 	case hoststat.OptionalMemoryLimit() < usualMemory:
 		return "Ether may not use enough memory"
 	}
@@ -128,7 +158,7 @@ func (c *vaapiSpeedCache) checkUsual() {
 		c.usualWaits(reason)
 		return
 	}
-	if c.m.busyForCheck() {
+	if c.m.busyForCheck() && !c.firstSyncRuns() {
 		c.mu.Lock()
 		c.usual.waited++
 		waits := c.usual.waited < usualWaitsMost
@@ -177,7 +207,8 @@ func (c *vaapiSpeedCache) measureUsual(key vaapiSpeedKey) {
 		return
 	}
 	// The wait may have been long.
-	busy, reason := m.busyForCheck(), c.usualWaitsFor()
+	syncing := c.firstSyncRuns()
+	busy, reason := syncing || m.busyForCheck(), c.usualWaitsFor()
 	if reason != "" || !m.currentHardwareContains(c.state()) {
 		endTurn()
 		finish()
@@ -198,7 +229,8 @@ func (c *vaapiSpeedCache) measureUsual(key vaapiSpeedKey) {
 		return
 	}
 	// Other work can only lower the speed: a pass counts, a poor result does not.
-	busy = busy || c.usualWaitsFor() != ""
+	still := c.firstSyncRuns()
+	busy = busy || still || c.usualWaitsFor() != ""
 	if err == nil && busy && !result.realTime(false) {
 		err = fmt.Errorf("%.2fx on the processor and %.2fx on the card beside other work", result.cpu, result.gpu)
 	}
@@ -209,9 +241,13 @@ func (c *vaapiSpeedCache) measureUsual(key vaapiSpeedKey) {
 			close(done)
 			c.runs[key] = &vaapiSpeedEntry{done: done, result: result}
 		}
+		delete(c.usual.beside, key)
+		if syncing || still {
+			c.measuredBesideLocked(key)
+		}
 		c.mu.Unlock()
 		m.hardwareSpeedRevision.Add(1)
-		if result.method != "" || result.cpuScale {
+		if !syncing && !still && (result.method != "" || result.cpuScale) {
 			c.saveMeasurement(key, result)
 		}
 		if _, ok := c.measured(key); ok {
@@ -219,6 +255,9 @@ func (c *vaapiSpeedCache) measureUsual(key vaapiSpeedKey) {
 			return
 		}
 		err = errors.New("the graphics card was checked again meanwhile")
+	}
+	if syncing && !still {
+		return // the sync was in the way and is over: ask again at once
 	}
 	c.mu.Lock()
 	rest := c.usual.rests[key]

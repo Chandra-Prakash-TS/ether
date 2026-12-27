@@ -85,7 +85,7 @@ func TestPlexGoesOnAtPictureInSameLanguageAfterCopyBreaks(t *testing.T) {
 	}{
 		{"nothing of it arrives", core.ErrPlaybackSourceTimeout, false},
 		{"its host does not answer", fmt.Errorf("debrid: %w: %w", core.ErrSourceUnavailable, core.ErrPrepareSlow), false},
-		{"it arrives too slowly to play", fmt.Errorf("the copy still arrived: %w", core.ErrPlaybackSourceTimeout), false},
+		{"it still arrives", core.ErrPlaybackSourceArriving, true},
 		{"the database is busy", errors.New("database is locked"), true},
 		{"playback is busy", core.ErrJobsBusy, true},
 	} {

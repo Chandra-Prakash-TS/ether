@@ -214,8 +214,11 @@ func homeContinueRequest(pr *Request, q url.Values) bool {
 	return directory == "" || q.Has("pinnedContentDirectoryID") || strings.Contains(directory, ",") || singlePinHomeClient(pr)
 }
 
+// movedHomeContinue reports whether Home shows Continue Watching as a row further down,
+// where the owner has put it. Apple TV keeps it at its own place at the top: as an ordinary
+// row it would show posters beside stills there, not the wide picture of each title.
 func (s *Server) movedHomeContinue(ctx context.Context, pr *Request) bool {
-	if plexSplitContinueTV(pr) || !designerHomeClient(pr) {
+	if plexSplitContinueTV(pr) || !designerHomeClient(pr) || rankedCoverArt(pr) {
 		return false
 	}
 	layout, ok := s.recommender().(frontend.HomeRowPositionReader)
@@ -282,6 +285,13 @@ func (s *Server) homeProgressSpecs(ctx context.Context, pr *Request, selected ma
 	return []hubSpec{cw, spec}
 }
 
+// noteContinueLost notes that Continue Watching has titles, but no row was painted of them.
+func noteContinueLost(pr *Request, progress []hubSpec, painted []model.Hub) {
+	if pr.continueLost != nil && len(progress) > 0 && len(progress[0].Items) > 0 && len(painted) > 0 && painted[0].HubIdentifier == "" {
+		pr.continueLost.Store(true)
+	}
+}
+
 // placeHomeOnDeck replaces the producer's On Deck with the rendered progress
 // row at the same position, unless Continue Watching already shows all its
 // items, also among others such as a half watched film.
@@ -332,6 +342,10 @@ func (s *Server) placeHomeOnDeck(ctx context.Context, pr *Request, hc frontend.H
 	return out, &ondeck
 }
 
+func homeSituation(hc frontend.HubContext) frontend.HomeSituation {
+	return frontend.HomeSituation{Device: hc.Device, Daypart: hc.Daypart, Weekend: hc.Weekend, Now: hc.Now, LibraryID: hc.SectionID, Product: hc.Product, Platform: hc.Platform, SessionID: hc.SessionID, ClientID: hc.ClientID}
+}
+
 // arrangeHomeRows reorders painted rows from facts captured at paint time.
 // A missing provider or a layout error leaves the original rows in place.
 // Empty and duplicate rows are dropped by the hubs handlers after this returns.
@@ -348,8 +362,7 @@ func (s *Server) arrangeHomeRows(ctx context.Context, pr *Request, hc frontend.H
 		}
 	}
 	if source, ok := s.recommender().(frontend.NeutralHomeLayoutSource); ok {
-		sit := frontend.HomeSituation{Device: hc.Device, Daypart: hc.Daypart, Weekend: hc.Weekend, Now: hc.Now, LibraryID: hc.SectionID, Product: hc.Product, Platform: hc.Platform, SessionID: hc.SessionID, ClientID: hc.ClientID}
-		ordered, err := source.FinalizeNeutralHome(ctx, pr.User, sit, section, neutral)
+		ordered, err := source.FinalizeNeutralHome(ctx, pr.User, homeSituation(hc), section, neutral)
 		if err != nil {
 			return rows
 		}

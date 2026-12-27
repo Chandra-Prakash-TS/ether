@@ -135,8 +135,6 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 		"arr_library_sources/1":             "reads the Arr connections and the libraries they fill",
 		"catalog_child_rating_projection/2": "drops and creates triggers",
 		"catalog_child_rating_projection/3": "creates an empty queue table, and drops and creates triggers",
-		"catalog_search_rank/1":             "reads catalog_search_postings' columns and adds one with a constant default",
-		"catalog_stored_search_lexicon/2":   "creates triggers",
 		"catalog_write_projections/7":       "creates three empty queue tables, and drops and creates triggers",
 		"localmedia_mixed/5":                "creates an empty queue table, and drops and creates triggers",
 		"localmedia_plex_parts/2":           "replaces a view",
@@ -146,16 +144,13 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 		"viewer_policy/16":                  "drops triggers",
 	},
 	store.Postgres: {
-		"arr_library_sources/1":           "reads the Arr connections and the libraries they fill",
-		"catalog_short_literal/5":         "replaces two functions, reads no rows: ether_literal_prefix_grams_chars is the old body renamed, and ether_literal_prefix_grams gains an ASCII path with the same lexemes, so its GIN indexes stay valid (catalog TestShortLiteralGramsMatchOldBody)",
-		"catalog_stored_search_lexicon/1": "creates the search tables, their functions and their triggers",
-		"catalog_stored_search_lexicon/3": "replaces functions and triggers, and creates two empty tables",
-		"catalog_stored_search_lexicon/4": "sets an option on two functions",
-		"localmedia_plex_parts/2":         "replaces a view",
-		"localmedia_plex_parts/3":         "reads whether one trigger function exists (to_regprocedure), and replaces it",
-		"pluginitems/86":                  "adds a column with a constant default and empties a table this upgrade created",
-		"pluginitems/88":                  "adds a column to plugin_kinds",
-		"viewer_policy/16":                "drops triggers",
+		"arr_library_sources/1":   "reads the Arr connections and the libraries they fill",
+		"catalog_short_literal/5": "replaces two functions, reads no rows: ether_literal_prefix_grams_chars is the old body renamed, and ether_literal_prefix_grams gains an ASCII path with the same lexemes, so its GIN indexes stay valid (catalog TestShortLiteralGramsMatchOldBody)",
+		"localmedia_plex_parts/2": "replaces a view",
+		"localmedia_plex_parts/3": "reads whether one trigger function exists (to_regprocedure), and replaces it",
+		"plugin_ref_collation/1":  "reads the catalogue of PostgreSQL alone (columns, triggers and their functions), and replaces the functions of the plugin tables that look an item up in another collation",
+		"pluginitems/88":          "adds a column to plugin_kinds",
+		"viewer_policy/16":        "drops triggers",
 	},
 }
 
@@ -340,6 +335,9 @@ func onlineUpgradeMatchesOffline(t *testing.T, swapped bool) {
 	}
 
 	onlineSchema, offlineSchema := upgradedSchema(t, online), upgradedSchema(t, offline)
+	if swapped {
+		forgetGoneWithTheirTable(onlineSchema, offlineSchema)
+	}
 	for _, name := range sortedKeys(offlineSchema) {
 		if got, ok := onlineSchema[name]; !ok {
 			t.Errorf("the online upgrade did not create %s", name)
@@ -357,17 +355,12 @@ func onlineUpgradeMatchesOffline(t *testing.T, swapped bool) {
 	// upgrades must build the same rows.
 	onlineRows, offlineRows := tableContents(t, online), tableContents(t, offline)
 	for table, filled := range map[string]bool{
-		"catalog_search_postings":          true,
-		"catalog_search_frequency":         true,
-		"catalog_search_spellings":         false,
-		"catalog_search_franchise_members": false,
-		"plugin_shelf_item_count":          true,
-		"plugin_shelf_number_prefix_count": true,
-		"plugin_projected_text_facts":      true,
-		"plugin_title_genres":              false,
-		"livetv_airing_channels":           true,
-		"livetv_airings":                   true,
-		"livetv_catchup_ratings":           true,
+		"plugin_shelf_item_count":     true,
+		"plugin_projected_text_facts": true,
+		"plugin_title_genres":         false,
+		"livetv_airing_channels":      true,
+		"livetv_airings":              true,
+		"livetv_catchup_ratings":      true,
 	} {
 		if filled && offlineRows[table] == "" {
 			t.Errorf("the fixture gives %s nothing to build", table)
@@ -1049,9 +1042,13 @@ func workFollowsSize(small, large store.SQLiteStatementWork) bool {
 // upgradeWorkGrowth lists the statements whose work followed the size of
 // the library, the largest growth first.
 func upgradeWorkGrowth(small, large map[string]store.SQLiteStatementWork) []string {
+	return workGrowth(small, large, workFollowsSize)
+}
+
+func workGrowth(small, large map[string]store.SQLiteStatementWork, follows func(small, large store.SQLiteStatementWork) bool) []string {
 	var grown []string
 	for shape, cost := range large {
-		if workFollowsSize(small[shape], cost) {
+		if follows(small[shape], cost) {
 			grown = append(grown, shape)
 		}
 	}
@@ -1079,6 +1076,17 @@ var schemaSpace = regexp.MustCompile(`\s+`)
 // statement is compared without its layout or its quoting: an index built
 // after listening is created from the migration's statement rewritten so
 // that it can run twice. SQLite's own statistics tables are left out.
+// forgetGoneWithTheirTable takes out of offline the indexes of the previous release that
+// stay in a table and are left out of a rebuilt one.
+func forgetGoneWithTheirTable(online, offline map[string]string) {
+	for name := range offline {
+		index, ok := strings.CutPrefix(name, "index ")
+		if _, there := online[name]; ok && !there && store.IndexGoesWithItsTable(index) {
+			delete(offline, name)
+		}
+	}
+}
+
 func upgradedSchema(t *testing.T, db *sql.DB) map[string]string {
 	t.Helper()
 	rows, err := db.Query(`SELECT type,name,tbl_name,COALESCE(sql,'') FROM sqlite_schema WHERE name NOT LIKE 'sqlite\_%' ESCAPE '\'`)

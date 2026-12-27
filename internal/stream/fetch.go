@@ -13,6 +13,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/debuggate"
+	"github.com/braedonsaunders/ether/internal/diskroom"
 	"github.com/braedonsaunders/ether/internal/logredact"
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/textclip"
@@ -84,7 +85,8 @@ type flight struct {
 	retryPutErr         error
 	// putErr is the result of this flight's disk write, set before stored
 	// is closed.
-	putErr error
+	putErr      error
+	maybeStored bool // fetched without the disk's answer; the flight's own
 
 	// article is this flight's entry in Engine.articleFlights when indexed.
 	// Guarded by Engine.mu.
@@ -134,6 +136,8 @@ type fetchOpts struct {
 	prefix           *articlePrefix        // a live flight this fetch starts publishes its decoded prefix here
 	progress         *core.ArticleProgress // non-nil for the opt-in fetch, including CRC-only retry
 	prefixFailure    *prefixFailure        // the provisional read already tried the first slot
+	diskWait         time.Duration         // a live read may wait so long for the disk (source.diskPatience)
+	patient          bool                  // a live read that no picture waits for: it has no limit at the disk
 	throughputCursor *cursor               // playback read or its near read-ahead
 	windowRead       windowRead            // foreground read eligible for the full-window hedge
 	windowHead       func() bool           // predicate owned by an actual flight
@@ -144,6 +148,7 @@ type fetchOpts struct {
 	deferObserve bool // readFile observes assembled segments in file order
 	noRepair     bool // dependency reads must never recursively enter repair
 	noHot        bool // don't fill the hot buffer (background prefetch)
+	maybeStored  bool // the disk was not asked or is late: a missing article may be there
 	hedged       bool // a live read already waited out the hedge delay on a lower lane
 	// drain keeps a slot charged through persistence if the waiter started
 	// the flight or is its last waiter. Other waiters may still use the data.
@@ -248,6 +253,15 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		e.mu.Unlock()
 		e.learnHot(rel, pf, i, p.seg)
 		return p.seg, false, nil
+	}
+	if p := e.flights[flightKey{key, core.PriorityPrefetch}]; p != nil && !fo.noHot && p.decodedClosed && p.seg != nil {
+		// Fetched to be kept and waiting for the disk.
+		seg := p.seg
+		e.mu.Unlock()
+		e.putHot(rel, key, seg)
+		e.learnHot(rel, pf, i, seg)
+		e.coalesced.Add(1)
+		return seg, false, nil
 	}
 	// Bound even malformed callers to the three supported priority lanes.
 	prio = min(max(prio, core.PriorityLive), core.PriorityPrefetch)
@@ -822,20 +836,17 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 	// the layout or either cache.
 	// Errors are published to their own flight only.
 	write := err == nil && !fromCache && fo.cacheID != "" && e.cache != nil
-	var releaseWrite func()
-	if write {
-		release, reserveErr := e.reserveSegmentWrite(ctx, int64(cap(seg.data)))
-		if reserveErr != nil {
-			seg, err, write = nil, reserveErr, false
-		} else {
-			releaseWrite = release
-			defer func() {
-				if releaseWrite != nil {
-					releaseWrite()
-				}
-			}()
-		}
+	if write && fl.maybeStored {
+		// The disk was only too slow to be asked.
+		listed, ok := e.cache.(interface{ Listed(string, int) bool })
+		write = !ok || !listed.Listed(fo.cacheID, key.seg)
 	}
+	var releaseWrite func()
+	defer func() {
+		if releaseWrite != nil {
+			releaseWrite()
+		}
+	}()
 	e.mu.Lock()
 	if fl.decodedClosed {
 		// Given another flight's article: a durable waiter is told it is
@@ -843,10 +854,6 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 		// write failed this flight writes the article itself.
 		winner, won := fl.winner, fl.seg
 		e.mu.Unlock()
-		if releaseWrite != nil {
-			releaseWrite()
-			releaseWrite = nil
-		}
 		if winner != nil {
 			if e.testHook != nil {
 				e.testHook(hookSettledWait, prio)
@@ -854,19 +861,23 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 			<-winner.stored
 			if winner.putErr != nil && won != nil && fo.cacheID != "" && e.cache != nil {
 				winner.retryPut.Do(func() {
-					// Peer settlement canceled this flight's context. The
-					// retry still belongs to the engine's cache, as before.
-					release, err := e.reserveSegmentWrite(e.ctx, int64(cap(won.data)))
-					if err == nil {
+					winner.retryPutErr = diskroom.ErrBehind
+					if release := e.diskRoom.Try(int64(cap(won.data))); release != nil {
 						defer release()
-						err = e.putSegment(fo.cacheID, key.seg, won)
+						winner.retryPutErr = e.putSegment(fo.cacheID, key.seg, won)
 					}
-					winner.retryPutErr = err
 				})
 				fl.putErr = winner.retryPutErr
 			}
 		}
 		return
+	}
+	skipped := false
+	if write && !fo.noHot {
+		// A reader gets its article whether or not the disk has time for it.
+		if releaseWrite = e.diskRoom.Try(int64(cap(seg.data))); releaseWrite == nil {
+			write, skipped, fl.putErr = false, true, diskroom.ErrBehind
+		}
 	}
 	if err == nil {
 		if !fromCache && prio == core.PriorityLive && rel.feedbackID != "" && !fo.layoutProbe {
@@ -894,6 +905,9 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 	}
 	e.publishLocked(fl, seg, err)
 	e.mu.Unlock()
+	if skipped {
+		e.diskRoom.Skipped(e.playedRate)
+	}
 	if registered {
 		defer func() {
 			e.mu.Lock()
@@ -922,7 +936,14 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 	}
 	if fo.noHot {
 		// Background prefetch exists to fill the disk cache: finish the
-		// write before reporting success.
+		// write before reporting success. The article is published, so a
+		// reader that needs it meanwhile has it.
+		if write {
+			var perr error
+			if releaseWrite, perr = e.diskRoom.Wait(ctx, int64(cap(seg.data))); perr != nil {
+				write, fl.putErr = false, perr
+			}
+		}
 		persist()
 	}
 	e.mu.Lock()
@@ -940,18 +961,8 @@ func (e *Engine) load(ctx context.Context, pf *postedFile, i int, id string, glo
 	return e.loadFlight(ctx, nil, pf, i, id, global, prio, fo)
 }
 
-func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i int, id string, global int, prio core.Priority, fo fetchOpts) (*segData, bool, error) {
-	if fo.cacheID != "" && e.cache != nil {
-		if seg, ok := e.cachedSegment(ctx, fo.cacheID, global, pf, i); ok {
-			e.cacheHits.Add(1)
-			return seg, true, nil
-		}
-		// Another indexer's listing of the same posting may hold it.
-		if seg, ok := e.sharedFileSegment(ctx, fo.cacheID, pf, i); ok {
-			e.cacheHits.Add(1)
-			return seg, true, nil
-		}
-	}
+// fetchFlight asks the providers for the article of a flight.
+func (e *Engine) fetchFlight(ctx context.Context, fl *flight, pf *postedFile, i int, id string, prio core.Priority, fo fetchOpts) (*segData, bool, error) {
 	// A flight settled by another lane while it looked in the cache (its
 	// context canceled, so the lookup missed) asks no provider.
 	if err := ctx.Err(); err != nil {
@@ -1033,7 +1044,7 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 			if seg, aerr := e.loadAlternate(ctx, pf, i, prio, fo); seg != nil || aerr != nil {
 				return seg, false, aerr
 			}
-			if errors.Is(err, core.ErrArticleMissing) {
+			if errors.Is(err, core.ErrArticleMissing) && !fo.maybeStored {
 				e.noteMissing(pf, fo)
 			}
 			return nil, false, fmt.Errorf("stream: %s part %d <%s>: %w", pf.Name(), i+1, id, err)
@@ -1111,7 +1122,7 @@ func (e *Engine) bodyPart(ctx context.Context, pf *postedFile, i int, id string,
 	}
 	if fo.throughputCursor != nil && fo.meter != nil && fo.meter.owner != nil &&
 		prio != core.PriorityPrefetch && fo.allowance == nil && !core.IsBackgroundCheck(ctx) {
-		ctx = core.WithUsenetThroughputRoute(ctx, fo.meter.owner.throughputRoute(fo.throughputCursor, prio))
+		ctx = core.WithUsenetThroughputRoute(ctx, fo.meter.owner.throughputRoute(fo.throughputCursor))
 	}
 	started := fo.meter.begin()
 	ctx = core.WithProviderMissHint(ctx, &pf.misses)

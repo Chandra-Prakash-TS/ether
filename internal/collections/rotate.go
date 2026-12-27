@@ -1,9 +1,11 @@
 package collections
 
 import (
+	"cmp"
 	"context"
 	"hash/fnv"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -276,7 +278,13 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 	addonBuilds := map[string]int{}
 	built := 0
 	attempted := false
-	for _, deadline := range deadlines {
+	// Home leaves out a row whose collection has never been built, and nothing but this
+	// builds it. Refreshes of the others can wait.
+	order := slices.Clone(deadlines)
+	slices.SortStableFunc(order, func(a, b collectionDeadline) int {
+		return cmp.Compare(builtBefore(rows[a.id]), builtBefore(rows[b.id]))
+	})
+	for _, deadline := range order {
 		if ctx.Err() != nil {
 			break
 		}
@@ -313,17 +321,24 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 				continue
 			}
 		}
+		if next, waiting := s.fillWaiting(row); waiting {
+			noteDue(row.id, next)
+			continue
+		}
 		if attempted && spacing > 0 && !schedule.Wait(ctx, time.Now, spacing) {
+			break
+		}
+		if s.makeWay(ctx) != nil {
 			break
 		}
 		attempted = true
 		// The pass's own build does not reset the scan it is recording.
-		bctx, cancel := context.WithTimeout(context.WithValue(ctx, scanBuildKey{}, true), 5*time.Minute)
+		// A build ends by itself when it stores nothing any more (withinLimit).
+		bctx := context.WithValue(standBack(ctx), scanBuildKey{}, true)
 		if forced {
 			bctx = context.WithValue(bctx, freshListContextKey{}, true)
 		}
 		ms, err := s.build(bctx, row)
-		cancel()
 		if addonID != "" {
 			addonBuilds[addonID]++
 		}
@@ -360,6 +375,14 @@ func (s *Service) runDue(ctx context.Context, maintenance bool, spacing time.Dur
 		s.recordScan(next)
 	}
 	return built
+}
+
+// builtBefore is 0 for a collection that was never built, and 1 for the others.
+func builtBefore(row *specRow) int {
+	if row != nil && (row.lastBuilt.IsZero() || row.buildHash == "") {
+		return 0
+	}
+	return 1
 }
 
 func (s *Service) due(row *specRow) bool {

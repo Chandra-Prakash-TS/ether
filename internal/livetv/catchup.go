@@ -316,6 +316,9 @@ func (s *Service) openCatchUpInput(ctx context.Context, ss *session, info CatchU
 		priorities[input.ID] = input.Priority
 	}
 	candidates := s.orderedSourceCandidates(c)
+	if own, ok := c.archiveOnly(); ok {
+		candidates = append(candidates, own)
+	}
 	candidates = slices.DeleteFunc(candidates, func(input StreamSource) bool {
 		days := c.archiveForInput(input).days()
 		return days <= 0 || start.Before(now.Add(-time.Duration(min(days, 30))*24*time.Hour))

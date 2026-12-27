@@ -348,7 +348,7 @@ func NewServer(d Deps) *Server {
 	s.usePlaybackBroker(host.Sessions)
 	initHost := host
 	s.hostPtr.Store(&initHost)
-	s.restartHLS.started = s.now()
+	s.openRestartHLS()
 	initSvc := s.svc()
 	s.svcPtr.Store(&initSvc)
 	s.shelfWriter = &shelfPersistence{pending: map[string]shelfWrite{}, active: map[string]bool{}, wake: make(chan struct{}, 1)}
@@ -939,6 +939,12 @@ func (s *Server) sessionHeartbeat() time.Duration {
 
 // ServeHTTP implements http.Handler.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch r.URL.Path {
+	case "/:/scrobble", "/:/unscrobble", "/:/rate", "/actions/removeFromContinueWatching":
+		var done context.CancelFunc
+		r, done = frontend.KeepSave(r)
+		defer done()
+	}
 	if s.metadataReads != nil && isMetadataRead(r) {
 		s.metadataReads.ServeHTTP(w, r)
 		return
@@ -988,8 +994,11 @@ func (s *Server) Close() error {
 		s.liveGuideDay.close()
 
 		s.notifier.close()
-		s.restartHLS.close()
+		if err := s.restartHLS.close(); err != nil {
+			s.log.Warn("Plex HLS restart bindings still pending at shutdown", "err", err)
+		}
 		s.wg.Wait()
+		s.saveLastHomes()
 		s.drainShelves()
 		s.clearOwnDecisionArms()
 		if s.queues != nil {

@@ -430,6 +430,9 @@ type Page struct {
 	// TotalExact reports whether Total is an exact count of all items matching
 	// the query (never a page-window estimate).
 	TotalExact bool
+	// TotalCounted reports that an inexact Total is the list's own number from
+	// before its last change, so a page after AfterKey adds no offset to it.
+	TotalCounted bool
 	// ScanTruncated reports that a bounded plugin candidate scan stopped
 	// before it could fill the requested page or exhaust the candidates.
 	ScanTruncated bool
@@ -450,6 +453,20 @@ type AiredEpisodeTally struct {
 	// Judge are the aired episodes the counts leave out: released after the
 	// settled time, or named by the caller.
 	Judge []RatingKey
+}
+
+// EpisodeVarieties is what a viewer's limits can read of a show's episodes.
+type EpisodeVarieties struct {
+	Kinds []EpisodeVariety
+	// An episode has a genre or keyword that its show doesn't have. Most stored
+	// episodes carry a copy of the show's genres; that says nothing.
+	OwnGenres, OwnKeywords bool
+}
+
+// EpisodeVariety is one combination of rating and collection. An empty rating is
+// the show's.
+type EpisodeVariety struct {
+	ContentRating, CollectionName string
 }
 
 // EpisodeTally is a count of aired episodes and how many were played.
@@ -677,6 +694,12 @@ type WatchStatus struct {
 	UpdatedAt       time.Time        `json:"updatedAt"`
 }
 
+// WasPlayed reports a title that was really begun or watched. A mark as watched, by hand
+// or taken over from an account, has a view but no playing time.
+func (w WatchStatus) WasPlayed() bool {
+	return w.ViewOffset > 0 || w.ViewCount > 0 && w.Duration > 0
+}
+
 // ContinueCard is what a client saw on the Continue Watching or Next Up card
 // it asks to remove.
 type ContinueCard struct {
@@ -850,6 +873,8 @@ type SearchRequest struct {
 	// BroadcastEpisodes is the local schedule around Released, by UTC calendar day.
 	// A nil map means adjacent-date uniqueness could not be checked.
 	BroadcastEpisodes map[string][]EpisodeNumber `json:"-"`
+	// BroadcastTitles are the titles of the episodes on the days around this one.
+	BroadcastTitles map[EpisodeNumber]string `json:"-"`
 
 	// ItemKey is the catalogue item that owns the result, even for an episode
 	// searched under its series identity.

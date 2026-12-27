@@ -173,6 +173,7 @@ type sessionInput struct {
 	textSubtitleStreams    []int
 	textSubtitleSource     string
 	seekableTextSubtitles  bool
+	burn                   *burnTrack // the text track burned into the picture
 	softSubtitleStream     *int
 	softSubtitleInputIndex int
 	rtxConfig              config.RTXVideo
@@ -202,6 +203,8 @@ type sessionInput struct {
 	decision             core.Decision
 	softwareDecode       bool // decoder failed; retain hardware encoder
 	forceCPU             bool
+	silentCard           silentCard
+	killedAt             []time.Time // when somebody else killed this film's converter
 	gpuFailover          hardwareFailover
 	managedContinuation  bool
 	continuation         *hardwareReservation
@@ -217,6 +220,8 @@ type sessionInput struct {
 	noPause              bool // platform cannot suspend ffmpeg
 	startupFailed        bool
 	inputFailed          bool            // exhausted this input; HTTP retries cannot restart it
+	goneInput            any             // the input whose server didn't come back, until the player asks for what is missing
+	goneAt               int             // the first missing segment
 	failedInputs         map[string]bool // inputs that exhausted encoder failure; never swap back
 	lastFailStderr       string
 	totalFailures        int          // lifetime failed ffmpeg runs in this session (hard cap; survives swaps)
@@ -540,6 +545,7 @@ type run struct {
 	planEnd            int       // first segment NOT produced by this run (mode change); -1 none
 	track              int       // session track (HLS rung / DASH video rep) encoded
 	dvInit             dv81Init  // profile conversion state owned by the output watcher
+	headerStripped     bool      // Matroska header without its Dolby Vision record
 	initConfigured     bool      // fMP4 init checked (and completed) for decoder configuration
 	initHeld           bool      // fMP4 init waits for its first audio frame (logged once)
 

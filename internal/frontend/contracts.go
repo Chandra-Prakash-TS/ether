@@ -350,16 +350,15 @@ const (
 // Handle is an opaque, server-issued interaction capability scoped to the
 // viewer and device; it is not an account credential.
 type RowEntry struct {
-	DetailCollectionMember bool `json:"-"`
-	Watchlist              bool
-	Badge                  string
-	Kind                   RowEntryKind
-	Handle                 string
-	Title                  *core.Title
-	Collection             *core.Collection
-	Playlist               *core.Playlist
-	LiveChannel            *RowLiveChannel
-	Directory              *RowDirectory
+	Watchlist   bool
+	Badge       string
+	Kind        RowEntryKind
+	Handle      string
+	Title       *core.Title
+	Collection  *core.Collection
+	Playlist    *core.Playlist
+	LiveChannel *RowLiveChannel
+	Directory   *RowDirectory
 }
 
 // RowLiveChannel contains viewer-visible channel metadata, never source URLs.
@@ -663,6 +662,8 @@ type ItemQuery struct {
 	Recursive           bool
 	Season              *int // Optional presented season number.
 	RegularEpisodesOnly bool // Exclude episodes in the presented Specials season.
+	// NoPlaceholders leaves out the episodes that are only announced or wait for a copy.
+	NoPlaceholders      bool
 	CollectionKey       core.RatingKey
 	CollectionSortTerms []core.BrowseSortTerm
 	Filter              core.Filter
@@ -1488,7 +1489,7 @@ type PlayIntent struct {
 	// ReadChapters resolves deferred container chapters for an explicit detail request.
 	ReadChapters bool
 	// ReadTracks allows DetailWarmer to use inferred caps when a client
-	// explicitly requests media sources on a detail page.
+	// reads a detail page with its media sources.
 	ReadTracks bool `json:",omitempty"`
 	// ExactVersion treats PlanRequest.Version as a scoped opaque handle and
 	// refuses any substitute release, including during later source failover.

@@ -24,6 +24,18 @@ const shelfGenerationParam = "etherShelf"
 const shelfMaxBytes = 32 << 20
 const shelfRetention = 7 * 24 * time.Hour
 
+// listedShelfRetention is for a shelf that only the links an app holds name, like a
+// collection's. Without it the link builds the list again, so it is kept for a screen
+// that stays open, not for the next visit.
+const listedShelfRetention = 24 * time.Hour
+
+func shelfKeptFor(hub publishedShelfScope) time.Duration {
+	if hub.id == "" {
+		return listedShelfRetention
+	}
+	return shelfRetention
+}
+
 func init() {
 	frontend.RegisterMigration("plex_shelf_generations", 1, `
 CREATE TABLE plex_shelf_generations (
@@ -66,6 +78,9 @@ type shelfCut struct {
 	checks     responseexpiry.Checks
 	generation string
 	revision   string
+	// pinned is a cut of a source with a revision of its own. It is good as long as
+	// the revision is, and its keys are read from the store once they leave memory.
+	pinned bool
 }
 type shelfGeneration struct {
 	scope        string
@@ -160,9 +175,35 @@ func (s *Server) shelfSnapshotResult(ctx context.Context, pr *Request, h fronten
 	return s.shelfSnapshotRevision(ctx, pr, h, hc, "", build)
 }
 
-func shelfRevisionAddress(scope string, h frontend.Hub, hc hubCtx, revision, viewerRevision string) string {
-	identity := fmt.Sprintf("%s|%d|%d|%s|%s|%s", scope, hc.section, hc.related, h.ID, revision, viewerRevision)
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
+func shelfIdentity(scope string, h frontend.Hub, hc hubCtx) string {
+	return fmt.Sprintf("%s|%d|%d|%s", scope, hc.section, hc.related, h.ID)
+}
+
+// pinnedShelfRevision joins what a source's own cut depends on.
+func pinnedShelfRevision(revision, viewerRevision string) string {
+	return revision + "|" + viewerRevision
+}
+
+// pinnedShelf names the generation cut last for identity, if revision still holds.
+func (s *Server) pinnedShelf(identity, revision string) (string, bool) {
+	s.shelfMu.Lock()
+	defer s.shelfMu.Unlock()
+	cut, ok := s.shelfCuts[identity]
+	return cut.generation, ok && cut.pinned && cut.revision == revision
+}
+
+// maxPinnedShelves bounds the cuts whose keys are only in the store: one for each
+// collection and client scope.
+const maxPinnedShelves = 4096
+
+// dropShelfCutsLocked forgets the cuts of a generation that leaves memory, but
+// for the pinned ones, while there is room for them.
+func (s *Server) dropShelfCutsLocked(generation string) {
+	for key, cut := range s.shelfCuts {
+		if cut.generation == generation && (!cut.pinned || s.runtimeDB() == nil || len(s.shelfCuts) > maxPinnedShelves) {
+			delete(s.shelfCuts, key)
+		}
+	}
 }
 
 // Designer shelves can place plugin candidates under a native hub ID. Keep
@@ -188,20 +229,23 @@ func pluginShelfMembership(h frontend.Hub) string {
 }
 
 // A source revision pins collection membership independently of screen-cache
-// timers. The deterministic address also recovers the cut after restart/eviction.
+// timers. The generation is named by its keys, not by the revision: a watched
+// mark moves the revision and seldom the keys, and each new name stored the
+// whole list again.
 func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h frontend.Hub, hc hubCtx, revision string, build func(context.Context) ([]frontend.Title, []model.Metadata, error)) ([]frontend.Title, string, error) {
 	scope, viewerRevision, ok := s.shelfScope(ctx, pr)
 	if !ok {
 		// Without the authorization revision a retained row cannot be served.
 		return nil, "", frontend.ErrNotAvailable
 	}
-	identity := fmt.Sprintf("%s|%d|%d|%s", scope, hc.section, hc.related, h.ID)
+	identity := shelfIdentity(scope, h, hc)
 	if revision != "" {
-		identity += "|" + revision + "|" + viewerRevision
-		address := shelfRevisionAddress(scope, h, hc, revision, viewerRevision)
-		if gen, ok := s.recoverShelf(ctx, address); ok && gen.expires >= s.now().Unix() {
-			if titles, ok := s.shelfTitles(ctx, pr, gen, gen.keys); ok {
-				return titles, address, nil
+		viewerRevision = pinnedShelfRevision(revision, viewerRevision)
+		if generation, ok := s.pinnedShelf(identity, viewerRevision); ok {
+			if gen, ok := s.recoverShelf(ctx, generation); ok && gen.expires >= s.now().Unix() {
+				if titles, ok := s.shelfTitles(ctx, pr, gen, gen.keys); ok {
+					return titles, generation, nil
+				}
 			}
 		}
 	}
@@ -261,6 +305,9 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 	if len(unique) == 0 && hc.publication != nil {
 		return nil, "", nil
 	}
+	if read, _ := ctx.Value(plexMetaCtxKey{}).(plexMetaBatch); read.incomplete() || expiry.Unread() {
+		return unique, "", nil // some may be missing, and a cut is kept
+	}
 	keys := make([]frontend.RatingKey, 0, len(unique))
 	for _, title := range unique {
 		keys = append(keys, title.Key)
@@ -280,9 +327,6 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 		path = hc.shelfPath
 	}
 	generation := fmt.Sprintf("%x", sha256.Sum256(append([]byte(identity+"|"), data...)))
-	if revision != "" {
-		generation = fmt.Sprintf("%x", sha256.Sum256([]byte(identity)))
-	}
 	s.shelfMu.Lock()
 	if err := ctx.Err(); err != nil {
 		s.shelfMu.Unlock()
@@ -306,12 +350,17 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 	if old, ok := s.shelfGenerations[generation]; !ok || (s.runtimeDB() != nil && old.expires < now.Unix()) {
 		s.shelfBytes -= old.bytes
 		s.shelfSerial++
-		s.shelfGenerations[generation] = shelfGeneration{scope: scope, path: path, keys: keys, expires: now.Add(shelfRetention).Unix(), items: unique,
+		s.shelfGenerations[generation] = shelfGeneration{scope: scope, path: path, keys: keys, expires: now.Add(shelfKeptFor(hub)).Unix(), items: unique,
 			bytes: len(footprint), serial: s.shelfSerial, hub: hub, presentation: presentation}
 		s.shelfBytes += len(footprint)
+	} else {
+		// The same keys, just read again: what is known about the titles can be new.
+		s.shelfBytes += len(footprint) - old.bytes
+		old.items, old.bytes = unique, len(footprint)
+		s.shelfGenerations[generation] = old
 	}
 	previous := s.shelfCuts[identity].generation
-	s.shelfCuts[identity] = shelfCut{at: now, until: expiry.Until(), checks: expiry.Checks(), generation: generation, revision: viewerRevision}
+	s.shelfCuts[identity] = shelfCut{at: now, until: expiry.Until(), checks: expiry.Checks(), generation: generation, revision: viewerRevision, pinned: revision != ""}
 	// The memory cache is an acceleration only; shared keys survive its eviction.
 	for (s.shelfBytes > shelfMaxBytes || len(s.shelfGenerations) > 512) && len(s.shelfGenerations) > 1 {
 		oldest := generation
@@ -322,19 +371,21 @@ func (s *Server) shelfSnapshotRevision(ctx context.Context, pr *Request, h front
 		}
 		s.shelfBytes -= s.shelfGenerations[oldest].bytes
 		delete(s.shelfGenerations, oldest)
-		for k, cut := range s.shelfCuts {
-			if cut.generation == oldest {
-				delete(s.shelfCuts, k)
-			}
-		}
+		s.dropShelfCutsLocked(oldest)
 	}
 	g := s.shelfGenerations[generation]
-	persist := s.runtimeDB() != nil && (!g.persisted || (g.hub.id != "" && previous != "" && previous != generation))
+	name, presentation := g.hub.id, g.presentation
+	if revision != "" {
+		// Stored under its own name, so that the list of now is found again after a
+		// restart (storedCollectionShelf).
+		name, presentation = h.ID, viewerRevision
+	}
+	persist := s.runtimeDB() != nil && (!g.persisted || (name != "" && previous != "" && previous != generation))
 	s.shelfMu.Unlock()
 	if persist && ctx.Err() == nil {
 		s.stageShelf(ctx, shelfWrite{generation: generation, scope: g.scope, path: g.path, keys: g.keys,
-			expires: now.Add(shelfRetention).Unix(), hubID: g.hub.id, hubSection: g.hub.section,
-			hubParent: g.hub.parent, hubPresentation: g.presentation, hubPublishedAt: now.UnixNano()})
+			expires: now.Add(shelfKeptFor(g.hub)).Unix(), hubID: name, hubSection: g.hub.section,
+			hubParent: g.hub.parent, hubPresentation: presentation, hubPublishedAt: now.UnixNano()})
 	}
 
 	return g.items, generation, nil
@@ -420,6 +471,9 @@ func (s *Server) shelfPageSource(ctx context.Context, generation string) (shelfG
 		&g.scope, &g.path, &g.expires, &total, &g.hub.id, &g.hub.section, &g.hub.parent, &g.presentation)
 	if err != nil || !strings.HasPrefix(g.scope, shelfScopePrefix) {
 		return shelfGeneration{}, 0, false
+	}
+	if collectionShelf(g.hub.id) {
+		g.hub, g.presentation = publishedShelfScope{}, "" // a list, not a row of a screen
 	}
 	if total < 0 {
 		// The name and the library of the row stay those read above.

@@ -20,6 +20,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/diskroom"
 	"github.com/braedonsaunders/ether/internal/egress"
 	"github.com/braedonsaunders/ether/internal/httpclient"
 	"github.com/braedonsaunders/ether/internal/lane"
@@ -37,6 +38,8 @@ const (
 	maxIdleFiles        = 32
 	defaultBlockSize    = 512 << 10 // cache unit and first-request size
 	defaultMaxRunBytes  = 8 << 20   // config.Debrid.ChunkBytes default
+	awaitedTextRuns     = 4         // of the longest run, for text that a viewer waits for: 32 MiB
+	awaitedTextMemory   = 12        // blocks of such a run in memory, without a disk cache (6 MiB); two readers share them, and may ask again
 	freshRunBlocks      = 8         // first request at a new position: 4 MiB of 512 KiB blocks
 	defaultConnections  = 4         // config.Debrid.MaxConnections default
 	minReadAheadBytes   = 8 << 20
@@ -96,6 +99,8 @@ type EngineOptions struct {
 	// Cache stores fetched blocks on disk (nil keeps them in memory only).
 	Cache       core.SegmentCache
 	MemoryCache *ramcache.Cache
+	// DiskRoom bounds what waits for the cache disk. nil is a room of its own.
+	DiskRoom *diskroom.Room
 	// HTTPClient and HedgeClient read media; they must use separate
 	// connection pools so a hedged request opens a fresh connection.
 	HTTPClient  *http.Client
@@ -117,6 +122,7 @@ type Engine struct {
 	inHC                     core.HealthChecker
 	cache                    core.SegmentCache
 	memoryCache              *ramcache.Cache
+	diskRoom                 *diskroom.Room
 	hc                       *http.Client
 	hedge                    *http.Client
 	ownedPrimary, ownedHedge bool
@@ -158,7 +164,8 @@ type Engine struct {
 	mu                    sync.Mutex
 	closed                bool
 	wg                    sync.WaitGroup
-	memoryDone            chan struct{} // lifetime of the cache trim loop
+	diskWrites            sync.WaitGroup // begun only while the engine isn't closed (beginWrite)
+	memoryDone            chan struct{}  // lifetime of the cache trim loop
 	files                 map[string]*remoteFile
 	openFiles             map[string]int
 	clearingDisk          map[string]chan struct{}
@@ -256,7 +263,7 @@ func configureStreamingTransport(tr *http.Transport, limit *connCap, wrap ...fun
 
 // NewEngine wraps inner with debrid streaming.
 func NewEngine(svc *Service, opts EngineOptions) *Engine {
-	e := &Engine{svc: svc, inner: opts.Inner, inHC: opts.Health, cache: opts.Cache, memoryCache: opts.MemoryCache, hc: opts.HTTPClient, hedge: opts.HedgeClient,
+	e := &Engine{svc: svc, inner: opts.Inner, inHC: opts.Health, cache: opts.Cache, memoryCache: opts.MemoryCache, diskRoom: opts.DiskRoom, hc: opts.HTTPClient, hedge: opts.HedgeClient,
 		log: opts.Logger, now: opts.Now, delay: opts.HedgeDelay, block: opts.BlockSize, stall: bodyStallTimeout, files: map[string]*remoteFile{}, openFiles: map[string]int{}, clearingDisk: map[string]chan struct{}{}}
 	if e.inHC == nil {
 		e.inHC, _ = opts.Inner.(core.HealthChecker)
@@ -300,6 +307,9 @@ func NewEngine(svc *Service, opts EngineOptions) *Engine {
 	}
 	if e.log == nil {
 		e.log = slog.Default()
+	}
+	if e.diskRoom == nil {
+		e.diskRoom = diskroom.New(e.log)
 	}
 	limit.log = e.log
 	e.limit = limit
@@ -349,6 +359,7 @@ func (e *Engine) Close() error {
 	e.cancel()
 	e.leaseOnce.Do(func() {}) // no worker may start after Close
 	e.wg.Wait()
+	e.diskWrites.Wait()
 	if e.memoryDone != nil {
 		<-e.memoryDone
 	}
@@ -909,6 +920,7 @@ func (e *Engine) releaseFile(f *remoteFile) {
 		f.bmu.Lock()
 		f.memoryIdle = true
 		f.mem.Clear()
+		f.text = nil
 		f.edges = nil
 		f.edgeBytes = 0
 		f.bmu.Unlock()
@@ -958,7 +970,7 @@ const (
 	fetchUrgent    fetchMode = iota // a reader is waiting: hedged, may use every connection
 	fetchReadAhead                  // speculative; cancelled by seeks
 	fetchPrefetch                   // background warm-up; disk only
-	fetchDurable                    // urgent, but published only once on disk (health checks)
+	fetchDurable                    // urgent, one request for the head of a film (health checks)
 	fetchMetadata                   // container index/metadata reads: single-conn, no hedge
 	fetchEdgeProbe
 	fetchSpeedProbe
@@ -1069,6 +1081,7 @@ type warmAdmission struct {
 
 type remoteFile struct {
 	delivery playbackDelivery
+	silence  silenceClock
 	analysis analysisCounters
 	e        *Engine
 	id       string
@@ -1127,8 +1140,10 @@ type remoteFile struct {
 	delivered      *lru.Cache[int64, struct{}] // guarded by Engine.historyMu
 	bmu            sync.Mutex
 	flights        map[int64]*blockFlight
+	writing        map[int64]*blockWrite // on their way to the disk
 	mem            *lru.Cache[int64, []byte]
-	memoryIdle     bool // prevents late fetch completion from refilling a closed file
+	text           *lru.Cache[int64, []byte] // of a text's run without a disk cache, until its reader comes; guarded by bmu
+	memoryIdle     bool                      // prevents late fetch completion from refilling a closed file
 	edgeBytes      int64
 	edges          map[int64][]byte // bounded head/tail, retained independently of streaming LRU
 	stored         map[int64]bool
@@ -1820,11 +1835,19 @@ func (f *remoteFile) blockLen(idx int64) int64 {
 }
 
 func (f *remoteFile) memGetLocked(idx int64) []byte {
+	if w := f.writing[idx]; w != nil {
+		return w.data
+	}
 	if data := f.edges[idx]; data != nil {
 		return data
 	}
 	if data, ok := f.mem.Get(idx); ok {
 		return data
+	}
+	if f.text != nil {
+		if data, ok := f.text.Get(idx); ok {
+			return data
+		}
 	}
 	if data := f.cacheBlock(idx); data != nil {
 		return data
@@ -1890,6 +1913,7 @@ func (f *remoteFile) memPutLocked(idx int64, data []byte) {
 func (f *remoteFile) dropMemory() {
 	f.bmu.Lock()
 	f.mem.Clear()
+	f.text = nil
 	f.edges = nil
 	f.edgeBytes = 0
 	f.bmu.Unlock()
@@ -1901,7 +1925,7 @@ func (f *remoteFile) inMemoryLocked(idx int64) bool {
 }
 
 func (f *remoteFile) storedInMemoryLocked(idx int64) bool {
-	return f.edges[idx] != nil || f.mem.Contains(idx) || f.cacheBlock(idx) != nil || f.historyBlock(idx) != nil
+	return f.writing[idx] != nil || f.edges[idx] != nil || f.mem.Contains(idx) || f.text != nil && f.text.Contains(idx) || f.cacheBlock(idx) != nil || f.historyBlock(idx) != nil
 }
 
 // onDisk reports a block the segment cache still holds. The cache evicts on
@@ -1976,10 +2000,7 @@ func (f *remoteFile) diskHas(ctx context.Context, idx int64) bool {
 	return true
 }
 
-func (f *remoteFile) diskPut(idx int64, data []byte) {
-	if f.e.passThrough() {
-		return
-	}
+func (f *remoteFile) store(idx int64, data []byte) {
 	var err error
 	if pw, ok := f.e.cache.(core.SegmentPartsWriter); ok {
 		// The cache writes the tag and the block as they are: no joined
@@ -2142,7 +2163,7 @@ func (f *remoteFile) block(ctx context.Context, idx int64, mode fetchMode, runBl
 			}
 			fl, _ = f.startRun(withAccountSample(run, ctx), idx, runBlocks, mode, false)
 		}
-		if fl.demand != nil && callerUrgent(ctx) && (mode == fetchUrgent || (mode == fetchMetadata && (fl.tailPrefetch || fl.encoderWarm != nil))) {
+		if fl.demand != nil && callerUrgent(ctx) && (mode == fetchUrgent || core.IsAwaitedText(ctx) || (mode == fetchMetadata && (fl.tailPrefetch || fl.encoderWarm != nil))) {
 			f.promoteDemand(fl)
 		}
 		stopWarmWait := func() {}
@@ -2525,7 +2546,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	remaining.Store(-1)
 	if !batched && !core.IsUnattendedMedia(ctx) && (mode == fetchUrgent || ((mode == fetchReadAhead || mode == fetchPrefetch) && warm == nil && !core.HasWarmReadWindow(ctx) && !core.IsWarmExtras(ctx) && !core.IsSubtitleRead(ctx) && !isTailPrefetch(ctx))) {
 		var cancelHTTP context.CancelFunc
-		if mode != fetchUrgent {
+		if mode != fetchUrgent && !core.IsAwaitedText(ctx) {
 			var stop context.CancelFunc
 			reqCtx, stop = f.yieldCtx(ctx)
 			defer stop()
@@ -2619,7 +2640,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	}
 	// A planned warm occupies the same speculative slots as read-ahead,
 	// leaving the next per-file connection available to urgent reads.
-	if !slotHeld && (mode == fetchReadAhead || mode == fetchPrefetch || (mode == fetchMetadata && !gateUrgent(ctx))) {
+	if !slotHeld && !core.IsAwaitedText(ctx) && (mode == fetchReadAhead || mode == fetchPrefetch || (mode == fetchMetadata && !gateUrgent(ctx))) {
 		var warmStopped <-chan struct{}
 		if warm != nil {
 			warmStopped = warm.ctx.Done()
@@ -2739,6 +2760,7 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 	if measureDelivery {
 		f.delivery.begin(f.e.now())
 		defer func() { f.delivery.end(f.e.now()) }()
+		httpCtx = context.WithValue(httpCtx, silenceKey{}, &f.silence)
 	}
 	urgent := mode == fetchUrgent || mode == fetchDurable
 	wireCtx := httpCtx
@@ -2977,20 +2999,12 @@ func (f *remoteFile) fetchRun(ctx context.Context, first int64, fls []*blockFlig
 		if pl, _ := f.payload(); pl.Provider != "" {
 			f.e.stats.addProviderBytes(pl.Provider, int64(len(buf)))
 		}
-		if mode == fetchPrefetch || mode == fetchDurable {
-			// Warmed blocks must outlive the read that requested them,
-			// even when the in-memory window is under pressure.
-			f.diskPut(idx, buf)
-			if reserve != nil {
-				reserve.next.Store(idx + 1)
-			}
-			f.finish(idx, fls[i], mode)
-		} else {
-			if reserve != nil {
-				reserve.next.Store(idx + 1)
-			}
-			f.finish(idx, fls[i], mode)
-			f.diskPut(idx, buf)
+		if reserve != nil {
+			reserve.next.Store(idx + 1)
+		}
+		if !f.publish(ctx, idx, fls[i], mode) {
+			f.endRun(first, fls, i+1, reserve)
+			break
 		}
 		// A published block belongs to the cache and its readers now; do
 		// not keep it alive until the rest of a long run has arrived.
@@ -3108,6 +3122,9 @@ func gateUrgent(ctx context.Context) bool {
 	if ctx.Value(directTailKey{}) != nil {
 		return false
 	}
+	if core.IsAwaitedText(ctx) {
+		return true
+	}
 	mode, ok := ctx.Value(fetchModeKey{}).(fetchMode)
 	return (!ok || mode == fetchUrgent || mode == fetchDurable || mode == fetchMetadata) && callerUrgent(ctx)
 }
@@ -3180,6 +3197,10 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 		return err
 	}
 	maxRun, _, _ := f.e.tuning()
+	if !tail && !core.IsEncoderWarm(ctx) && !core.IsWarmExtras(ctx) && !core.IsSubtitleRead(ctx) &&
+		(!core.HasWarmReadWindow(ctx) || core.SourceReadOrigin(ctx).Component == "playback.reserve") {
+		ctx = withKeepOnly(ctx)
+	}
 	if core.IsUnattendedMedia(ctx) {
 		return f.prefetchSerial(ctx, ranges, f.backgroundRun(maxRun))
 	}
@@ -3229,6 +3250,7 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 							return
 						}
 						if fl.err == nil {
+							f.keep(ctx, i, fl.data)
 							continue
 						}
 					}
@@ -3241,6 +3263,7 @@ func (f *remoteFile) prefetch(ctx context.Context, ranges [][2]int64) error {
 						return
 					}
 					core.AddPrefetchBytes(ctx, len(data))
+					f.keep(ctx, i, data)
 				}
 			}(idx, n)
 			idx += n
@@ -3479,6 +3502,9 @@ func (f *remoteFile) rangeGet(ctx context.Context, start, end int64, urgent bool
 				status = resp.StatusCode
 			}
 			f.serverErrors.answered(try, status)
+		}
+		if err == nil {
+			silenceFrom(ctx).answered(time.Now(), resp.StatusCode)
 		}
 		if errors.Is(err, errServerAsked) {
 			attempt-- // nothing was sent
@@ -3976,6 +4002,7 @@ func (e *Engine) get(ctx context.Context, u string, start, end, size int64, urge
 			if p := core.SourceProgressFrom(c); p != nil && p.Received != nil {
 				body.received = p.Received
 			}
+			body.silence, body.media = silenceFrom(c), resp.StatusCode/100 == 2
 			resp.Body = body
 			if pluginDemand && (resp.StatusCode == http.StatusPartialContent ||
 				resp.StatusCode == http.StatusOK && start == 0 && resp.ContentLength == size && !rangeErrorDocument(resp)) {
@@ -4305,6 +4332,9 @@ type stallBody struct {
 	timer    *time.Timer // nil when d <= 0
 	fired    atomic.Bool
 	received func(int)
+	silence  *silenceClock
+	media    bool // and no page that explains an error
+	ended    sync.Once
 }
 
 func newStallBody(rc io.ReadCloser, d time.Duration, stop context.CancelFunc, release func()) *stallBody {
@@ -4327,6 +4357,9 @@ func (b *stallBody) Read(p []byte) (int, error) {
 	if n > 0 && b.received != nil {
 		b.received(n)
 	}
+	if n > 0 {
+		b.silence.gave(time.Now(), b.media)
+	}
 	if err != nil && b.fired.Load() {
 		err = errBodyStalled
 	}
@@ -4340,6 +4373,7 @@ func (b *stallBody) Close() error {
 	err := b.rc.Close()
 	b.stop()
 	b.release()
+	b.ended.Do(func() { b.silence.done(time.Now(), b.fired.Load()) })
 	return err
 }
 
@@ -4378,6 +4412,9 @@ func (b *pluginFirstByteBody) Read(p []byte) (int, error) {
 	n, err := b.rc.Read(p)
 	if n > 0 && b.received != nil {
 		b.received(n)
+	}
+	if n > 0 {
+		b.silence.gave(time.Now(), b.media)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -4585,10 +4622,19 @@ func (e *Engine) send(ctx context.Context, hc *http.Client, u string, start, end
 	}
 	began = time.Now()
 	var resp *http.Response
+	silence := silenceFrom(ctx)
 	if p, ok := ctx.Value(directKey{}).(Payload); ok {
+		silence.asked(began, true)
 		resp, err = e.svc.directRequest(hc, req, p)
 	} else {
+		silence.asked(began, false)
 		resp, err = e.doMediaRequest(hc, req)
+	}
+	switch {
+	case err != nil:
+		silence.done(time.Now(), timedOut(err)) // the body does it otherwise
+	case resp.StatusCode/100 != 2:
+		silence.heard(time.Now())
 	}
 	var hostThrottle *torBoxHostThrottle
 	if errors.As(err, &hostThrottle) {
@@ -4978,13 +5024,27 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 	runLen := min(maxRun, freshRunBlocks)
 	if !live {
 		runLen = min(maxRun, max(1, lastBlock-first+1))
+		if core.IsAwaitedTextRun(ctx) {
+			// The text of a few seconds lies among half a minute of the film. Asked for in
+			// the pieces it is read in, it would stand in the queue twenty times, and
+			// each time takes a turn from the picture. The rest ends with the response.
+			runLen = awaitedTextRuns * maxRun
+			if f.e.passThrough() {
+				// Nothing holds the run back to its reader. Without a disk cache it waits
+				// for him in memory, apart from the picture's.
+				runLen = min(maxRun, awaitedTextMemory)
+			}
+		}
 	}
 	var liveRun, meterEpoch context.Context
 	var firstFlight *blockFlight
 	var refillAfterFirst bool
 	var sideRead bool
-	if mode == fetchMetadata {
+	switch {
+	case mode == fetchMetadata:
 		liveRun = ctx
+	case !live && core.IsAwaitedTextRun(ctx):
+		liveRun = responseCtx // one request for all the pieces of this response
 	}
 	n := 0
 	foreground := live && callerUrgent(ctx) && !core.IsPlaybackProbe(ctx) && !core.IsSpeculative(ctx)
@@ -5185,7 +5245,9 @@ func (s *httpSource) read(ctx context.Context, p []byte, off int64, mode fetchMo
 			}
 		}
 		blockRun := min(maxRun, max(runLen, lastBlock-idx+1))
-		if !live || sideRead {
+		if !live && core.IsAwaitedTextRun(ctx) {
+			blockRun = runLen
+		} else if !live || sideRead {
 			blockRun = min(maxRun, lastBlock-idx+1)
 		}
 		data, err := f.block(ctx, idx, mode, blockRun, liveRun, initial)

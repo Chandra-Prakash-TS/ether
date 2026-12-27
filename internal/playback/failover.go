@@ -98,6 +98,12 @@ func (m *Manager) preparedResolution(ctx context.Context, s *session, profile co
 				}
 			}
 			res, cached = warm.res, warm.probe
+			if warm.nextEpisode && !recentPlayProbe {
+				// What an app asks for right before Play is chosen by Play's rules.
+				ahead := *res
+				ahead.PreparedAhead = true
+				res = &ahead
+			}
 			if m.titleReleaseRejected(ctx, s.ident.key, res.Release) || m.releaseNeedsStallVerification(s.ident.key, res.Release.ID) {
 				res, cached, probeViewer = nil, nil, nil
 			}
@@ -381,7 +387,7 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 	// admission rules before asking the resolver for any replacements.
 	race := warmRaceFrom(ctx)
 	racedWarm := res != nil && !fromResume && (ctx.Value(warmOpenWinnerKey{}) != nil ||
-		race != nil && race.resolution != nil && race.resolution.Release.ID == res.Release.ID)
+		race != nil && race.resolution != nil && !race.weigh && race.resolution.Release.ID == res.Release.ID)
 	var preparedFallback *core.Resolution
 	var preparedFacts *probeCache
 	var preparedResume bool
@@ -1574,6 +1580,9 @@ func releasesFailed(n int, lastErr error, allUncached bool) error {
 		return fmt.Errorf("%w: %d releases failed (last: %w)", core.ErrNotAvailable, n, lastErr)
 	case errors.Is(lastErr, context.DeadlineExceeded):
 		return fmt.Errorf("%w: %d releases failed (last: %v): %w", core.ErrNotAvailable, n, lastErr, context.DeadlineExceeded)
+	case !core.SourcePausedUntil(lastErr).IsZero():
+		// It may be back in a moment (pressAgain).
+		return fmt.Errorf("%w: %d releases failed: %w", core.ErrNotAvailable, n, lastErr)
 	case errors.Is(lastErr, core.ErrSourceUnavailable), errors.Is(lastErr, core.ErrArticleMissing), errors.Is(lastErr, core.ErrArticleCorrupt), errors.Is(lastErr, core.ErrReleaseRejected):
 		return fmt.Errorf("%w: %d releases failed (last: %v): %w", core.ErrNotAvailable, n, lastErr, core.ErrSourceUnavailable)
 	}
@@ -2384,7 +2393,7 @@ func (m *Manager) probeGenerationFile(ctx context.Context, s *session, res *core
 		g.usenetUsed.Store(true)
 		return nil
 	})
-	if res.Release.Protocol == core.ProtocolUsenet && !s.caps.Download && !s.caps.StaticRead {
+	if !s.caps.Download && !s.caps.StaticRead {
 		if err := m.verifyStalledRanges(ctx, g); err != nil {
 			m.dropGeneration(g)
 			return nil, err
@@ -3430,7 +3439,13 @@ func (m *Manager) markBad(releaseID, reason string) {
 	}
 	ctx, cancel := context.WithTimeout(m.ctx, 10*time.Second)
 	defer cancel()
-	if err := m.deps.Resolver.MarkBad(ctx, releaseID, reason); err != nil {
+	mark := m.deps.Resolver.MarkBad
+	if behind, ok := m.deps.Resolver.(interface {
+		MarkBadBehind(context.Context, string, string) error
+	}); ok {
+		mark = behind.MarkBadBehind // somebody waits for the next copy
+	}
+	if err := mark(ctx, releaseID, reason); err != nil {
 		m.log.Warn("mark release bad failed", "release", releaseID, "err", err)
 	}
 }
@@ -3551,6 +3566,9 @@ type failoverOpts struct {
 	// a container tail/index read or predate a seek; resume at the
 	// player's latest segment request when the HLS session reports it.
 	followPlayer bool
+	// lasts waits, with the other copy open, until the fault has lasted long enough to
+	// change over. It returns false when the source is well again.
+	lasts func(context.Context) bool
 }
 
 func (m *Manager) failover(ctx context.Context, s *session, observed *generation, at time.Duration, reason string) (*generation, error) {
@@ -3810,7 +3828,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 		fo.reason = "upstream rate limit: " + OwnerError(sourceErr)
 	}
 	log := m.log.With("session", s.id, "key", s.ident.key, "at", at)
-	if !fo.encoder && !fo.ownerBlocked {
+	if !fo.encoder && !fo.ownerBlocked && fo.lasts == nil {
 		log.Warn("failing over", "release", cur.res.Release.Name, "reason", fo.reason, "down", fo.down)
 		failMsg := "Failing over from " + timelineReleaseName(cur.res.Release)
 		if fo.down {
@@ -4538,6 +4556,10 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			}
 			if fo.quietFailure {
 				log.Debug("failover found no working release", "err", lastErr)
+			} else if fo.down && !fo.startup {
+				// Slow is not broken: the film goes on with the copy it has. If that
+				// one ends, its own failure is told.
+				log.Warn("no better release for a slow playback; it goes on", "reason", fo.reason, "err", lastErr)
 			} else if !fo.startup && !deadInput && core.SourceRetryAt(lastErr).IsZero() {
 				log.Error("failover found no working release", "err", lastErr)
 				m.recordTimelineContext(ctx, s, TimelineEvent{
@@ -4555,7 +4577,7 @@ func (m *Manager) failoverWith(ctx context.Context, s *session, observed *genera
 			return nil, fmt.Errorf("playback: failover: %w", lastErr)
 		}
 
-		if fo.stillNeeded != nil && !fo.stillNeeded() {
+		if fo.lasts != nil && !fo.lasts(ctx) || fo.stillNeeded != nil && !fo.stillNeeded() {
 			m.dropGeneration(g)
 			return cur, nil
 		}

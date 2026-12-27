@@ -80,7 +80,7 @@ func pluginTitleRequestPredicate(d store.Dialect, q BrowseQuery, decl plugins.Me
 		add(year+" IN ("+store.Placeholders(len(bind))+")", bind...)
 	}
 	if len(f.ContentRatings) > 0 {
-		match, bind := pluginRatingMatches(d, f.ContentRatings)
+		match, bind := sharefilter.RatingsInSQL(projectedRating(d), "i.rating_level", f.ContentRatings)
 		add(match, bind...)
 	}
 	if f.MinRating > 0 {

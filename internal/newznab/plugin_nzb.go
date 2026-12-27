@@ -797,7 +797,7 @@ func (c *Client) lockNZBGrab(ctx context.Context, id string) (func(), error) {
 	if err := acquireSlot(ctx, nzbSessionSlots, 1); err != nil {
 		return nil, err
 	}
-	unlock, err := store.SessionLock(ctx, c.db, "nzb-grab:"+c.indexerID()+":"+id)
+	unlock, err := store.PersonSessionLock(ctx, c.db, "nzb-grab:"+c.indexerID()+":"+id)
 	if err != nil {
 		nzbSessionSlots.Release(1)
 		return nil, err

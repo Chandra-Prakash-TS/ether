@@ -212,7 +212,7 @@ func (d *openingDoor) besideOnly(channel, source string) {
 	d.mu.Lock()
 	for key, o := range d.inputs {
 		if key == openingKey(channel, source) || strings.HasPrefix(key, openingKey(channel, source)+"\x00") {
-			o.failed = min(o.failed, 1)
+			o.failed, o.last, o.ahead = min(o.failed, 1), o.opened, false
 		}
 	}
 	d.mu.Unlock()

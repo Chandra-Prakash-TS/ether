@@ -680,5 +680,13 @@ func TestNewStartsAskEarlierNotMore(t *testing.T) {
 		if at := d.press("c"); time.Until(at) > openingRest || at.IsZero() {
 			t.Fatalf("the next start waits %s", time.Until(at))
 		}
+		// A backup whose place has just been given up for it does not pay for that.
+		for range 2 {
+			d.besideOnly("c", "one")
+			if at := d.inputs[key].next(); at.Sub(pressed) > openingGap {
+				t.Fatalf("the backup waits %s", at.Sub(pressed))
+			}
+			d.inputs[key].failed, d.inputs[key].ahead = openingLong, true
+		}
 	})
 }

@@ -44,6 +44,8 @@ const (
 type openingDoor struct {
 	mu     sync.Mutex
 	inputs map[string]*openings
+	// waits has the channels with a start that waits for an input (startWhenOpen).
+	waits map[string]chan struct{}
 }
 
 type openings struct {
@@ -65,7 +67,7 @@ func (e *earlyOpeningError) Error() string {
 // Unwrap is what the provider answered last, with the time left to wait.
 func (e *earlyOpeningError) Unwrap() error {
 	last := *Diagnose("upstream_headers", e.why)
-	last.RetryAfter, last.early = max(time.Until(e.until), time.Second), true
+	last.RetryAfter, last.early, last.askAt = max(time.Until(e.until), time.Second), true, e.until
 	return &last
 }
 
@@ -325,4 +327,81 @@ func refusedInText(err error) bool {
 func waitForOpening(ctx context.Context, err error) bool {
 	var early *earlyOpeningError
 	return errors.As(err, &early) && sleepCtx(ctx, time.Until(early.until))
+}
+
+// startWhenOpen runs a start of a channel. A person presses once: where Ether
+// did not ask an input because it had asked a moment ago, the start waits until
+// it may and runs again. Of several starts of a channel one waits and asks, the
+// others join it.
+func (s *Service) startWhenOpen(ctx context.Context, channel string, start func() error) error {
+	until := time.Now().Add(openingRest)
+	done := func() {}
+	for {
+		err := start()
+		done()
+		at := askAgainAt(err)
+		if at.IsZero() || ctx.Err() != nil {
+			return err
+		}
+		if done = s.inputRelay.door.wait(ctx, channel, at, until); done == nil {
+			return err
+		}
+	}
+}
+
+// askAgainAt is when the first of the inputs that were not asked may be; zero
+// without one.
+func askAgainAt(err error) (at time.Time) {
+	var tune *TuneError
+	if !errors.As(err, &tune) {
+		return at
+	}
+	at = tune.askAt
+	for _, input := range tune.Inputs {
+		if !input.askAt.IsZero() && (at.IsZero() || input.askAt.Before(at)) {
+			at = input.askAt
+		}
+	}
+	return at
+}
+
+// wait holds a start of channel until at, or until the start that already
+// waits has gone through. It returns what to call after the start; nil when
+// that would be later than until.
+func (d *openingDoor) wait(ctx context.Context, channel string, at, until time.Time) func() {
+	d.mu.Lock()
+	first := d.waits[channel]
+	if first == nil {
+		if at.After(until) {
+			d.mu.Unlock()
+			return nil
+		}
+		first = make(chan struct{})
+		if d.waits == nil {
+			d.waits = map[string]chan struct{}{}
+		}
+		d.waits[channel] = first
+		d.mu.Unlock()
+		done := func() {
+			d.mu.Lock()
+			delete(d.waits, channel)
+			d.mu.Unlock()
+			close(first)
+		}
+		if !sleepCtx(ctx, time.Until(at)) {
+			done()
+			return nil
+		}
+		return done
+	}
+	d.mu.Unlock()
+	timeout := time.NewTimer(time.Until(until))
+	defer timeout.Stop()
+	select {
+	case <-first:
+		return func() {}
+	case <-timeout.C:
+	case <-ctx.Done():
+	}
+	return nil
 }

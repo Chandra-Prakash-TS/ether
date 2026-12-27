@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -428,5 +429,71 @@ func TestABackupIsAskedAgainWhenThePlaceIsNotFreeYet(t *testing.T) {
 	p.recover(t.Context(), "input failed")
 	if first.Load() != 1 || second.Load() != 2 {
 		t.Fatalf("the input was asked %d times, the backup %d times", first.Load(), second.Load())
+	}
+}
+
+// A person presses once. Where Ether may not ask the provider yet the start
+// waits and then asks, once for everybody who pressed meanwhile.
+func TestAPressWaitsUntilItsInputMayBeAsked(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		rested  time.Duration // how long ago the input was opened last
+		away    bool          // the provider goes on refusing
+		people  int64
+		inputs  []string
+		plays   string
+		first   int32 // openings of the first input
+		atLeast time.Duration
+	}{
+		{"soon", openingRest - 2700*time.Millisecond, false, 1, []string{"first"}, "first", 1, 2 * time.Second},
+		{"just opened", 0, false, 1, []string{"first"}, "first", 1, openingRest - time.Second},
+		{"two people", openingRest - 3*time.Second, false, 2, []string{"first"}, "first", 2, // a list is read by each
+			2 * time.Second},
+		{"still away", openingRest - 3*time.Second, true, 3, []string{"first"}, "", 1, 2 * time.Second},
+		{"another input is well", 0, false, 1, []string{"first", "second"}, "second", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var first atomic.Int32
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/first" {
+					first.Add(1)
+					if tc.away {
+						http.Error(w, "unavailable", http.StatusServiceUnavailable)
+						return
+					}
+				}
+				fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nmedia.ts\n")
+			}))
+			t.Cleanup(up.Close)
+			s := testService(t, Options{HTTPClient: up.Client()})
+			c := Channel{ID: "c", Name: "News", Number: "1", Kind: "iptv", Enabled: true}
+			for i, input := range tc.inputs {
+				c.StreamSources = append(c.StreamSources, StreamSource{ID: input, URL: up.URL + "/" + input, Enabled: true, Priority: i})
+			}
+			c, err := s.SaveChannel(t.Context(), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.inputRelay.door.inputs = map[string]*openings{openingKey(c.ID, "first"): {
+				failed: openingBurst, last: time.Now().Add(-tc.rested), why: providerResponseError(http.StatusServiceUnavailable)}}
+			began := time.Now()
+			var pressed sync.WaitGroup
+			for user := range tc.people {
+				pressed.Go(func() {
+					info, err := s.Tune(t.Context(), &core.User{ID: user + 1}, c.ID, core.ClientCaps{})
+					if info.ActiveSourceID != tc.plays || (err == nil) != (tc.plays != "") {
+						t.Errorf("plays %q, want %q: %v", info.ActiveSourceID, tc.plays, err)
+					}
+				})
+			}
+			pressed.Wait()
+			if took := time.Since(began); took < tc.atLeast {
+				t.Errorf("asked after %v", took)
+			}
+			if n := first.Load(); n != tc.first {
+				t.Errorf("the input was opened %d times, want %d", n, tc.first)
+			}
+		})
 	}
 }

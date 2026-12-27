@@ -789,7 +789,7 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 	if useBroadcast {
 		var relaySeed *steadyLink
 		err = switchTx.retryEncoder(ctx, func() error {
-			return s.startBroadcastWithRelaySeed(ctx, ss, &relaySeed)
+			return s.startWhenOpen(ctx, c.ID, func() error { return s.startBroadcastWithRelaySeed(ctx, ss, &relaySeed) })
 		})
 		defer relaySeed.close(s)
 		if errors.Is(err, errSteadyRefused) {
@@ -800,7 +800,11 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 				err = switchTx.retryEncoder(ctx, func() error {
 					seed := relaySeed
 					relaySeed = nil
-					return s.startIPTVSession(ctx, ss, seed)
+					return s.startWhenOpen(ctx, c.ID, func() error {
+						used := seed
+						seed = nil
+						return s.startIPTVSession(ctx, ss, used)
+					})
 				})
 			}
 		}
@@ -809,7 +813,9 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, c.SourceID, err)
 		}
 	} else {
-		err = switchTx.retryEncoder(ctx, func() error { return s.startIPTVSession(ctx, ss, nil) })
+		err = switchTx.retryEncoder(ctx, func() error {
+			return s.startWhenOpen(ctx, c.ID, func() error { return s.startIPTVSession(ctx, ss, nil) })
+		})
 		if err != nil {
 			s.stop(ss.info.ID, u, false)
 			return SessionInfo{}, s.wrapProviderConnectionCap(ctx, c.SourceID, err)
@@ -1040,7 +1046,7 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 		ss.mu.Unlock()
 	}
 
-	err := s.startIPTVSession(ctx, ss, nil)
+	err := s.startWhenOpen(ctx, ss.info.Channel.ID, func() error { return s.startIPTVSession(ctx, ss, nil) })
 	if err != nil {
 		s.stop(ss.info.ID, u, false)
 		return SessionInfo{}, err

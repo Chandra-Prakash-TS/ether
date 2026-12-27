@@ -232,15 +232,11 @@ func providerURL(p config.Posters, t *core.Title) (string, bool) {
 		if id <= 0 {
 			return "", false
 		}
-		u, _ := url.Parse(strings.TrimRight(p.BaseURL, "/") + "/poster")
-		q := u.Query()
-		q.Set("tmdb_id", strconv.FormatInt(id, 10))
-		q.Set("type", kind)
-		if p.APIKey != "" {
-			q.Set("access_key", p.APIKey)
+		q := url.Values{"tmdb_id": {strconv.FormatInt(id, 10)}, "type": {kind}}
+		if imdb != "" && strings.Contains(p.BaseURL, "?") {
+			q.Set("imdb_id", imdb)
 		}
-		u.RawQuery = q.Encode()
-		return u.String(), true
+		return config.PosterAccount{BaseURL: p.BaseURL, APIKey: p.APIKey, URLTemplate: p.URLTemplate}.PostersPlusURL(q), true
 	case "rpdb":
 		if id <= 0 {
 			return "", false

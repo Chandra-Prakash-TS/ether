@@ -228,3 +228,36 @@ it.each([
     }
   },
 );
+
+it("hides the keys of a pasted PostersPlus link before it is saved", async () => {
+  vi.mocked(apiFetch).mockClear();
+  vi.mocked(api.getConfig).mockResolvedValue(
+    {} as unknown as Awaited<ReturnType<typeof api.getConfig>>,
+  );
+  render(
+    <MemoryRouter>
+      <PosterAccounts locked={false}>{(cards) => <>{cards}</>}</PosterAccounts>
+    </MemoryRouter>,
+  );
+  const setUp = await screen.findByRole("button", { name: /Set up PostersPlus/ });
+  await waitFor(() => expect(setUp).toBeEnabled());
+  fireEvent.click(setUp);
+  const url = await screen.findByLabelText("Server URL");
+  fireEvent.input(url, {
+    target: {
+      value:
+        "https://posters.example/poster?tmdb_id={tmdb_id?}&vpcb=e0b84f&tmdb_key=hidden-tmdb&access_key=hidden%26access",
+    },
+    inputType: "insertFromPaste",
+  });
+  expect(url).toHaveValue("https://posters.example/poster?tmdb_id={tmdb_id?}&vpcb=e0b84f");
+  expect(screen.getByLabelText("API key")).toHaveAttribute("type", "password");
+  expect(screen.getByLabelText("API key")).toHaveValue("hidden&access");
+  fireEvent.click(screen.getByRole("button", { name: "Save and enable" }));
+  await waitFor(() => expect(apiFetch).toHaveBeenCalled());
+  const [, sent] = vi.mocked(apiFetch).mock.calls[0]!;
+  expect(JSON.parse(sent!.body as string).accounts.postersplus).toMatchObject({
+    apiKey: "hidden&access",
+    urlTemplate: "tmdb_key=hidden-tmdb",
+  });
+});

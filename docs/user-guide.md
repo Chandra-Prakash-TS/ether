@@ -2173,6 +2173,11 @@ exports your design.
 **Poster sources** picks TMDB (the default) or a poster provider you have set
 up under **Integrations**.
 
+**Use your PostersPlus style:** paste the settings link you copied in PostersPlus into
+**Server URL** on the **PostersPlus** card. The copied link of any app works. Ether
+keeps the style and fills in each title itself. Keys in the link are stored sealed and
+not shown again. A share link changes the style and keeps the server you have set up.
+
 Cinema combines scores and title details in glass badges. Spotlight uses the
 accent colour for prominent badges and adds recent-release signals when they
 exist. Essential keeps a small, unboxed score. Finishes, placement, size, colour

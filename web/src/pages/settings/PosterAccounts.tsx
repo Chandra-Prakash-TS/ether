@@ -108,6 +108,38 @@ function refusal(error: unknown, id: string) {
   }
   return { at, named, rest: named.length > 0 && named.length === fields.length ? null : error };
 }
+/**
+ * Moves the keys of a pasted PostersPlus link out of the readable address: the
+ * access key into the key field, the others into the template, which isn't shown.
+ * Saving takes the link apart the same way (config.WithPostersPlusLink).
+ */
+export function hideLinkKeys(value: Posters): Posters {
+  const [server = "", ...rest] = value.baseUrl.split("?");
+  if (value.source !== "postersplus" || rest.length === 0) return value;
+  const kept: string[] = [];
+  const keys: string[] = [];
+  let apiKey = value.apiKey;
+  for (const part of rest.join("?").split("&")) {
+    const at = part.indexOf("=");
+    const name = (at < 0 ? part : part.slice(0, at)).trim().toLowerCase();
+    if (!/key|token|secret|password|auth/.test(name) || part.includes("{")) kept.push(part);
+    else if (name !== "access_key") keys.push(part);
+    else {
+      try {
+        apiKey = decodeURIComponent(part.slice(at + 1).replaceAll("+", " ")) || apiKey;
+      } catch {
+        kept.push(part);
+      }
+    }
+  }
+  if (kept.length === rest.join("?").split("&").length) return value;
+  return {
+    ...value,
+    baseUrl: kept.length ? server + "?" + kept.join("&") : server,
+    apiKey,
+    urlTemplate: keys.length ? keys.join("&") : value.urlTemplate,
+  };
+}
 
 function PosterAccountForm({
   value,
@@ -127,7 +159,19 @@ function PosterAccountForm({
             <Input
               id="poster-url"
               value={value.baseUrl}
-              onChange={(e) => onChange({ ...value, baseUrl: e.target.value })}
+              placeholder={
+                value.source === "postersplus" ? "https://postersplus.example/poster?…" : undefined
+              }
+              spellCheck={false}
+              onChange={(e) => {
+                const next = { ...value, baseUrl: e.target.value };
+                const pasted = (e.nativeEvent as InputEvent).inputType === "insertFromPaste";
+                onChange(pasted ? hideLinkKeys(next) : next);
+              }}
+              onBlur={() => {
+                const next = hideLinkKeys(value);
+                if (next !== value) onChange(next);
+              }}
             />
           </Field>
         )}

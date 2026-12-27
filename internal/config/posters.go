@@ -83,6 +83,9 @@ func (p Posters) Selected() Posters {
 	if a == nil || !a.Enabled {
 		return Posters{Generation: p.Generation}
 	}
+	if p.Source == "postersplus" {
+		*a = a.WithPostersPlusLink()
+	}
 	return Posters{Generation: p.Generation, Enabled: true, Source: p.Source, BaseURL: a.BaseURL, APIKey: a.APIKey, URLTemplate: a.URLTemplate, Profile: a.Profile}
 }
 func PostersEqual(a, b Posters) bool {
@@ -144,6 +147,9 @@ func (p Posters) Validate() error {
 		accounts := p.Accounts.Entries()
 		for _, source := range slices.Sorted(maps.Keys(accounts)) {
 			a := accounts[source]
+			if source == "postersplus" {
+				*a = a.WithPostersPlusLink()
+			}
 			if err := (Posters{Enabled: a.Enabled, Source: source, BaseURL: a.BaseURL, APIKey: a.APIKey, URLTemplate: a.URLTemplate, Profile: a.Profile}).Validate(); err != nil {
 				if field := (*PosterFieldError)(nil); errors.As(err, &field) {
 					return &PosterFieldError{"accounts." + source + "." + field.Field, field.Message}
@@ -159,7 +165,11 @@ func (p Posters) Validate() error {
 		}
 		return nil
 	}
-	if len(p.URLTemplate) > 8192 || len(p.APIKey) > 2048 || len(p.BaseURL) > 2048 || len(p.Profile) > 256 {
+	addressLimit := 2048
+	if p.Source == "postersplus" {
+		addressLimit = postersPlusLinkLimit
+	}
+	if len(p.URLTemplate) > 8192 || len(p.APIKey) > 2048 || len(p.BaseURL) > addressLimit || len(p.Profile) > 256 {
 		return errors.New("poster settings exceed length limit")
 	}
 	if !p.Enabled {
@@ -170,7 +180,14 @@ func (p Posters) Validate() error {
 		if p.APIKey == "" {
 			return &PosterFieldError{"apiKey", "An API key is required."}
 		}
-	case "postersplus", "xrdb":
+	case "postersplus":
+		if err := posterAddress("baseUrl", p.BaseURL); err != nil {
+			return err
+		}
+		if !(PosterAccount{BaseURL: p.BaseURL, APIKey: p.APIKey, URLTemplate: p.URLTemplate}).validPostersPlusLink() {
+			return &PosterFieldError{"baseUrl", "PostersPlus needs the HTTP(S) address of its server or a settings link, without a user name"}
+		}
+	case "xrdb":
 		if err := posterAddress("baseUrl", p.BaseURL); err != nil {
 			return err
 		}

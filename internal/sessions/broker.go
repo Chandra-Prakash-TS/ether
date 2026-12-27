@@ -70,8 +70,10 @@ type BrokerDeps struct {
 	// LookupVersionRelease retrieves title-scoped metadata for a stored release.
 	LookupVersionRelease func(core.RatingKey, string) (core.Release, bool)
 	// ProjectVersionSlots reconstructs the cheap list projection on a play request.
-	ProjectVersionSlots    func(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error)
-	VersionDiscoveryOnPlay func(context.Context, frontend.Protocol, *core.Viewer, *core.Title) bool
+	ProjectVersionSlots func(context.Context, core.ResolveRequest, int, bool) ([]core.ReleaseVariant, error)
+	// VersionSourceUnavailable reports a copy that is known to be broken.
+	VersionSourceUnavailable func(core.RatingKey, core.Release) bool
+	VersionDiscoveryOnPlay   func(context.Context, frontend.Protocol, *core.Viewer, *core.Title) bool
 	// SelectScopedTracks receives the authenticated device as well. If present,
 	// it replaces SelectTracks and must preserve the unscoped behavior.
 	SelectScopedTracks func(context.Context, *core.Viewer, core.Device, *core.Title, core.MediaInfo, core.DecideOptions, bool, bool) (core.DecideOptions, error)
@@ -1339,24 +1341,52 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 			b.deps.Logger.DebugContext(prepareCtx, "Vela Play admission ready for source preparation",
 				"title_key", req.Item, "admission_ms", b.deps.Now().Sub(requested).Milliseconds())
 		}
-		ps, err = b.prepareSurface(prepareCtx, playback, v, req.Item, req.Caps, release, prepareExact)
+		openCtx := prepareCtx
+		givesWay := play && allowListedLookup && !req.Intent.KeepVersion && prepareExact && versionHandle != "" &&
+			!autoRelease && !core.IsAutoVersionSelector(selector)
+		if givesWay {
+			picked := b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered)).Release
+			picked.ID = release
+			var endPatience context.CancelFunc
+			openCtx, endPatience = b.withPickPatience(prepareCtx, v, title, req, picked)
+			defer endPatience()
+		}
+		ps, err = b.prepareSurface(openCtx, playback, v, req.Item, req.Caps, release, prepareExact)
 		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && !req.Intent.KeepVersion && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
 			offered = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered))
 			audio := req.Intent.AudioLanguage
 			if track, _ := selectedOfferedAudio(&req.Intent, offered.PlaybackFacts()); track != nil {
 				audio = track.Language
 			}
-			ps, err = core.RetryVersionCopy(ctx, offered, audio, err, func(copyCtx context.Context, slot string) (*core.PlaySession, error) {
+			copyCtx := ctx
+			if givesWay {
+				copyCtx = openCtx
+			}
+			ps, err = core.RetryVersionCopy(copyCtx, offered, audio, err, func(copyCtx context.Context, slot string) (*core.PlaySession, error) {
 				return b.prepareSurface(copyCtx, playback, v, req.Item, req.Caps, slot, true)
 			})
 			if err == nil && ps != nil {
 				release = ps.Resolution.Release.ID
-				if req.Intent.SubtitleSet && req.Intent.Options.SubtitleStream >= 0 {
-					req.Intent.SubtitleSet, req.Intent.Options.SubtitleStream = false, -1
+				forgetPickedSubtitle(&req.Intent)
+			}
+		}
+		if err != nil && givesWay && ctx.Err() == nil && (openCtx.Err() != nil || core.VersionGivesWay(err)) {
+			// One press ends in an error only when nothing plays at all.
+			autoCtx := core.WithAutomaticVersion(ctx)
+			if b.videoOff(req.Caps) {
+				autoCtx = b.withVideoCopyAdmission(autoCtx, req, title, clientCap)
+			}
+			if instead, autoErr := b.prepareSurface(autoCtx, playback, v, req.Item, req.Caps, "", false); autoErr == nil && instead != nil && instead.Resolution != nil {
+				if b.deps.Logger != nil {
+					b.deps.Logger.InfoContext(ctx, "picked version does not open, playing the automatic one", "title_key", req.Item, "protocol", req.Protocol, "err", err)
 				}
-				if req.Intent.SubtitleOrdinal != nil && *req.Intent.SubtitleOrdinal >= 0 {
-					req.Intent.SubtitleOrdinal = nil
-				}
+				ps, err = instead, nil
+				release = ps.Resolution.Release.ID
+				req.Version, req.Intent.ExactVersion = release, false
+				prepareExact, autoRelease = false, true
+				forgetPickedSubtitle(&req.Intent)
+			} else if autoErr != nil && openCtx.Err() != nil {
+				err = autoErr // the pick only ran out of its time
 			}
 		}
 		_, boundedPrepare := ctx.Value(prepareDeadlineKey{}).(time.Time)

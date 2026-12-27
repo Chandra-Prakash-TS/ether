@@ -132,8 +132,9 @@ When a title has more than one release, the Jellyfin and Emby apps' version
 picker lists Ether's top ranked releases: an **Auto** entry, which is the
 release Ether picks for the device, followed by each ranked release named by
 its resolution, source, codec/HDR, audio and size, such as
-`2160p WEB-DL HEVC DV · TrueHD 7.1 · 18.4 GB`. Picking a version plays exactly
-that release. **Auto** avoids a video transcode when another release can play
+`2160p WEB-DL HEVC DV · TrueHD 7.1 · 18.4 GB`. Picking a version plays that
+release. If it does not open, or breaks while it plays, Ether goes on with the
+copy nearest to it. **Auto** avoids a video transcode when another release can play
 directly or remux for the device. **Playback › Streams & transcoding › Automatic playback**
 controls how much weight that device fit receives: **Prefer** is the default,
 **Strongly prefer** gives it more weight, and **Only when possible** excludes

@@ -410,7 +410,7 @@ func TestVersionSelectionDelegatesToBroker(t *testing.T) {
 	r := httptest.NewRequest("POST", "/Items/"+ids.RatingKeyGUID(5)+"/PlaybackInfo?MediaSourceId=variant-1", strings.NewReader(`{"IsPlayback":false}`))
 	r.Header.Set("X-Emby-Token", "grant")
 	inst.Handler().ServeHTTP(w, r)
-	if w.Code != 200 || version != "variant-1" || !keepVersion {
+	if w.Code != 200 || version != "variant-1" || keepVersion {
 		t.Fatal(w.Code, version, w.Body.String())
 	}
 }

@@ -31,11 +31,20 @@ Pass `playingVersionId` as `versionId` on `POST /vela/v0/playback` to
 reopen that release, or send it on
 `POST /vela/v0/sessions/{id}/commands` with `kind: "version"` to select it
 on the active session. An explicit selection opens the requested release.
-If it is unavailable, Ether returns HTTP 409 with `version_unavailable`
-and keeps the existing session on its current source. A source still
-being prepared can return HTTP 503 with `version_preparing` and retry
-guidance. Auto can choose another release and reports the release it
-actually opened.
+
+A start (`POST /vela/v0/playback`) whose release does not open goes on in the
+same request: with another copy of the same picture and edition, then with the
+automatic choice. The plan still names the selection in `selectedVersionId`,
+and `playingVersionId` and `playingLabel` say what plays. The same holds for a
+selected release that breaks while it plays. HTTP 409 with
+`version_unavailable` means that nothing plays.
+
+A `version` command on an active session does not fall back. If the release is
+unavailable, Ether returns HTTP 409 with `version_unavailable` and keeps the
+session on its current source. A source still being prepared can return HTTP 503
+with `version_preparing` and retry guidance.
+
+Auto can choose another release and reports the release it actually opened.
 
 A listed release with a recorded source failure has
 `sourceAvailability: "unavailable"`, `availability: "unavailable"`,

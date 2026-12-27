@@ -307,8 +307,14 @@ func changedStreams(old map[string]Channel, cs []Channel) []string {
 	}
 	var out []string
 	for id, o := range old {
-		if n, ok := now[id]; !ok || n.StreamURL != o.StreamURL || n.Transcode != o.Transcode ||
-			(hasInputMergeRules(o) || hasInputMergeRules(n) || o.MergedInto != n.MergedInto) && mergePlaybackChanged(o, n) {
+		n, ok := now[id]
+		changed := !ok || n.Transcode != o.Transcode
+		if hasInputMergeRules(o) || hasInputMergeRules(n) || o.MergedInto != n.MergedInto {
+			changed = changed || mergePlaybackChanged(o, n)
+		} else {
+			changed = changed || n.StreamURL != o.StreamURL
+		}
+		if changed {
 			out = append(out, id)
 		}
 	}

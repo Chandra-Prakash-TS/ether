@@ -760,15 +760,28 @@ func (s *Service) reconcileImportedMerges(ctx context.Context, tx *sql.Tx, src S
 	return crossChanged, invalidated, written, nil
 }
 
-// mergePlaybackChanged includes backup-only changes. Running sessions may
-// hold the previous fallback list even when their first URL still matches.
+// mergePlaybackChanged reports whether a channel can no longer play as it does: one of its
+// inputs is gone, turned off or another. A new order, or an input more, ends nobody's
+// picture. Both count from the next start: a refresh does that by itself, as soon as Ether
+// has seen how large a picture really is.
 func mergePlaybackChanged(before, after Channel) bool {
-	return before.StreamURL != after.StreamURL || before.MergedInto != after.MergedInto ||
-		!slices.EqualFunc(before.StreamSources, after.StreamSources, func(a, b StreamSource) bool {
-			return a.ID == b.ID && a.URL == b.URL && a.Enabled == b.Enabled &&
-				a.AuthSourceID == b.AuthSourceID && a.MergedFrom == b.MergedFrom &&
-				a.AutoFrom == b.AutoFrom && maps.Equal(a.Headers, b.Headers)
-		})
+	if before.MergedInto != after.MergedInto {
+		return true
+	}
+	now := make(map[string]StreamSource, len(after.StreamSources))
+	for _, src := range after.StreamSources {
+		now[src.ID] = src
+	}
+	for _, a := range before.StreamSources {
+		b, ok := now[a.ID]
+		if a.Enabled && (!ok || !b.Enabled || a.URL != b.URL || a.AuthSourceID != b.AuthSourceID ||
+			a.MergedFrom != b.MergedFrom || a.AutoFrom != b.AutoFrom || !maps.Equal(a.Headers, b.Headers)) {
+			return true
+		}
+	}
+	return before.StreamURL != after.StreamURL && !slices.ContainsFunc(after.StreamSources, func(src StreamSource) bool {
+		return src.Enabled && src.URL == before.StreamURL
+	})
 }
 
 // reconcileInputMergesTx applies the plan to the revision visible in tx, which

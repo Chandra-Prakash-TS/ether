@@ -235,6 +235,69 @@ func TestAnInputThatStopsStepsBackForAWhile(t *testing.T) {
 	begins("when both stop", first)
 }
 
+// Those who watch the second input say nothing about the first, which their session was tuned
+// with: on a converted channel or a shared copy it stays held back. And one outage counts
+// once, however often every input fails in it.
+func TestAStoppedInputIsJudgedByItself(t *testing.T) {
+	var now atomic.Int64
+	now.Store(time.Date(2026, 12, 27, 20, 0, 0, 0, time.UTC).UnixNano())
+	later := func(d time.Duration) { now.Add(int64(d)) }
+	first := StreamSource{ID: "one", Name: "First", URL: "https://a.invalid/one.ts", Enabled: true}
+	second := StreamSource{ID: "two", Name: "Second", URL: "https://b.invalid/two.ts", Enabled: true, Priority: 1}
+	for name, viewer := range map[string]*session{
+		"converted":   {broadcast: &broadcastLease{}},
+		"shared copy": {},
+		"outage":      nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := testService(t, Options{Now: func() time.Time { return time.Unix(0, now.Load()) }})
+			c, err := s.SaveChannel(t.Context(), Channel{ID: "c", Name: "Sports", Number: "1", Kind: "iptv", Enabled: true, StreamURL: first.URL, OwnerStreamSources: true, StreamSources: []StreamSource{first, second}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			leads := func(when string, want StreamSource) {
+				t.Helper()
+				if got := s.orderedSourceCandidates(c); len(got) != 2 || got[0].ID != want.ID {
+					t.Errorf("%s: a start tries %v, want %s first", when, got, want.Name)
+				}
+			}
+			stops := func(src StreamSource) {
+				s.recordSourceHealth(c.ID, src, nil, true)
+				later(5 * time.Second)
+				s.recordSourceHealth(c.ID, src, errOriginStalled, false)
+			}
+			if viewer == nil {
+				for range 6 {
+					stops(first)
+					stops(second)
+				}
+				leads("both are down", first)
+				for range 3 {
+					s.recordSourceHealth(c.ID, second, nil, true)
+					later(time.Minute)
+				}
+				s.recordSourceHealth(c.ID, first, nil, false)
+				leads("the second is back", second)
+				later(8 * time.Minute)
+				leads("ten minutes later", first)
+				return
+			}
+			viewer.info.Channel, viewer.inputSource = c, first
+			if viewer.broadcast == nil {
+				viewer.owned = &ownedLease{relay: &relayProducer{}}
+				viewer.sharedInput.Store(&session{inputSource: second})
+			}
+			stops(first)
+			for range 5 {
+				later(time.Minute)
+				s.touchMedia(viewer)
+			}
+			s.recordSourceHealth(c.ID, first, nil, false)
+			leads("after five minutes of the second", second)
+		})
+	}
+}
+
 // Somebody watches a channel whose merge rules sort the inputs. Ether has seen that the one
 // called HD is larger than the one called FHD, and the next refresh turns them round: for
 // the next start. Nobody's picture ends for that, nor for an input more. It ends when an

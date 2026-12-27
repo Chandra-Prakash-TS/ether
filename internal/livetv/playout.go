@@ -1182,11 +1182,16 @@ func (s *Service) touchMedia(ss *session) {
 	ss.consumed = true
 	ss.mediaStarted = true
 	ss.last = s.o.Now()
-	// A shared passthrough timeline may have left the source this tune
-	// selected; its producer records the health of what actually plays.
-	shared := ss.owned != nil && ss.owned.relay == nil
+	// A broadcast or a shared passthrough timeline may have left the source this
+	// tune selected; its producer records the health of what actually plays.
+	shared := ss.broadcast != nil || ss.owned != nil && ss.owned.relay == nil
 	src := ss.inputSource
 	ss.mu.Unlock()
+	if input := ss.sharedInput.Load(); input != nil {
+		input.mu.Lock()
+		src = input.inputSource
+		input.mu.Unlock()
+	}
 	if first {
 		s.sessionLog(ss).Info("live media first requested", "since_tune", s.o.Now().Sub(ss.info.StartedAt))
 	}

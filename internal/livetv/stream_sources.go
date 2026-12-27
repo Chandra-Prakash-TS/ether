@@ -482,8 +482,9 @@ const sourceStopRecovers = 2 * time.Minute
 
 // noteStop notes that an input which was playing has stopped. It may open well at every
 // check and stop again after twenty seconds with every viewer, so a check that opens it
-// doesn't give its place back: only time does. Each stop doubles that, until it has played
-// longer than it was held back for.
+// doesn't give its place back: only time does. Stopping again once that time is over doubles
+// it, until the input has played longer than it was held back for. What it does while it is
+// held back adds nothing: in one outage every input fails many times.
 func (h *streamSourceHealth) noteStop(now time.Time, err error, played bool) {
 	switch {
 	case played:
@@ -494,12 +495,20 @@ func (h *streamSourceHealth) noteStop(now time.Time, err error, played bool) {
 			h.stopped = time.Time{} // it stumbled, and plays on
 		}
 	case err != nil && !h.playingSince.IsZero():
-		held := h.stopCounts
-		if now.Sub(h.playingSince) > held {
+		held, playedFor := h.stopCounts, now.Sub(h.playingSince)
+		h.playingSince = time.Time{}
+		if h.heldBack(now) {
+			return
+		}
+		if playedFor > held {
 			held = 0
 		}
-		h.stopped, h.stopCounts, h.playingSince = now, min(max(2*held, sourceFailureCounts), sourceStopCountsMost), time.Time{}
+		h.stopped, h.stopCounts = now, min(max(2*held, sourceFailureCounts), sourceStopCountsMost)
 	}
+}
+
+func (h *streamSourceHealth) heldBack(now time.Time) bool {
+	return !h.stopped.IsZero() && now.Sub(h.stopped) < h.stopCounts
 }
 
 // sourceStopped reports whether an input is held back because it stopped (noteStop).
@@ -507,7 +516,7 @@ func (s *Service) sourceStopped(channelID string, src StreamSource) bool {
 	s.sourceMu.Lock()
 	h := s.sourceHealth[sourceHealthKey(channelID, src)]
 	s.sourceMu.Unlock()
-	return !h.stopped.IsZero() && s.o.Now().Sub(h.stopped) < h.stopCounts
+	return h.heldBack(s.o.Now())
 }
 
 // orderedSourceCandidates lists a channel's enabled inputs, best first. Health

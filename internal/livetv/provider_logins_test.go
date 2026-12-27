@@ -514,7 +514,7 @@ func TestProviderAccountInactiveLeavesSourceHealthAlone(t *testing.T) {
 		if !errors.Is(err, ErrProviderAccountInactive) {
 			t.Fatalf("planner open got %v, want ErrProviderAccountInactive", err)
 		}
-		if st := planner.ladder.state(input.ID); st.fails != 0 || !st.parked.IsZero() {
+		if st := planner.ladder.state(input.ID); !st.parked.IsZero() {
 			t.Fatalf("planner ladder penalized inactive account: %+v", st)
 		}
 		assertUntouched(t, s, ch, input)

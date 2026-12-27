@@ -213,6 +213,15 @@ func TestFFmpegArgvCarriesNoProviderURLOrHeaders(t *testing.T) {
 	}
 	defer tc.Close()
 	s := testService(t, Options{Transcoder: tc, HTTPClient: up.Client()})
+	// This provider ends every answer after a few bytes. How often such a one is
+	// asked is another test's business: here every tool gets its turn.
+	go func() {
+		for sleepCtx(t.Context(), 10*time.Millisecond) {
+			s.inputRelay.door.mu.Lock()
+			clear(s.inputRelay.door.inputs)
+			s.inputRelay.door.mu.Unlock()
+		}
+	}()
 	// A Direct relay whose stub encoder never publishes a segment ends its
 	// tune at the deadline; the argv it was started with is what this test
 	// inspects.

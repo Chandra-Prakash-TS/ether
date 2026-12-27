@@ -422,7 +422,7 @@ func (p *providerBroadcastPlanner) failed(err error) time.Time {
 	if changed && a.decoder.decodedPairs.Load() != 0 {
 		p.ladder.changed(a.src.ID, true, now)
 	}
-	at := p.ladder.failed(a.src.ID, err, aired, failover, sourceIDs(candidates), now)
+	at := p.nextOpening(p.ladder.failed(a.src.ID, err, aired, failover, sourceIDs(candidates), now), now)
 	if p.ladder.state(a.src.ID).parked.After(now) && changed {
 		err, changed, failover = errSteadyChangeStorm, false, true
 	}
@@ -726,8 +726,17 @@ func (p *providerBroadcastPlanner) syncFailure(src StreamSource, err error, now 
 	candidates := sourceIDs(p.s.orderedSourceCandidates(p.channel))
 	p.mu.Lock()
 	p.ladder.opened(src.ID, now)
-	p.retryAt = p.ladder.failed(src.ID, err, false, true, candidates, now)
+	p.retryAt = p.nextOpening(p.ladder.failed(src.ID, err, false, true, candidates, now), now)
 	p.mu.Unlock()
+}
+
+// nextOpening is when the source the ladder chose is opened: when the ladder
+// says so, or else when the provider may be asked again.
+func (p *providerBroadcastPlanner) nextOpening(at, now time.Time) time.Time {
+	if due := p.s.inputRelay.door.due(p.channel.ID, p.ladder.next); due.After(now) {
+		return due
+	}
+	return at
 }
 
 func (p *providerBroadcastPlanner) firstFrameDeadline(id string, backup bool) time.Duration {

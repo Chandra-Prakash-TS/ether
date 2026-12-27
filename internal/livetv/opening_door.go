@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -85,14 +86,7 @@ func (d *openingDoor) enter(ctx context.Context, key string) error {
 		}
 		d.inputs[key] = o
 	}
-	at := now
-	switch {
-	case o.failed == 0:
-	case o.failed < openingBurst:
-		at = o.last.Add(openingGap)
-	default:
-		at = o.last.Add(openingRest)
-	}
+	at := later(o.next(), now)
 	wait := at.Sub(now)
 	if deadline, ok := ctx.Deadline(); wait > openingWait || wait > 0 && ok && at.After(deadline) {
 		err := &earlyOpeningError{until: at, why: o.why}
@@ -114,6 +108,35 @@ func (d *openingDoor) enter(ctx context.Context, key string) error {
 	}
 	return nil
 }
+
+// next is when an input may be opened again.
+func (o *openings) next() time.Time {
+	switch {
+	case o.failed == 0:
+		return time.Time{}
+	case o.failed < openingBurst:
+		return o.last.Add(openingGap)
+	}
+	return o.last.Add(openingRest)
+}
+
+// due is when a channel's source may be opened again; zero for at once.
+func (d *openingDoor) due(channel, source string) (at time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	first := true
+	for key, o := range d.inputs {
+		if key != openingKey(channel, source) && !strings.HasPrefix(key, openingKey(channel, source)+"\x00") {
+			continue
+		}
+		if next := o.next(); first || next.Before(at) {
+			at, first = next, false
+		}
+	}
+	return at
+}
+
+func openingKey(channel, source string) string { return channel + "\x00" + source }
 
 // failed notes what the provider answered instead of a picture.
 func (d *openingDoor) failed(key string, why error) {
@@ -154,7 +177,7 @@ func (g *inputGrant) opens(raw string) bool {
 // openingKey names the input a request opens: the channel's input on one
 // login, or one playlist of it.
 func (g *inputGrant) openingKey(raw string) string {
-	key := g.histChannel + "\x00" + g.histSrc.ID
+	key := openingKey(g.histChannel, g.histSrc.ID)
 	if g.login != nil {
 		key += "\x00" + g.login.accountID
 	}
@@ -262,10 +285,10 @@ func textAnswer(head []byte, input string) error {
 }
 
 // providerWords is what a provider wrote, for the log. Reports carry logs, so
-// what names the account or an address is left out: everything the input's own
-// address holds, and every word with a digit, an @ or an address in it.
+// what names the account or an address is left out: every word that has a part of
+// the input's own address in it, and every word with a digit, an @ or an address in it.
 func providerWords(text []byte, input string) string {
-	secret := map[string]bool{}
+	var secret []string
 	if u, err := url.Parse(input); err == nil {
 		parts := strings.Split(u.Path, "/")
 		for _, values := range u.Query() {
@@ -275,13 +298,17 @@ func providerWords(text []byte, input string) string {
 			parts = append(parts, password)
 		}
 		for _, part := range append(parts, u.User.Username()) {
-			secret[strings.ToLower(part)] = true
+			if part != "" {
+				secret = append(secret, strings.ToLower(part))
+			}
 		}
 	}
 	words := strings.Fields(strings.ToValidUTF8(logredact.String(string(text[:min(len(text), 160)])), ""))
 	for i, word := range words {
 		bare := strings.ToLower(strings.TrimFunc(word, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }))
-		if secret[bare] || strings.ContainsAny(word, "0123456789@") || strings.Contains(word, "://") {
+		if slices.ContainsFunc(secret, func(part string) bool {
+			return bare == part || len(part) >= 3 && strings.Contains(strings.ToLower(word), part)
+		}) || strings.ContainsAny(word, "0123456789@") || strings.Contains(word, "://") {
 			words[i] = "…"
 		}
 	}

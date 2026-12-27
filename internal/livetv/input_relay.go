@@ -1673,7 +1673,7 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 				return nil, err
 			}
 		}
-		if !segment && !g.reserveUpstreamAttempt(ctx) {
+		if opening == "" && !segment && !g.reserveUpstreamAttempt(ctx) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -1687,7 +1687,7 @@ func (s *Service) fetchRelayUpstream(ctx context.Context, cancel context.CancelF
 		if err == nil && g.refreshable && streamAccessExpired(res.StatusCode) {
 			g.streamDenied.Store(true)
 		}
-		if !segment {
+		if opening == "" && !segment {
 			g.finishUpstreamAttempt(err != nil || res.StatusCode >= 400)
 		}
 		t.Stop()
@@ -1785,11 +1785,13 @@ func (r *idleReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Bound a refusal episode across relay and media-tool retries. Successful
-// responses replenish it; concurrent requests reserve before touching the panel.
+// reserveUpstreamAttempt paces the playlists an input names, across relay and
+// media-tool retries: a second apart after a failure, and after openingBurst of
+// them one in openingRest. One that would wait longer than a player's request
+// lives is refused. A good answer ends it. The input itself has its own door.
 func (g *inputGrant) reserveUpstreamAttempt(ctx context.Context) bool {
 	g.mu.Lock()
-	if g.upstreamFailures+g.upstreamPending >= 28 {
+	if g.upstreamFailures >= openingBurst && (g.upstreamPending > 0 || time.Until(g.upstreamRetryAt) > openingWait) {
 		g.mu.Unlock()
 		return false
 	}
@@ -1822,7 +1824,11 @@ func (g *inputGrant) finishUpstreamAttempt(failed bool) {
 	g.upstreamPending--
 	if failed {
 		g.upstreamFailures++
-		if at := time.Now().Add(time.Second); g.upstreamRetryAt.Before(at) {
+		rest := time.Second
+		if g.upstreamFailures >= openingBurst {
+			rest = openingRest
+		}
+		if at := time.Now().Add(rest); g.upstreamRetryAt.Before(at) {
 			g.upstreamRetryAt = at
 		}
 	} else {

@@ -219,7 +219,137 @@ func TestTextAnswerAndItsWords(t *testing.T) {
 			t.Errorf("%q is in the log: %s", secret, words)
 		}
 	}
+	for _, text := range []string{
+		`{"username":"john","message":"expired"} - and more`,
+		`{"line":"john","message":"expired"} - and more`,
+		"<b>john</b> - and more",
+		"user=john - and more",
+		"for:JOHNs - and more",
+	} {
+		if got := providerWords([]byte(text), "http://panel.invalid//john/x/"); strings.Contains(strings.ToLower(got), "john") || !strings.HasSuffix(got, " - and more") {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
 	if !strings.Contains(words, "viele Verbindungen") {
 		t.Errorf("the provider's words are gone: %s", words)
+	}
+}
+
+// The playlists an input names have no door. They are never given up either.
+func TestARefusedPlaylistIsAskedAgainForEver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := &inputGrant{}
+		var asked []time.Duration
+		start := time.Now()
+		for time.Since(start) < 5*time.Minute {
+			if g.reserveUpstreamAttempt(t.Context()) {
+				asked = append(asked, time.Since(start))
+				g.finishUpstreamAttempt(true)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if last := asked[len(asked)-1]; len(asked) > 25 || last < 5*time.Minute-2*openingRest {
+			t.Fatalf("asked %d times, last after %s", len(asked), last)
+		}
+		time.Sleep(openingRest)
+		if !g.reserveUpstreamAttempt(t.Context()) {
+			t.Fatal("given up")
+		}
+		g.finishUpstreamAttempt(false)
+		for range 10 { // a good answer ends it, for several at once too
+			if at := time.Now(); !g.reserveUpstreamAttempt(t.Context()) || time.Since(at) != 0 {
+				t.Fatal("held up after a good answer")
+			}
+		}
+	})
+}
+
+// A ladder that has nothing but a refusing provider waits for the door.
+func TestTheLadderOpensWhenTheDoorDoes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &Service{}
+		p := &providerBroadcastPlanner{s: s, channel: Channel{ID: "c"}, ladder: newSteadyLadder()}
+		p.ladder.next = "one"
+		for range openingBurst {
+			if err := s.inputRelay.door.enter(t.Context(), openingKey("c", "one")+"\x00login"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		now := time.Now()
+		if at := p.nextOpening(now.Add(time.Second), now); at.Sub(now) != openingRest {
+			t.Fatalf("the next try is in %s", at.Sub(now))
+		}
+		p.ladder.next = "two"
+		if at := p.nextOpening(now, now); at != now {
+			t.Fatalf("another input waits %s", at.Sub(now))
+		}
+	})
+}
+
+// Leaving a channel and pressing it again is what everybody does after an
+// outage. What failed before only puts an input behind the others.
+func TestOldFailuresNeverRefuseANewPress(t *testing.T) {
+	var well atomic.Bool
+	var third atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/second" {
+			if !well.Load() {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
+		} else if r.URL.Path == "/third" {
+			third.Add(1)
+		}
+		fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nmedia.ts\n")
+	}))
+	defer up.Close()
+	s := testService(t, Options{HTTPClient: up.Client()})
+	refused := providerResponseError(http.StatusServiceUnavailable)
+	channel := func(id string, inputs ...string) Channel {
+		c := Channel{ID: id, Name: id, Number: id, Kind: "iptv", Enabled: true}
+		for i, input := range inputs {
+			c.StreamSources = append(c.StreamSources, StreamSource{ID: input, URL: up.URL + "/" + input, Enabled: true, Priority: i})
+		}
+		c, err := s.SaveChannel(t.Context(), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	press := func(c Channel, user int64, want string) {
+		t.Helper()
+		info, err := s.Tune(t.Context(), &core.User{ID: user}, c.ID, core.ClientCaps{})
+		if err != nil || info.ActiveSourceID != want {
+			t.Fatalf("plays %q, want %q: %v", info.ActiveSourceID, want, err)
+		}
+		s.Stop(t.Context(), info.ID, &core.User{ID: user})
+	}
+
+	one := channel("1", "first")
+	for range 5 {
+		s.recordSourceHealth(one.ID, one.StreamSources[0], refused, false)
+	}
+	press(one, 1, "first")
+	s.recordSourceHealth(one.ID, one.StreamSources[0], refused, false)
+	press(one, 2, "first")
+
+	// An input that rests waits behind one that does not.
+	well.Store(true)
+	two := channel("2", "third", "second")
+	s.recordSourceHealth(two.ID, two.StreamSources[0], refused, false)
+	press(two, 1, "second")
+	if third.Load() != 0 {
+		t.Fatal("the resting input was asked before the one that is well")
+	}
+	// It is asked where the other brings nothing.
+	well.Store(false)
+	s.inputRelay.door.inputs = nil
+	press(two, 1, "third")
+
+	// An early no is no answer of the provider.
+	s.recordSourceHealth(one.ID, one.StreamSources[0], nil, false)
+	s.recordSourceHealth(one.ID, one.StreamSources[0], fmt.Errorf("open: %w", &earlyOpeningError{until: time.Now().Add(openingRest), why: refused}), false)
+	if st := s.sourceStatus(one.ID, one.StreamSources[0]); st.Failures != 0 || !st.RetryAfter.IsZero() {
+		t.Fatalf("an early no was written down: %+v", st)
 	}
 }

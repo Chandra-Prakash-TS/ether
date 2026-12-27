@@ -176,3 +176,138 @@ func TestDraggedMergedInputsStay(t *testing.T) {
 		t.Error("the mark outlived the rules")
 	}
 }
+
+// The first input opens well and stops after twenty seconds, each time. Only the first
+// viewer has to see that: until its time is over the others get the next one, however often
+// a check in between opens it. The order stays, and an input that stumbles once and plays
+// on keeps its place.
+func TestAnInputThatStopsStepsBackForAWhile(t *testing.T) {
+	var now atomic.Int64
+	now.Store(time.Date(2026, 12, 27, 20, 0, 0, 0, time.UTC).UnixNano())
+	later := func(d time.Duration) { now.Add(int64(d)) }
+	s := testService(t, Options{Now: func() time.Time { return time.Unix(0, now.Load()) }})
+	first := StreamSource{ID: "one", Name: "First", URL: "https://a.invalid/one.ts", Enabled: true}
+	second := StreamSource{ID: "two", Name: "Second", URL: "https://b.invalid/two.ts", Enabled: true, Priority: 1}
+	c, err := s.SaveChannel(t.Context(), Channel{ID: "c", Name: "Sports", Number: "1", Kind: "iptv", Enabled: true, StreamURL: first.URL, OwnerStreamSources: true, StreamSources: []StreamSource{first, second}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	begins := func(when string, want StreamSource) {
+		t.Helper()
+		if got := s.orderedSourceCandidates(c); len(got) != 2 || got[0].ID != want.ID {
+			t.Errorf("%s: a start tries %v, want %s first", when, got, want.Name)
+		}
+	}
+	stops := func(after time.Duration) {
+		s.recordSourceHealth(c.ID, first, nil, false)
+		s.recordSourceHealth(c.ID, first, nil, true)
+		later(after)
+		s.recordSourceHealth(c.ID, first, errOriginStalled, false)
+	}
+	begins("the first viewer", first)
+	stops(20 * time.Second)
+	for range 3 {
+		later(time.Minute)
+		s.recordSourceHealth(c.ID, first, nil, false) // a check opens it
+		begins("the next viewer", second)
+	}
+	later(10 * time.Minute)
+	begins("once its time is over", first)
+	stops(20 * time.Second)
+	later(12 * time.Minute)
+	begins("after it stopped again", second)
+	later(10 * time.Minute)
+	begins("once twice that time is over", first)
+
+	stops(5 * time.Hour)
+	later(time.Minute)
+	begins("after a whole evening", second)
+	s.recordSourceHealth(c.ID, first, nil, true)
+	later(3 * time.Minute)
+	s.recordSourceHealth(c.ID, first, nil, true)
+	begins("when it plays on", first)
+	// The next one stopping as well leaves both to be tried, in the owner's order.
+	stops(20 * time.Second)
+	s.recordSourceHealth(c.ID, second, nil, true)
+	later(20 * time.Second)
+	s.recordSourceHealth(c.ID, second, errOriginStalled, false)
+	later(time.Minute)
+	begins("when both stop", first)
+}
+
+// Somebody watches a channel whose merge rules sort the inputs. Ether has seen that the one
+// called HD is larger than the one called FHD, and the next refresh turns them round: for
+// the next start. Nobody's picture ends for that, nor for an input more. It ends when an
+// input it can be playing is gone.
+func TestARefreshThatSortsInputsEndsNobodysPicture(t *testing.T) {
+	s := testService(t, Options{})
+	ctx := t.Context()
+	load := func(feeds ...string) {
+		t.Helper()
+		playlist := "#EXTM3U\n"
+		for _, feed := range feeds {
+			playlist += "#EXTINF:-1 tvg-id=\"" + feed + "\",ESPN " + feed + "\nhttps://a.invalid/" + feed + ".ts\n"
+		}
+		if _, err := s.ImportSource(ctx, Source{ID: "a", Name: "a", Playlist: playlist}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	load("FHD", "HD")
+	merge := func(id, own string) Channel {
+		t.Helper()
+		c, err := s.SaveChannel(ctx, Channel{ID: id, Name: id, Number: id, Kind: "iptv", Enabled: true, StreamURL: own,
+			InputMerge: &ChannelInputMerge{Match: "all", Rules: []OwnerGroupRule{{Field: "name", Op: "matches", Value: "^ESPN"}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	c := merge("sports", "https://own.invalid/480p.ts")
+	names := func() (out string) {
+		t.Helper()
+		var err error
+		if c, err = s.Channel(ctx, c.ID); err != nil {
+			t.Fatal(err)
+		}
+		for _, src := range c.StreamSources {
+			out += src.URL[strings.LastIndex(src.URL, "/")+1:strings.LastIndex(src.URL, ".")] + " "
+		}
+		return out
+	}
+	ends := make(chan struct{})
+	watch := func() {
+		ends = make(chan struct{})
+		s.mu.Lock()
+		s.sessions["viewer"] = &session{ctx: ctx, cancel: func() { close(ends) }, info: SessionInfo{ID: "viewer", Channel: Channel{ID: c.ID}}}
+		s.mu.Unlock()
+	}
+	watching := func(when string, want bool) {
+		t.Helper()
+		s.mu.Lock()
+		_, on := s.sessions["viewer"]
+		s.mu.Unlock()
+		if on != want {
+			t.Errorf("%s: watching %t, want %t", when, on, want)
+		}
+	}
+	if got := names(); got != "FHD HD 480p " {
+		t.Fatalf("by their names: %q", got)
+	}
+	watch()
+	for _, src := range c.StreamSources {
+		s.noteSourceHeight(c.ID, src, map[bool]int{true: 720, false: 1080}[strings.HasSuffix(src.URL, "/FHD.ts")])
+	}
+	before := names()
+	load("FHD", "HD")
+	if got := names(); got == before {
+		t.Fatalf("the refresh left the order %q", got)
+	}
+	watching("another order", true)
+	load("FHD", "HD", "4K")
+	if got := names(); !strings.Contains(got, "4K") {
+		t.Fatalf("the new feed is missing: %q", got)
+	}
+	watching("one input more", true)
+	load("HD", "4K")
+	watching("one is gone", false)
+}

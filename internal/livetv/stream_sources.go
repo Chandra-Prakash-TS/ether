@@ -110,6 +110,11 @@ type StreamSourceStatus struct {
 type streamSourceHealth struct {
 	StreamSourceStatus
 	gone bool // the provider's last answer (streamGone)
+	// An input that stopped while it played (noteStop): since when it had played, when it
+	// stopped, and for how long that counts.
+	playingSince time.Time
+	stopped      time.Time
+	stopCounts   time.Duration
 }
 
 func validStreamURL(raw string) bool {
@@ -469,11 +474,47 @@ func (s *Service) autoDonorActive(donorID string) bool {
 // in the background, so without an end the input would never get its turn again.
 const sourceFailureCounts = 10 * time.Minute
 
+// sourceStopCountsMost is how long an input that stopped again and again is held back.
+const sourceStopCountsMost = 2 * time.Hour
+
+// sourceStopRecovers is how long it has to play on until its stop no longer counts.
+const sourceStopRecovers = 2 * time.Minute
+
+// noteStop notes that an input which was playing has stopped. It may open well at every
+// check and stop again after twenty seconds with every viewer, so a check that opens it
+// doesn't give its place back: only time does. Each stop doubles that, until it has played
+// longer than it was held back for.
+func (h *streamSourceHealth) noteStop(now time.Time, err error, played bool) {
+	switch {
+	case played:
+		if h.playingSince.IsZero() {
+			h.playingSince = now
+		}
+		if now.Sub(h.playingSince) >= sourceStopRecovers {
+			h.stopped = time.Time{} // it stumbled, and plays on
+		}
+	case err != nil && !h.playingSince.IsZero():
+		held := h.stopCounts
+		if now.Sub(h.playingSince) > held {
+			held = 0
+		}
+		h.stopped, h.stopCounts, h.playingSince = now, min(max(2*held, sourceFailureCounts), sourceStopCountsMost), time.Time{}
+	}
+}
+
+// sourceStopped reports whether an input is held back because it stopped (noteStop).
+func (s *Service) sourceStopped(channelID string, src StreamSource) bool {
+	s.sourceMu.Lock()
+	h := s.sourceHealth[sourceHealthKey(channelID, src)]
+	s.sourceMu.Unlock()
+	return !h.stopped.IsZero() && s.o.Now().Sub(h.stopped) < h.stopCounts
+}
+
 // orderedSourceCandidates lists a channel's enabled inputs, best first. Health
 // only orders them: a cooling-down source still appears, after every source
 // that is not, so recovery never waits out a cooldown while any input remains.
-// An order the owner gave counts: only an input that is failing now steps back
-// from its place. Otherwise the channel's own healthy or unchecked primary inputs
+// An order the owner gave counts: only an input that is failing now, or that stopped
+// while it played (noteStop), steps back from its place. Otherwise the channel's own healthy or unchecked primary inputs
 // always precede automatic duplicate backups, and automatic backups rank by
 // measured stall history, resolution closeness and source affinity. exclude skips source IDs (typically the one that just failed).
 func (s *Service) orderedSourceCandidates(c Channel, exclude ...string) []StreamSource {
@@ -511,6 +552,9 @@ func (s *Service) orderedSourceCandidates(c Channel, exclude ...string) []Stream
 		}
 		if c.OwnerStreamSources && (band < 3 || band == 3 && s.o.Now().Sub(st.LastChecked) >= sourceFailureCounts) {
 			band = 0
+			if s.sourceStopped(c.ID, src) {
+				band = 3
+			}
 		}
 		out = append(out, ranked{src: src, band: band, retry: st.RetryAfter, played: st.LastPlayed})
 	}
@@ -574,6 +618,7 @@ func (s *Service) recordSourceHealth(channelID string, src StreamSource, err err
 	h := s.sourceHealth[key]
 	h.ID, h.LastChecked = src.ID, s.o.Now()
 	h.gone = streamGone(err)
+	h.noteStop(s.o.Now(), err, played)
 	if err != nil {
 		h.Failures++
 		cooldown := 15 * time.Second

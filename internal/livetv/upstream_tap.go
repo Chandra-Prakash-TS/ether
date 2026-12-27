@@ -1989,27 +1989,32 @@ func (t *upstreamTap) fillTS(body io.Reader) error {
 					return true
 				}
 				now := time.Now()
-				prev := t.lastData
-				t.lastData = now
-				t.dataAt.Store(now.UnixNano())
 				t.epochReads++
 				t.epochBytes += int64(n)
-				var gap time.Duration
-				if t.epochReads > 1 && !prev.IsZero() && now.After(prev) {
-					gap = now.Sub(prev)
-				}
-				recovered = t.stalled && t.body != nil
-				if recovered {
-					t.stalled = false
-					t.failed = false
-				}
-				clockBefore := t.ts.clock
+				clockBefore, programmeBefore := t.ts.clock, t.ts.programme
 				var marks []tsMark
+				t.ts.arrive(now)
 				out, marks = t.ts.feed(buf[:n], out[:0], t.written)
 				if len(out) > 0 {
 					t.writeLocked(out)
 					t.indexLocked(marks)
 					t.cond.Broadcast()
+				}
+				// Only programme counts as delivery. A provider that sends stuffing,
+				// or bytes no packet can be found in, has stalled like a silent one.
+				sent := t.ts.programme != programmeBefore
+				var gap time.Duration
+				if sent {
+					if prev := t.lastData; t.epochReads > 1 && !prev.IsZero() && now.After(prev) {
+						gap = now.Sub(prev)
+					}
+					t.lastData = now
+					t.dataAt.Store(now.UnixNano())
+					recovered = t.stalled && t.body != nil
+					if recovered {
+						t.stalled = false
+						t.failed = false
+					}
 				}
 				adaptLog, learnedGap, stallAfter = t.observeRhythmLocked(now, gap, clockBefore, marks)
 				if c := t.ts.cadence(); t.ts.format != t.published || c != t.publishedCadence {
@@ -2022,7 +2027,7 @@ func (t *upstreamTap) fillTS(body io.Reader) error {
 					t.burstProbeUsed = false
 					t.failures, t.refusals, t.failed = 0, 0, false
 				}
-				if t.raceCancel != nil {
+				if sent && t.raceCancel != nil {
 					abortRace, doneRace = t.raceCancel, t.raceDone
 					t.raceCancel, t.raceDone, t.raceActive = nil, nil, false
 				}

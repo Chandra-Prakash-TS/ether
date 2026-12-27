@@ -14,7 +14,9 @@ import (
 //   - It forwards whole 188-byte packets only, resyncing on garbage, and
 //     commits them a video frame at a time: the frame a dying connection
 //     cuts short is discarded with the connection, never left torn in the
-//     ring.
+//     ring. When no next picture starts, what is held goes on after
+//     tsHeldFor: the sound that goes on beside it is not kept for a picture
+//     that doesn't come.
 //   - It indexes the stream: a continuous 90 kHz media clock from the PCR
 //     (jumps and wraps contribute nothing), and every video random-access
 //     point together with the PAT that precedes it, where a new reader can
@@ -35,11 +37,16 @@ import (
 // continuity error.
 
 const (
-	tsClockHz    = 90000
-	tsWrap       = int64(1) << 33
-	tsNoPID      = -1
-	tsMarkEvery  = tsClockHz / 10 // a time mark at most every 100 ms
-	tsHeldLimit  = (4 << 20) / tsPacket
+	tsClockHz   = 90000
+	tsWrap      = int64(1) << 33
+	tsNoPID     = -1
+	tsMarkEvery = tsClockHz / 10 // a time mark at most every 100 ms
+	tsHeldLimit = (4 << 20) / tsPacket
+	// tsHeldFor is how long packets are held for the next picture while more
+	// arrive. A pause of the provider counts tsHeldStep at most: the picture it
+	// interrupts goes on afterwards.
+	tsHeldFor    = 500 * time.Millisecond
+	tsHeldStep   = 250 * time.Millisecond
 	tsSeekLimit  = 24 << 20      // give up waiting for a keyframe after this much
 	tsPCRMaxStep = 2 * tsClockHz // a larger PCR step is a discontinuity, not playtime
 	// tsSameClock is how close two connections' clocks must be to count as
@@ -66,9 +73,15 @@ type tsHeld struct {
 }
 
 type tsSplicer struct {
-	pend   []byte // carried partial packet
-	synced bool
-	held   []tsHeld // packets since the last video frame start, not yet committed
+	pend    []byte // carried partial packet
+	synced  bool
+	held    []tsHeld      // packets since the last video frame start, not yet committed
+	heldFor time.Duration // how long the first of them has waited
+	fedAt   time.Time
+
+	// programme counts the packets of the channel's own streams: sound, picture,
+	// text. Stuffing, tables and what is thrown away are not among them.
+	programme int64
 
 	// Current epoch's program description.
 	pmtPID, pcrPID, videoPID int
@@ -153,7 +166,7 @@ func looksTS(b []byte) bool {
 func (s *tsSplicer) reconnect(dedupe bool) {
 	s.dedupe = dedupe
 	s.pend = s.pend[:0]
-	s.held = s.held[:0]
+	s.held, s.heldFor = s.held[:0], 0
 	s.synced = false
 	s.epoch++
 	s.seeking = true
@@ -170,6 +183,24 @@ func (s *tsSplicer) reconnect(dedupe bool) {
 	s.dropPES = map[int]bool{}
 	s.inputCC = map[int]byte{}
 	s.lastKey = -1
+}
+
+// arrive tells when the bytes of the next feed came.
+func (s *tsSplicer) arrive(now time.Time) {
+	if len(s.held) > 0 && !s.fedAt.IsZero() {
+		s.heldFor += min(max(now.Sub(s.fedAt), 0), tsHeldStep)
+	}
+	s.fedAt = now
+}
+
+// carries reports that a packet brings something of the channel itself. A
+// channel of one stream alone, a picture without sound, may rest for long: any
+// packet counts for it. So does any but stuffing before the program is known.
+func (s *tsSplicer) carries(id, pl int) bool {
+	if len(s.pesPIDs) == 1 {
+		return true
+	}
+	return pl >= 0 && id != 0x1fff && (s.pesPIDs[id] || len(s.pesPIDs) == 0)
 }
 
 // feed consumes upstream bytes and appends what the ring should receive to
@@ -210,7 +241,7 @@ func (s *tsSplicer) feed(p []byte, out []byte, at int64) ([]byte, []tsMark) {
 			}
 		}
 		clear(s.held)
-		s.held = s.held[:0]
+		s.held, s.heldFor = s.held[:0], 0
 	}
 	queue := func(pkt []byte, key bool) {
 		id := pid(pkt)
@@ -219,8 +250,8 @@ func (s *tsSplicer) feed(p []byte, out []byte, at int64) ([]byte, []tsMark) {
 			commit()
 		}
 		s.held = append(s.held, tsHeld{pkt: pkt, key: key, video: id == s.videoPID, format: s.format})
-		if s.videoPID == tsNoPID || len(s.held) >= tsHeldLimit {
-			// A broken video PID may never announce another frame.
+		if s.videoPID == tsNoPID || len(s.held) >= tsHeldLimit || s.heldFor >= tsHeldFor {
+			// The picture stopped, or a broken video PID never announces one.
 			commit()
 		}
 	}
@@ -330,6 +361,9 @@ func (s *tsSplicer) packet(in []byte, queue func([]byte, bool)) {
 	}
 	if s.seeking {
 		s.seekBytes += tsPacket
+		if s.carries(id, pl) {
+			s.programme++ // it is on its way to its splice point
+		}
 		if !s.seek(pkt, pl, id, pusi, key, queue) {
 			return
 		}
@@ -339,6 +373,9 @@ func (s *tsSplicer) packet(in []byte, queue func([]byte, bool)) {
 	}
 	if s.pesPIDs[id] && !s.monotonic(pkt, pl, id, pusi) {
 		return
+	}
+	if s.carries(id, pl) {
+		s.programme++
 	}
 	queue(pkt, key)
 }

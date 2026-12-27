@@ -198,7 +198,10 @@ func (s *Service) reviewFilms(ctx context.Context) error {
 	if err := s.askRefusalsAgain(ctx); err != nil {
 		return err
 	}
-	input := s.discoverySnapshot()
+	input, ok, err := s.checkInput(ctx)
+	if err != nil || !ok {
+		return err
+	}
 	mode := input.availability.ModeFor(hiddenMovies)
 	if mode != config.ModePlayable && mode != config.ModeDigital {
 		return nil

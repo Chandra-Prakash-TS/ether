@@ -67,12 +67,14 @@ type Deps struct {
 	DB               *sql.DB
 	Config           func() config.Config
 	Feeds            Feeds
-	Catalog          Catalog
-	Validator        Validator
-	Seal             func(string) (string, error)
-	Open             func(string) (string, error)
-	CacheCheck       func(context.Context, []string) (map[string]bool, bool)
-	CacheCheckFiles  func(context.Context, []string) (map[string]bool, map[string][][]debrid.File, bool)
+	// SavedFeeds are the sources as saved, or an error if one can't be read. Nil: Feeds.
+	SavedFeeds      func(context.Context) ([]core.ReleaseFeed, error)
+	Catalog         Catalog
+	Validator       Validator
+	Seal            func(string) (string, error)
+	Open            func(string) (string, error)
+	CacheCheck      func(context.Context, []string) (map[string]bool, bool)
+	CacheCheckFiles func(context.Context, []string) (map[string]bool, map[string][][]debrid.File, bool)
 	// CachedRelease reports a provider-confirmed cached file without a request.
 	CachedRelease func(core.Release) bool
 	PackFiles     func(context.Context, core.Release) (func(*core.ReleaseTarget) bool, bool)
@@ -173,6 +175,7 @@ type Service struct {
 	filmsInReview        bool                         // guarded by runMu
 	reviewPolicy         string                       // of filmsReviewed; guarded by runMu
 	stampsCarried        bool                         // guarded by runMu
+	stampsWait           time.Time                    // how long checks wait for a source; guarded by runMu
 	lastReviewPolicy     string                       // by which every film has been judged; guarded by runMu
 	datesLate            int                          // answers of TMDB waited for in vain in this cycle; guarded by runMu
 	filmsReviewed        map[core.RatingKey]time.Time // when a film may be judged again; guarded by runMu
@@ -747,12 +750,9 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 	// The check of saved releases reads all that are due. Behind the server it
 	// waits for the first pages after a start; the next cycle does it.
 	verify := seedDiscovery || s.settled()
-	// By the old stamps every copy would be due again.
-	carried, err := s.carryStamps(ctx)
-	if err != nil && !benign(err) {
+	if _, err := s.carryStamps(ctx); err != nil && !benign(err) {
 		s.log.Warn("stamps of an earlier version not carried over", "error", err)
 	}
-	verify = verify && carried
 	seedDiscovery = s.discoveryDemand.Swap(false) || seedDiscovery
 	_, cfg := s.discoverySnap()
 	// What the feeds bring meanwhile has its keys, and leaves the old rows alone.
@@ -945,7 +945,10 @@ func unverifiableHTTPStream(r core.Release, protocol string) bool {
 }
 
 func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error) {
-	input := s.discoverySnapshot()
+	input, ok, err := s.checkInput(parent)
+	if err != nil || !ok {
+		return false, err
+	}
 	policy, cfg := input.policy, input.availability
 	nowTime := input.now
 	now := nowTime.Unix()
@@ -988,7 +991,7 @@ func (s *Service) verifyPass(parent context.Context, freeOnly bool) (bool, error
 	}
 
 	var used int64
-	err := s.db.QueryRowContext(parent, `SELECT used FROM availability_budget WHERE day=? AND resource='checks'`, nowTime.UTC().Format("2006-01-02")).Scan(&used)
+	err = s.db.QueryRowContext(parent, `SELECT used FROM availability_budget WHERE day=? AND resource='checks'`, nowTime.UTC().Format("2006-01-02")).Scan(&used)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}

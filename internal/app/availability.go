@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -50,7 +51,7 @@ func (a *App) buildAvailability(upgradeState func() availability.FeedUpgradeStat
 			}
 		}
 	}
-	s, err := availability.New(availability.Deps{Settled: a.settled, FeedUpgradeState: upgradeState, Clustered: a.clustered(), DB: a.db, Config: a.cfg.Read, ConfigGeneration: a.cfg.Generation, Feeds: a.indexers, Catalog: a.catalog, Validator: a.resolver, OpenFolders: a.openFolders, PendingPlays: func(user int64) []core.RatingKey { return a.state.PendingPlays(user) },
+	s, err := availability.New(availability.Deps{Settled: a.settled, FeedUpgradeState: upgradeState, Clustered: a.clustered(), DB: a.db, Config: a.cfg.Read, ConfigGeneration: a.cfg.Generation, Feeds: a.indexers, SavedFeeds: a.savedFeeds, Catalog: a.catalog, Validator: a.resolver, OpenFolders: a.openFolders, PendingPlays: func(user int64) []core.RatingKey { return a.state.PendingPlays(user) },
 		CacheCheck: a.debrid.CheckCached, CacheCheckFiles: a.debrid.CheckCachedFiles, CachedRelease: a.debrid.KnownCachedRelease, PackFiles: a.debrid.CachedPackMatcher, Search: availability.IndexerSearch(func(ctx context.Context, req core.SearchRequest) ([]core.Release, error) {
 			if a.indexers == nil {
 				return nil, nil
@@ -144,7 +145,31 @@ func (a *App) upgradeAvailabilityFeeds(ctx context.Context, lastUnreadableWarnin
 		}
 		return availability.FeedUpgradeComplete, nil
 	}
-	err = a.withStartupMigrationLock(ctx, func() error {
+	var copied availability.GateCopy
+	for {
+		var inventory *savedSources
+		state, inventory, err = a.switchAvailabilityFeeds(ctx, lastUnreadableWarning, copied)
+		if err != nil || inventory == nil {
+			return state, err
+		}
+		// Outside the lock, which holds up the start of every other server.
+		if copied, err = availability.CopyGate(ctx, a.db, inventory.config, inventory.feeds); err != nil {
+			return state, err
+		}
+	}
+}
+
+type savedSources struct {
+	config config.Config
+	feeds  []core.ReleaseFeed
+}
+
+// switchAvailabilityFeeds does the short part under the lock. It answers with the
+// sources whose gate has to be copied before that.
+func (a *App) switchAvailabilityFeeds(ctx context.Context, lastUnreadableWarning *time.Time, copied availability.GateCopy) (availability.FeedUpgradeState, *savedSources, error) {
+	state := availability.FeedUpgradeWaitingForPeers
+	var uncopied *savedSources
+	err := a.withStartupMigrationLock(ctx, func() error {
 		done, err := availability.FeedPolicyMigrated(ctx, a.db)
 		if err != nil {
 			return err
@@ -197,7 +222,13 @@ func (a *App) upgradeAvailabilityFeeds(ctx context.Context, lastUnreadableWarnin
 
 		runtime := admin.RuntimeSourceConfig(saved)
 		runtime.Indexers = adapters.OrderSourceRows(runtime.Indexers, adapters.PluginSourceRows(records, saved.PluginIndexers, false))
-		if err := availability.MigrateFeedPolicy(ctx, a.db, saved, newznab.FeedPolicySources(runtime.EffectiveIndexers())); err != nil {
+		feeds := newznab.FeedPolicySources(runtime.EffectiveIndexers())
+		err = availability.MigrateFeedPolicy(ctx, a.db, saved, feeds, copied)
+		if errors.Is(err, availability.ErrGateNotCopied) {
+			uncopied = &savedSources{saved, feeds}
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 		if a.pluginsRT == nil {
@@ -206,7 +237,19 @@ func (a *App) upgradeAvailabilityFeeds(ctx context.Context, lastUnreadableWarnin
 		state = availability.FeedUpgradeComplete
 		return nil
 	})
-	return state, err
+	return state, uncopied, err
+}
+
+// savedFeeds are the sources as they are saved, whether or not they run already. An
+// add-on that can't be read is an error.
+func (a *App) savedFeeds(ctx context.Context) ([]core.ReleaseFeed, error) {
+	records, unreadable, err := plugins.LoadSourceUpgradeRecords(ctx, a.db, a.cfg)
+	if err := errors.Join(err, unreadable); err != nil {
+		return nil, err
+	}
+	runtime := admin.RuntimeSourceConfig(a.cfg.Read())
+	runtime.Indexers = adapters.OrderSourceRows(runtime.Indexers, adapters.PluginSourceRows(records, runtime.PluginIndexers, false))
+	return newznab.FeedPolicySources(runtime.EffectiveIndexers()), nil
 }
 
 // A peer may have migrated while this node could not load its plugin host.

@@ -2,6 +2,7 @@ package availability
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/store"
@@ -10,6 +11,8 @@ import (
 const (
 	stampPiece = 200                   // copies one short transaction moves
 	stampRest  = 20 * time.Millisecond // least pause after it, or as long as it took
+
+	stampSources = 10 * time.Minute // checks wait this long for an add-on after a start
 )
 
 // carryStamps gives the copies that 0.4.1 checked the stamp of today, once per
@@ -28,22 +31,32 @@ func (s *Service) carryStamps(ctx context.Context) (bool, error) {
 	}
 	previous := legacySettingsPolicy(s.cfg())
 	current := s.discoverySnapshot().policy
-	if legacySettingsPolicy(s.cfg()) != previous {
-		return false, nil // the settings changed between the two
+	if saved, err := s.savedStamp(ctx); err != nil || saved != current {
+		// An add-on isn't there yet, or the settings are being changed: today's stamp
+		// is another one then. The checks wait for it, but not for good.
+		if s.stampsWait.IsZero() {
+			s.stampsWait = s.now().Add(stampSources)
+			s.log.Info("checks of saved releases wait for a source", "error", err)
+		}
+		return !s.now().Before(s.stampsWait), nil
 	}
 	// Home reads both stamps meanwhile.
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO availability_home_policy_aliases(current_policy,previous_policy) VALUES(?,?)
 ON CONFLICT(current_policy) DO UPDATE SET previous_policy=excluded.previous_policy`, current, previous); err != nil {
 		return false, err
 	}
-	for {
+	for wait := false; ; {
 		started := time.Now()
-		n, err := s.carryPiece(ctx, previous, current)
+		n, err := s.carryPiece(ctx, previous, current, wait)
 		if err != nil {
 			return false, err
 		}
 		if n == 0 {
-			break
+			if wait {
+				break
+			}
+			wait = true // what a play held just now
+			continue
 		}
 		if err := restAfter(ctx, started); err != nil {
 			return false, err
@@ -58,10 +71,39 @@ ON CONFLICT(current_policy) DO UPDATE SET previous_policy=excluded.previous_poli
 	return true, nil
 }
 
-func (s *Service) carryPiece(ctx context.Context, previous, current string) (int64, error) {
+// savedStamp is today's stamp by the settings and sources as they are saved.
+func (s *Service) savedStamp(ctx context.Context) (string, error) {
+	if s.d.SavedFeeds == nil {
+		return s.discoverySnapshot().policy, nil
+	}
+	feeds, err := s.d.SavedFeeds(ctx)
+	if err != nil {
+		return "", err
+	}
+	_, current := gatesOf(s.cfg(), feeds)
+	return current, nil
+}
+
+// checkInput is what a pass of checks goes by. Never by today's stamp before the copies
+// have it, or each of them would be due again; the update can end within a cycle.
+func (s *Service) checkInput(ctx context.Context) (discoverySnapshot, bool, error) {
+	input := s.discoverySnapshot()
+	if s.stampsCarried || !strings.HasPrefix(input.policy, store.AvailabilityPolicyPrefix) {
+		return input, true, nil
+	}
+	if ok, err := s.carryStamps(ctx); !ok {
+		return input, false, err
+	}
+	return s.discoverySnapshot(), true, nil
+}
+
+// carryPiece leaves out what is locked unless it may wait for it.
+func (s *Service) carryPiece(ctx context.Context, previous, current string, wait bool) (int64, error) {
 	free := ""
 	if store.DialectOf(s.db) == store.Postgres {
-		free = " FOR UPDATE SKIP LOCKED" // what a play writes now gets today's stamp there
+		if free = " FOR UPDATE"; !wait {
+			free += " SKIP LOCKED"
+		}
 	}
 	res, err := s.db.ExecContext(ctx, `WITH piece AS MATERIALIZED (SELECT id,rating_key,source_id FROM availability_releases WHERE policy=? LIMIT ?`+free+`)
 UPDATE availability_releases SET policy=? WHERE (id,rating_key,source_id) IN (SELECT id,rating_key,source_id FROM piece)`, previous, stampPiece, current)

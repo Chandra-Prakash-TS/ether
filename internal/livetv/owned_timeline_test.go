@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // slateTS is one TS packet carrying a PES with a PTS, enough for shiftTS.
@@ -303,6 +305,9 @@ func TestALateSegmentIsAwaitedWhileTheProviderSends(t *testing.T) {
 	replaced := func(tl *ownedTimeline) { tl.producerChanging() }
 	passthrough := func(tl *ownedTimeline) { tl.passthroughOutputDeadline = true }
 	ended := func(tl *ownedTimeline) { tl.noteInputFailure() }
+	copiedFor := func(caps core.ClientCaps) func(*ownedTimeline) {
+		return func(tl *ownedTimeline) { copied(tl); tl.leavesStill.Store(leavesStillPlaylist(caps)) }
+	}
 	for _, tc := range []struct {
 		name   string
 		mode   func(*ownedTimeline)
@@ -310,6 +315,8 @@ func TestALateSegmentIsAwaitedWhileTheProviderSends(t *testing.T) {
 		slate  time.Duration // after the newest segment
 	}{
 		{"copied for Apple, the provider sends", func(tl *ownedTimeline) { copied(tl); tl.leavesStill.Store(true) }, &sending, 2500 * time.Millisecond},
+		{"copied for Vela in Safari, the provider sends", copiedFor(core.ClientCaps{Product: "Vela", Platform: "web", AppleBrowserHLS: true}), &sending, 2500 * time.Millisecond},
+		{"copied for Vela in Chrome, the provider sends", copiedFor(core.ClientCaps{Product: "Vela", Platform: "web"}), &sending, 6 * time.Second},
 		{"Ether's encoder ended for Apple, the provider sends", func(tl *ownedTimeline) { ended(tl); tl.leavesStill.Store(true) }, &sending, 2500 * time.Millisecond},
 		{"copied, the provider sends", copied, &sending, 6 * time.Second},
 		{"copied, the provider is silent", copied, &silent, 2250 * time.Millisecond},

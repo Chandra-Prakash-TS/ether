@@ -216,6 +216,10 @@ func TestAppleLeavesAPlaylistThatStandsStill(t *testing.T) {
 	}{
 		{"iPhone, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, "", 3 * time.Second, 5},
 		{"Safari, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "web", NativeBrowserLiveHLS: true}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, "", 3 * time.Second, 5},
+		// What Vela's frontend makes of an iPhone's Safari, see
+		// TestVelaKnowsABrowserWithApplesPlayer.
+		{"Vela in an iPhone's Safari, a gap of 5 s", core.ClientCaps{Protocol: "vela", Product: "Vela", Platform: "web", AppleBrowserHLS: true}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, true, "", 3 * time.Second, 5},
+		{"Vela in Chrome, a gap of 5 s", core.ClientCaps{Protocol: "vela", Product: "Vela", Platform: "web"}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, true, "", 0, 8},
 		{"iPhone, MP4, a cut of 2.56 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 2.56, 2, 2}, true, "", 2560 * time.Millisecond, 5},
 		{"iPhone, MP4, a cut of 2.4 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 2.4, 2, 2}, true, "", 0, 8},
 		{"Apple TV, a cut of 2.6 s", core.ClientCaps{Product: "Plex for Apple TV", Platform: "tvOS"}, []float64{2, 2, 2, 2, 2, 2.6, 2, 2}, false, "", 2600 * time.Millisecond, 5},
@@ -280,7 +284,7 @@ func TestAppleLeavesAPlaylistThatStandsStill(t *testing.T) {
 					t.Errorf("%d cuts aired, %d reconnect screens", aired, p.tl.slateRuns)
 				}
 				for _, seg := range slices.Concat(p.tl.history, p.tl.window) {
-					if tc.caps.Platform != "android" && segmentHLSTarget(seg.dur) > p.tl.target {
+					if tc.aired < len(tc.cuts) && segmentHLSTarget(seg.dur) > p.tl.target {
 						t.Errorf("a segment of %s is listed", seg.dur)
 					}
 				}

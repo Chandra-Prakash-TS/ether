@@ -909,6 +909,8 @@ type ClientCaps struct {
 	BestEffortLiveStart bool `json:"bestEffortLiveStart,omitempty"`
 	// NativeBrowserLiveHLS requires the browser's minimum startup window.
 	NativeBrowserLiveHLS bool `json:"-"`
+	// AppleBrowserHLS marks a browser that plays a live list with Apple's own player.
+	AppleBrowserHLS bool `json:"appleBrowserHLS,omitempty"`
 	// GuidePreview marks a live session requested by a guide preview.
 	GuidePreview bool `json:"guidePreview,omitempty"`
 	// DeferLivePlaylist permits a cold virtual tune to finish admission before media is published.

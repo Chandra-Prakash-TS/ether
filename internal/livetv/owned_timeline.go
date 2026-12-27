@@ -521,7 +521,7 @@ const lateSegmentTargets = 3
 // playlist as soon as one is listed. Such a player gets the reconnect screen
 // first, and never a segment that rounds above the target.
 func leavesStillPlaylist(caps core.ClientCaps) bool {
-	return caps.NativeBrowserLiveHLS || transcode.AppleClient(caps)
+	return caps.NativeBrowserLiveHLS || caps.AppleBrowserHLS || transcode.AppleClient(caps)
 }
 
 func (t *ownedTimeline) tickLocked(now time.Time) {

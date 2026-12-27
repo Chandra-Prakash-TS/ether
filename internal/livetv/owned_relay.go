@@ -221,11 +221,9 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 			// to less than one normal cut. Give Vela one cut's worth
 			// of media before placing it at the live edge.
 			tl.startMinMedia, tl.startMedia = cut, cut
-			// Apple's player and Chrome's own keep their own bounds: their
-			// first playlist must not come late.
-			if !leavesStillPlaylist(caps) && !browserRelayStartup(caps) {
-				tl.startPair = max(2*cut, 4*time.Second)
-			}
+		}
+		if opensBeforeItsPlaylist(caps) && !leavesStillPlaylist(caps) && !browserRelayStartup(caps) {
+			tl.startPair = max(2*cut, 4*time.Second)
 		}
 	}
 	p := &relayProducer{s: s, tl: tl, log: log, caps: caps, info: info, dec: dec, cut: cut, copyFirst: ss.copyFirst, created: time.Now()}
@@ -245,6 +243,14 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 
 func keyframeRelayOpening(info core.MediaInfo) bool {
 	return info.Container == "mpegts" && info.Video() != nil
+}
+
+// opensBeforeItsPlaylist reports an app that opens the channel with a call of its
+// own and gets the playlist's address afterwards. An app that knows only a link
+// waits for the playlist in its player, which gives a silent answer up early. Only
+// apps whose patience with that call was measured are named here.
+func opensBeforeItsPlaylist(caps core.ClientCaps) bool {
+	return caps.Protocol == "vela" || caps.Protocol == "jellyfin"
 }
 
 func browserRelayStartup(caps core.ClientCaps) bool {

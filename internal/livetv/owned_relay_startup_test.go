@@ -232,10 +232,18 @@ func TestAFirstStartWaitsForTheSecondLongSegment(t *testing.T) {
 		"4 s, Apple":          {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Platform: "tvOS"}},
 		"4 s, Chrome's own":   {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Platform: "web", NativeBrowserLiveHLS: true}},
 		"4 s, Plex's own web": {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Product: "Plex Web"}},
+		"4 s, Jellyfin":       {piece: 4 * time.Second, pieces: 2, caps: core.ClientCaps{Protocol: "jellyfin", Platform: "Android"}},
+		"2 s, Jellyfin":       {piece: 2 * time.Second, pieces: 1, caps: core.ClientCaps{Protocol: "jellyfin", Platform: "Android"}},
+		"4 s, Jellyfin, iPad": {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Protocol: "jellyfin", Platform: "iPadOS"}},
+		"4 s, Emby":           {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Protocol: "emby", Platform: "Android"}},
+		"4 s, Plex":           {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Protocol: "plex", Platform: "Android"}},
+		"4 s, only a link":    {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Protocol: "m3u"}},
 	} {
 		for _, copyFirst := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, Copy first %t", name, copyFirst), func(t *testing.T) {
-				tc.caps.Protocol = "vela"
+				if tc.caps.Protocol == "" {
+					tc.caps.Protocol = "vela"
+				}
 				p := testService(t, Options{}).newRelayProducer(&session{info: SessionInfo{ID: "vela-start"}, copyFirst: copyFirst},
 					core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}},
 					tc.caps, core.Decision{VideoCopy: true, Container: transcode.ContainerFMP4}, 2*time.Second)

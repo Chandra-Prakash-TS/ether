@@ -544,11 +544,6 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			minMedia = max(t.startMinMedia, 2*projTarget)
 			enough = len(t.pending) >= t.startSegs && depth >= minMedia*19/20 ||
 				t.startMedia > 0 && depth >= t.startMedia*19/20 && depth >= projTarget*19/20
-			if t.startPair > 0 && len(t.pending) == 1 && depth >= t.startPair*19/20 && depth < t.startWaitLocked() {
-				// A player asks again after the target, just when it has
-				// played this one. The next is then only just there, or not.
-				enough = false
-			}
 		} else {
 			// Prefer the start segments, or the media they stand for (a long
 			// first segment), but release a short backlog after at most one tick.
@@ -556,6 +551,11 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			// can hang permanently if it waits a whole target. Leave room for
 			// ingest and the next publication tick, even with a one-second target.
 			enough = len(t.pending) >= t.startSegs || t.startMedia > 0 && depth >= t.startMedia
+		}
+		if t.startPair > 0 && len(t.pending) == 1 && depth >= t.startPair*19/20 && depth < t.startWaitLocked() {
+			// A player asks again after the target, just when it has
+			// played this one. The next is then only just there, or not.
+			enough = false
 		}
 		// A producer still ahead of real time is racing through the
 		// backlog: its next segments are moments away, so the first

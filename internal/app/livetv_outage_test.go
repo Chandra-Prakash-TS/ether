@@ -31,12 +31,14 @@ type outageLock struct{ held bool }
 func (l *outageLock) Held(context.Context) bool { return l.held }
 func (l *outageLock) Release()                  { l.held = false }
 
-// What plays goes on while the database is away, but only on a server that no
-// other node could stand in for.
+// What plays goes on while the database is away: on a server that is alone
+// however long it takes, beside another one as long as its places at the
+// providers are kept.
 func TestLiveTVThroughADatabaseOutage(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		other   []cluster.Node
+		slow    time.Duration // before the outage the list of nodes can't be read
 		away    time.Duration
 		unseen  bool // over before the monitor notices
 		refused bool // another node has the lock afterwards
@@ -44,10 +46,12 @@ func TestLiveTVThroughADatabaseOutage(t *testing.T) {
 	}{
 		{name: "alone, ten seconds", away: 10 * time.Second, plays: true},
 		{name: "alone, an hour", away: time.Hour, plays: true},
+		{name: "alone, on a database that was slow before", slow: time.Minute, away: time.Hour, plays: true},
 		{name: "alone, too short to be noticed", away: time.Second, unseen: true, plays: true},
 		{name: "alone, the other node was silent before", other: []cluster.Node{{ID: "other"}}, away: 10 * time.Second, plays: true},
 		{name: "alone, but another node has the place afterwards", away: 10 * time.Second, refused: true},
-		{name: "one of two servers", other: []cluster.Node{{ID: "other", Live: true}}, away: 10 * time.Second},
+		{name: "one of two servers, ten seconds", other: []cluster.Node{{ID: "other", Live: true}}, away: 10 * time.Second, plays: true},
+		{name: "one of two servers, until its places have run out", other: []cluster.Node{{ID: "other", Live: true}}, away: time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := setupTestApp(t, true)
@@ -77,6 +81,10 @@ func TestLiveTVThroughADatabaseOutage(t *testing.T) {
 			defer done()
 			context.AfterFunc(stream, done)
 
+			for away = tc.slow > 0; tc.slow > 0; tc.slow -= 10 * time.Second {
+				now = now.Add(10 * time.Second)
+				p.step(t.Context())
+			}
 			away, lock.held = true, false // the lock ends with its session
 			for range 10 {
 				now = now.Add(tc.away / 10)

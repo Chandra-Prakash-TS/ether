@@ -369,8 +369,12 @@ type loginLease struct {
 	onLost                                     context.CancelFunc
 }
 
+// LoginPlaceFor is how long a stream's place at its provider is kept without
+// being renewed. No other server uses the connection before that.
+const LoginPlaceFor = 45 * time.Second
+
 const (
-	loginSlotFor    = 45 * time.Second // how long a place is kept without being renewed
+	loginSlotFor    = LoginPlaceFor
 	loginRenewEvery = 10 * time.Second
 	loginRenewRetry = time.Second // after a renewal that failed
 	loginRenewLeast = 5 * time.Second

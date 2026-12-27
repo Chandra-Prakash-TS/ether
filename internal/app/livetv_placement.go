@@ -14,6 +14,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/extend"
 	"github.com/braedonsaunders/ether/internal/lifecycle"
+	"github.com/braedonsaunders/ether/internal/livetv"
 	"github.com/braedonsaunders/ether/internal/operatorpolicy"
 	"github.com/braedonsaunders/ether/internal/safety"
 	"github.com/braedonsaunders/ether/internal/stats"
@@ -108,7 +109,7 @@ func (a *App) liveTVWorkAllowed() bool {
 		return true
 	}
 	wanted, _ := a.liveTVWanted()
-	return wanted && a.liveTVWorker.Load() && (!a.dbAvail.Down() || a.liveTVAlone.Load())
+	return wanted && a.liveTVWorker.Load()
 }
 
 // liveTVAloneNow reports that no other server could serve Live TV.
@@ -169,8 +170,9 @@ const liveTVMembersEvery = 5 * time.Second
 
 // refreshMembers decides whether this full server should stand in for the
 // dedicated node, and whether it is alone: no other live node could serve
-// Live TV. A failed read keeps the previous decisions, so both hold while the
-// database is away.
+// Live TV. A failed read keeps the previous decisions, however old they are: it
+// says nothing about other nodes. One that came meanwhile shows in the next read,
+// and in the lock if it is a dedicated one.
 func (p *liveTVPlacer) refreshMembers(ctx context.Context) {
 	a, now := p.a, p.now()
 	cfg := a.cfg.Get()
@@ -185,9 +187,6 @@ func (p *liveTVPlacer) refreshMembers(ctx context.Context) {
 	nodes, err := a.cluster.AllNodes(read)
 	cancel()
 	if err != nil {
-		if !a.dbAvail.Down() && now.Sub(p.read) >= clusterLiveAfter {
-			a.liveTVAlone.Store(false) // another node may have come meanwhile
-		}
 		return
 	}
 	p.read = now
@@ -287,16 +286,18 @@ func newLiveTVPlacer(a *App) *liveTVPlacer {
 	}}
 }
 
-// step reconciles this node's Live TV ownership with placement once. A node
-// that loses the database gives Live TV up, as another one may take it over.
-// One that is alone goes on, and takes its lock again when the database is back.
+// step reconciles this node's Live TV ownership with placement once. A node that
+// loses the database gives Live TV up when the places of its streams at their
+// providers have run out, as another node may use them from then on. One that is
+// alone goes on. Either takes its lock again when the database is back.
 func (p *liveTVPlacer) step(ctx context.Context) {
 	a := p.a
 	a.autoAssignLiveTV(ctx)
 	p.refreshMembers(ctx)
 	wanted, dedicated := a.liveTVWanted()
 	away := a.dbAvail.Down()
-	if !wanted || away && !a.liveTVAlone.Load() || p.drainReleased(dedicated) {
+	over := away && !a.liveTVAlone.Load() && p.now().Sub(a.dbAvail.State().DownSince) >= livetv.LoginPlaceFor
+	if !wanted || over || p.drainReleased(dedicated) {
 		p.release()
 		a.liveTVLockWait.Store(false)
 		return

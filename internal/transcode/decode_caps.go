@@ -230,7 +230,6 @@ type decodeProbeCache struct {
 	results              map[decodeKey]bool
 	unsupported          map[decodeKey]time.Time
 	refused              map[decodeRefusal]time.Time // by one source, until then
-	proven               map[decodeKey]bool          // kept up with a real channel
 	pending              map[decodeKey]chan struct{}
 	reasons              map[decodeKey]string
 	logged               map[decodeKey]bool
@@ -402,26 +401,6 @@ func (f features) decodeRefused(hw core.HWAccel, v *core.StreamInfo, source stri
 	return c.now().Before(c.refused[decodeRefusal{k, source}])
 }
 
-// decodeProven notes that the card kept up with this format on a real channel. A
-// source that it refuses then says something about that source, not about the format.
-func (f features) decodeProven(hw core.HWAccel, v *core.StreamInfo) {
-	c, ok := f.decode.(*decodeProbeCache)
-	if !ok || v == nil || v.Codec == "" {
-		return
-	}
-	k := c.key(hw, v)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if len(c.proven) >= maxDecodeVerdicts {
-		return
-	}
-	if c.proven == nil {
-		c.proven = make(map[decodeKey]bool)
-	}
-	c.proven[k] = true
-	delete(c.unsupported, k)
-}
-
 // Keep runtime rejections separate from synthetic results. A smaller sample
 // can pass even though playback exposed a constraint, and an in-flight probe
 // must not erase that information. Reconsider it after a bounded interval.
@@ -463,7 +442,7 @@ func (c *decodeProbeCache) refusedTwiceLocked(k decodeKey, source string, now ti
 		if !now.Before(until) {
 			delete(c.refused, other)
 		} else if other.key == k && other.source != source {
-			twice = !c.proven[k]
+			twice = true
 		}
 	}
 	if c.refused == nil {

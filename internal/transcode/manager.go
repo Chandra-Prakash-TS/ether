@@ -440,17 +440,13 @@ type Manager struct {
 	reaperDone         chan struct{}
 	shutdownWorkers    chan struct{}
 
-	log    *slog.Logger
-	opts   options
-	runner Runner
-	// Avoid immediately reusing a failed progressive hardware encoder on a
-	// client retry, including a retry that creates a new session.
-	// Sticky for the lifetime of this manager, keyed by release ID.
-	softwareDecodeReleases sync.Map
-	activeTranscodes       atomic.Int32
-	seekPreviews           atomic.Pointer[Thumbnails]
-	remoteDelivery         atomic.Pointer[func(RemoteDeliveryEvent)]
-	tempDir                string
+	log              *slog.Logger
+	opts             options
+	runner           Runner
+	activeTranscodes atomic.Int32
+	seekPreviews     atomic.Pointer[Thumbnails]
+	remoteDelivery   atomic.Pointer[func(RemoteDeliveryEvent)]
+	tempDir          string
 	// graphErr is the latest owner-visible reason a graph could not be built.
 	graphErr string
 

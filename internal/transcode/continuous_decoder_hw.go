@@ -31,7 +31,6 @@ type LiveDecodeState struct {
 	mu            sync.Mutex
 	failover      hardwareFailover
 	tryHardware   liveDecodeSpeedKey
-	retested      bool
 	softwareCodec string
 }
 

@@ -558,7 +558,9 @@ type Options struct {
 	GuideProvider   guideprovider.Provider
 	ImageURL        core.ImageURLFunc
 
-	ConfirmAdmission      func(context.Context, *core.User, bool, time.Time) (*core.User, error)
+	ConfirmAdmission func(context.Context, *core.User, bool, time.Time) (*core.User, error)
+	// CurrentPlay is the viewer as of now, for something that runs already.
+	CurrentPlay           func(context.Context, *core.User, bool, time.Time) (*core.User, error)
 	CanPlay               func(*core.User, bool, time.Time) bool
 	StreamLimit           func(*core.User) int
 	RemoteUploadCap       func(ctx context.Context, sessionID string, caps core.ClientCaps, allowTranscoding bool, existingCapKbps int, demandKbps int) (capKbps int, fromBudget bool)

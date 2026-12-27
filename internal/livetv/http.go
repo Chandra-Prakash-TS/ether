@@ -30,7 +30,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request, id string, u
 	defer observed.done()
 	ss.activeReads.Add(1)
 	defer ss.activeReads.Add(-1)
-	hs.ServeHTTP(observed, r)
+	allowed, stop := s.followRules(r.Context(), ss, u, false)
+	defer stop()
+	hs.ServeHTTP(observed, r.WithContext(allowed))
 	return nil
 }
 

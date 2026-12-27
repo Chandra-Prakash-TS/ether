@@ -75,6 +75,7 @@ type session struct {
 	noUHD                bool // this session's 4K start failed; it gets 1080p
 	ephemeral            bool
 	allowCheck           func(context.Context, *core.User) error
+	viewing              viewing // the last decision, for one long answer
 	direct               *directStreamState
 	sniffedManifest      *cachedManifest
 	inputURL             string // selected upstream, immutable once the tune is ready
@@ -1116,6 +1117,7 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 	ephemeral := ss.ephemeral
 	allowCheck := ss.allowCheck
 	ss.mu.Unlock()
+	var view viewing
 	if ephemeral {
 		if allowCheck != nil {
 			if err := allowCheck(ctx, u); err != nil {
@@ -1131,21 +1133,9 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 			return nil, core.ErrUnauthorized
 		}
 	} else {
-		c, err := s.Channel(ctx, ss.info.Channel.ID)
-		if err != nil {
+		var err error
+		if view, err = s.mayWatch(ctx, ss, u); err != nil {
 			return nil, err
-		}
-		c = s.personalChannel(ctx, c, u)
-		ps, err := s.programmes(ctx, c, s.o.Now(), s.o.Now().Add(time.Second))
-		if err != nil {
-			return nil, err
-		}
-		var p *Programme
-		if len(ps) > 0 {
-			p = &ps[0]
-		}
-		if !s.allowed(context.WithValue(ctx, channelPINKey{}, ss.channelPIN), u, c, p) {
-			return nil, core.ErrUnauthorized
 		}
 	}
 	ss.mu.Lock()
@@ -1166,6 +1156,7 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 		}
 	}
 	ss.user = *u
+	ss.viewing = view
 	ss.mu.Unlock()
 	return ss, nil
 }

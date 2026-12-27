@@ -17,6 +17,8 @@ type ImportResult = {
   design: StyleOverride;
   ratingSources: string[] | null;
   report?: OverlayImport[];
+  /** A PostersPlus link for wide posters alone leaves the poster's design as it is. */
+  shape?: "portrait" | "landscape";
   /** Names (never values) of keys and title ids left out of a PostersPlus link. */
   removed?: string[];
 };
@@ -34,7 +36,6 @@ type OverlayImport = {
     | "font"
     | "gradient"
     | "instance"
-    | "landscape"
     | "logo_geometry"
     | "no_art"
     | "printed_title"
@@ -74,6 +75,13 @@ export function importStudioDraft(
   format: DesignImportFormat,
   result: ImportResult,
 ): Overlays {
+  if (result.shape === "landscape") {
+    const { landscapeLook, wideInfo } = result.design.canvas ?? {};
+    return applyStyleOverride(settings, {
+      enabled: true,
+      canvas: { ...settings.canvas, landscapeLook, wideInfo },
+    });
+  }
   if (format === "ether" || format === "postersplus") {
     const preset = { id: "imported", name: "", description: "", override: result.design };
     return {
@@ -117,8 +125,6 @@ function overlayImportDetail(reason: OverlayImport["reason"]) {
       return t("Ether draws its own shade here.");
     case "instance":
       return t("This only works on the server that made the link.");
-    case "landscape":
-      return t("Ether uses its own wide layout.");
     case "logo_geometry":
       return t("Ether sizes and places the logo its own way.");
     case "no_art":

@@ -523,18 +523,10 @@ func paintStudioLayers(ctx context.Context, dst *image.RGBA, design *CanvasDesig
 	w, h := dst.Bounds().Dx(), dst.Bounds().Dy()
 	if preview != nil {
 		var base bytes.Buffer
-		mime := "image/jpeg"
-		var err error
-		if preview.landscape && design != nil && design.LandscapeLook != nil {
-			mime = "image/png"
-			err = png.Encode(&base, dst)
-		} else {
-			err = jpeg.Encode(&base, dst, &jpeg.Options{Quality: 88})
-		}
-		if err != nil {
+		if err := jpeg.Encode(&base, dst, &jpeg.Options{Quality: 90}); err != nil {
 			return err
 		}
-		preview.Base = canvasDataURL(mime, base.Bytes())
+		preview.Base = canvasDataURL("image/jpeg", base.Bytes())
 		preview.Width, preview.Height = w, h
 		preview.Layers = []CanvasLayer{}
 	}

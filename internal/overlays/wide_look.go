@@ -515,7 +515,7 @@ func paintAlphaShadow(dst, layer *image.RGBA, area image.Rectangle, sigma, drop,
 			}
 		}
 	}
-	mask = boxGaussianBlur(mask, w, h, sigma)
+	mask = blurPlane(mask, w, h, sigma)
 	down := int(math.Round(drop))
 	for y := range h {
 		for x := range w {

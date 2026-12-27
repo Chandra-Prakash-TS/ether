@@ -840,6 +840,7 @@ export function PosterInspector({
   explanation,
   explanationLoading,
   pluginBadgeSets,
+  wide = false,
   disabled = false,
   onChange,
   onSelect,
@@ -852,7 +853,7 @@ export function PosterInspector({
 }: PosterInspectorProps) {
   const { locale } = useLocale();
   const [ribbonColorResetTick, setRibbonColorResetTick] = useState(0);
-  const layers = useMemo(() => listPosterLayers(settings), [settings, locale]);
+  const layers = useMemo(() => listPosterLayers(settings, wide), [settings, wide, locale]);
   const selectedLayer = useMemo(
     () => (selectedId ? layers.find((layer) => layer.id === selectedId) : undefined),
     [layers, selectedId],
@@ -943,7 +944,8 @@ export function PosterInspector({
       </p>
     ) : null;
 
-  const landscapeLook = settings.canvas?.landscapeLook;
+  const wideLook = settings.canvas?.landscapeLook;
+  const landscapeLook = wide ? wideLook : undefined;
   const usesLegacyRibbon =
     !landscapeLook ||
     settings.ribbonContent === "network" ||
@@ -980,7 +982,7 @@ export function PosterInspector({
         onRemove(selectedId);
         return;
       }
-      onChange(removePosterElement(settings, selectedId));
+      onChange(removePosterElement(settings, selectedId, wide));
       onSelect(null);
     };
 
@@ -2100,13 +2102,13 @@ export function PosterInspector({
         <SwitchRow
           id="inspector-landscape-composition"
           label={t("Editable landscape composition")}
-          checked={Boolean(landscapeLook)}
+          checked={Boolean(wideLook)}
           disabled={disabled}
           onChange={(enabled) => setLandscapeLook(enabled ? { shade: "black" } : undefined)}
         />
-        {landscapeLook ? (
+        {wideLook ? (
           <LandscapeControls
-            look={landscapeLook}
+            look={wideLook}
             layer="landscape-shade"
             disabled={disabled}
             onChange={setLandscapeLook}

@@ -132,7 +132,7 @@ func (s *Service) ArtworkRowFacts(ctx context.Context) core.TitleFacts {
 		return 0
 	}
 	var facts core.TitleFacts
-	if cfg.showsPortraitGenre() || cfg.Details && cfg.Canvas != nil && cfg.Canvas.LandscapeLook != nil {
+	if cfg.showsPortraitGenre() || cfg.Canvas != nil && cfg.Canvas.LandscapeLook != nil && cfg.forLandscape().Details {
 		facts |= core.FactGenres
 	}
 	if cfg.showsCreditsLayer() {

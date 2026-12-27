@@ -25,7 +25,6 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"image/png"
 	"net/url"
 	"slices"
 	"strings"
@@ -35,7 +34,8 @@ import (
 
 const (
 	legacyPosterRendererVersion = "compositor-v7"
-	studioPosterRendererVersion = "compositor-studio-v11"
+	studioPosterRendererVersion = "compositor-studio-v12"
+	wideLookRendererVersion     = "landscape-look-v2"
 	statusFrameRendererVersion  = "status-frame-v2"
 )
 
@@ -364,13 +364,16 @@ func (s *Service) WithTitlePage(ctx context.Context, viewer *core.User, titles [
 	}
 	ctx = s.withFrameEvidence(ctx, titles)
 	ctx = s.withPluginBadgesForTitles(ctx, cfg, titles)
-	needRatings := cfg.Ratings || (cfg.Status && cfg.RibbonTrigger == RibbonTriggerTopRated)
+	// A design's wide card can show facts its poster does not.
+	wide := cfg.forLandscape()
+	status := cfg.Status || wide.Status
+	needRatings := cfg.Ratings || wide.Ratings || (status && cfg.RibbonTrigger == RibbonTriggerTopRated)
 	if needRatings && s.o.Ratings != nil {
 		ctx = s.o.Ratings.WithPage(ctx, titles)
 	}
-	needQuality := cfg.Quality || (cfg.Status && cfg.RibbonTrigger == RibbonTriggerQuality)
-	if (cfg.Status || needQuality) && s.o.PreparePage != nil {
-		ctx = s.o.PreparePage(ctx, viewer, titles, cfg.Status, needQuality)
+	needQuality := cfg.Quality || (status && cfg.RibbonTrigger == RibbonTriggerQuality)
+	if (status || needQuality) && s.o.PreparePage != nil {
+		ctx = s.o.PreparePage(ctx, viewer, titles, status, needQuality)
 	}
 	return ctx, nil
 }
@@ -925,6 +928,10 @@ func (s *Service) VersionWithReleaseLabel(ctx context.Context, u *core.User, t *
 		if len(plan.Elements.ratingIcons) > 0 {
 			parts = append(parts, plan.Elements.ratingIcons)
 		}
+		if cfg.hasWideCard(t) {
+			// The version also stands for the title's wide card.
+			parts = append(parts, s.presentation(versionCtx, u, t, cfg.forLandscape(), lang).Elements, wideLookRendererVersion)
+		}
 	} else if len(plan.Elements.ratingIcons) > 0 {
 		parts = append(parts, plan.legacyMarks())
 	}
@@ -1154,10 +1161,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
-	mime := "image/jpeg"
-	if settings.usesLandscapeLook() {
-		mime = "image/png"
-	}
+	const mime = "image/jpeg"
 	if preview, _ := ctx.Value(canvasPreviewKey{}).(*canvasPreview); preview != nil || kitimages.NoStore(ctx) {
 		result, err := s.generated.render(ctx, func(ctx context.Context) ([]byte, error) {
 			return s.renderStudioPoster(ctx, data, elements, labels, logoBytes, settings, width)
@@ -1172,7 +1176,7 @@ func (s *Service) compositeStudioSized(ctx context.Context, data []byte, element
 	}
 	parts := []any{elements, elements.titleFallback, labels, len(logoBytes) > 0, pixelStyle(settings, len(labels) > 0), studioPixelStyle(settings), studioPosterRendererVersion, width}
 	if settings.usesLandscapeLook() {
-		parts = append(parts, "landscape-look-v2")
+		parts = append(parts, wideLookRendererVersion)
 		if settings.containArtwork {
 			parts = append(parts, "contain-artwork")
 		}
@@ -1337,11 +1341,6 @@ func (s *Service) renderStudioPoster(ctx context.Context, data []byte, elements 
 	if e = ctx.Err(); e != nil {
 		return nil, e
 	}
-	if settings.usesLandscapeLook() {
-		var output bytes.Buffer
-		err := png.Encode(&output, dst)
-		return output.Bytes(), err
-	}
 	return encodePosterJPEG(dst)
 }
 
@@ -1354,6 +1353,22 @@ func (v Settings) hasWideShade() bool {
 	look := v.Canvas.LandscapeLook
 	on := func(tone string) bool { return tone == "black" || tone == "colored" }
 	return on(look.Shade) || on(look.TopShade)
+}
+
+// hasWideCard reports whether the design draws the title's wide card.
+func (v Settings) hasWideCard(t *core.Title) bool {
+	return v.Enabled && v.Canvas != nil && v.Canvas.LandscapeLook != nil &&
+		t != nil && (t.Type == core.TypeMovie || t.Type == core.TypeShow)
+}
+
+// HasWideCard reports whether the saved design draws the title's wide card,
+// in place of the plain artwork and logo.
+func (s *Service) HasWideCard(ctx context.Context, t *core.Title) bool {
+	if s == nil {
+		return false
+	}
+	cfg, err := s.resolvedSettings(ctx)
+	return err == nil && cfg.hasWideCard(t)
 }
 
 // forLandscape is the design as its wide card draws it: the wide look's own

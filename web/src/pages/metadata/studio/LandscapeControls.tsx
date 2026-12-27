@@ -37,13 +37,7 @@ export function LandscapeControls({ look, layer, disabled, onChange }: Props) {
 
   const percent = (
     key:
-      | "shadeReach"
-      | "tintChroma"
-      | "badgeScale"
-      | "badgeLabelScale"
-      | "logoWidth"
-      | "logoHeight"
-      | "detailsScale",
+      "shadeReach" | "tintChroma" | "badgeScale" | "badgeLabelScale" | "logoScale" | "detailsScale",
     label: string,
     fallback: number,
     min: number,
@@ -71,7 +65,7 @@ export function LandscapeControls({ look, layer, disabled, onChange }: Props) {
           ])}
           {look.shade &&
             look.shade !== "off" &&
-            percent("shadeReach", t("Shade height"), 230 / 563, 5, 100)}
+            percent("shadeReach", t("Shade height"), 0.45, 5, 100)}
           {look.shade === "colored" && percent("tintChroma", t("Tint saturation"), 1, 10, 200)}
         </>
       );
@@ -83,6 +77,7 @@ export function LandscapeControls({ look, layer, disabled, onChange }: Props) {
             { value: "top-right", label: t("Top right") },
             { value: "bottom-left", label: t("Bottom left") },
             { value: "bottom-right", label: t("Bottom right") },
+            { value: "logo", label: t("Beside the logo") },
           ])}
           {percent("badgeScale", t("Badge scale"), 1, 25, 300)}
           {percent("badgeLabelScale", t("Badge label scale"), 1, 50, 200)}
@@ -96,21 +91,10 @@ export function LandscapeControls({ look, layer, disabled, onChange }: Props) {
             { value: "center", label: t("Center") },
             { value: "right", label: t("Right") },
             { value: "top-left", label: t("Top left") },
+            { value: "top-center", label: t("Top center") },
+            { value: "top-right", label: t("Top right") },
           ])}
-          {percent(
-            "logoWidth",
-            t("Maximum logo width"),
-            look.logoAnchor === "top-left" ? 0.35 : 0.42,
-            5,
-            100,
-          )}
-          {percent(
-            "logoHeight",
-            t("Maximum logo height"),
-            look.logoAnchor === "top-left" ? 0.238 : 0.286,
-            5,
-            100,
-          )}
+          {percent("logoScale", t("Logo size"), 1, 50, 200)}
         </>
       );
     case "ratings":

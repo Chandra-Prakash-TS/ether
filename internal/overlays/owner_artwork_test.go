@@ -155,18 +155,24 @@ func TestStudioLandscapeContainsVerifiedMediuxArtwork(t *testing.T) {
 			if !ok {
 				t.Fatal("missing preview data")
 			}
-			frame, err := png.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)))
+			frame, _, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)))
 			if err != nil {
 				t.Fatal(err)
 			}
 			x := canvas.Width / 2
 			for y, want := range map[int]color.RGBA{2: tc.top, canvas.Height - 3: tc.bottom} {
-				if got := color.RGBAModel.Convert(frame.At(x, y)); got != want {
+				if got := frame.At(x, y); !sameHue(got, want) {
 					t.Fatalf("preview pixel at row %d = %v, want %v", y, got, want)
 				}
 			}
 		})
 	}
+}
+
+// sameHue compares pure colours read back from a JPEG.
+func sameHue(got color.Color, want color.RGBA) bool {
+	r, g, b, _ := got.RGBA()
+	return r > 0x8000 == (want.R > 128) && g > 0x8000 == (want.G > 128) && b > 0x8000 == (want.B > 128)
 }
 
 func TestStudioImportedTitleFallback(t *testing.T) {

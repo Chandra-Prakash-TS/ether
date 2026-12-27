@@ -53,9 +53,11 @@ export type TitleText = {
   lineHeight?: number;
   bottom?: number;
   shadow?: number;
+  /** Tallest the whole title may be; it then stands where a logo would. */
+  height?: number;
 };
 
-export const TITLE_TEXT_DEFAULT: Required<TitleText> = {
+export const TITLE_TEXT_DEFAULT: Required<Omit<TitleText, "height">> = {
   font: "bebasneue",
   uppercase: true,
   maxLines: 2,
@@ -67,7 +69,7 @@ export const TITLE_TEXT_DEFAULT: Required<TitleText> = {
 
 export const TITLE_TEXT_LIMITS = {
   maxLines: [1, 4],
-  size: [0.02, 0.2],
+  size: [0.02, 0.25],
   lineHeight: [0.7, 1.5],
   bottom: [0, 0.85],
   shadow: [0, 0.03],
@@ -290,7 +292,7 @@ function normalizeLogo(v: unknown): LogoBox | undefined {
   return out;
 }
 
-function normalizeTitleText(v: unknown): Required<TitleText> | undefined {
+function normalizeTitleText(v: unknown): TitleText | undefined {
   if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
   const o = v as TitleText;
   const d = TITLE_TEXT_DEFAULT;
@@ -302,6 +304,7 @@ function normalizeTitleText(v: unknown): Required<TitleText> | undefined {
     lineHeight: num(o.lineHeight, ...TITLE_TEXT_LIMITS.lineHeight, d.lineHeight),
     bottom: num(o.bottom, ...TITLE_TEXT_LIMITS.bottom, d.bottom),
     shadow: num(o.shadow, ...TITLE_TEXT_LIMITS.shadow, d.shadow),
+    ...(o.height ? { height: num(o.height, 0, 0.5, 0) } : {}),
   };
 }
 

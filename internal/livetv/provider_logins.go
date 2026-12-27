@@ -522,9 +522,6 @@ func (s *Service) leaseLoginFor(ctx context.Context, e authEntry, source, raw st
 			unmanaged = r.unmanagedInUseLocked(source) + r.external[source]
 			r.mu.Unlock()
 		}
-		if err := s.renewRunOut(ctx, source, slotLogin); err != nil {
-			return nil, err
-		}
 		holder, claimed := randomID(), time.Now()
 		a = p.newest(source+"\x00"+candidate.ID, a)
 		slot, reported, err := s.claimLoginSlot(ctx, source, slotLogin, holder, a, limit, unmanaged)
@@ -576,6 +573,17 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 		return -1, false, err
 	}
 	now := time.Now()
+	renewed, err := s.renewRunOut(ctx, tx, source, login, now)
+	if err != nil {
+		return -1, false, err
+	}
+	commit := func() error {
+		err := tx.Commit()
+		if err == nil {
+			renewed()
+		}
+		return err
+	}
 	var ours, reportedOurs int
 	var reported int
 	var checkedAt int64
@@ -588,7 +596,7 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 	}
 	// A claim made after the panel check cannot be part of its count.
 	if ours+max(unmanaged, reported-reportedOurs) >= limit {
-		return -1, ours+unmanaged < limit, nil
+		return -1, ours+unmanaged < limit, commit()
 	}
 	for slot = 0; slot < limit; slot++ {
 		result, err := tx.ExecContext(ctx, `INSERT INTO livetv_login_slots(source_id,login_id,slot,holder,until_ms,claimed_ms) VALUES(?,?,?,?,?,?) ON CONFLICT(source_id,login_id,slot) DO UPDATE SET holder=excluded.holder,until_ms=excluded.until_ms,claimed_ms=excluded.claimed_ms WHERE livetv_login_slots.until_ms<=?`, source, login, slot, holder, now.Add(loginSlotFor).UnixMilli(), now.UnixMilli(), now.UnixMilli())
@@ -600,10 +608,10 @@ func (s *Service) claimLoginSlot(ctx context.Context, source, login, holder stri
 			return -1, false, err
 		}
 		if n != 0 {
-			return slot, false, tx.Commit()
+			return slot, false, commit()
 		}
 	}
-	return -1, false, nil
+	return -1, false, commit()
 }
 
 // renewLogin keeps the lease's place until the stream ends. A database that is
@@ -698,10 +706,10 @@ func (s *Service) renewLoginSlot(ctx context.Context, l *loginLease, now time.Ti
 	return true, nil
 }
 
-// renewRunOut takes back the places of the streams that run here before a new
-// stream could get one of them: they run out while the database is away.
-func (s *Service) renewRunOut(ctx context.Context, source, login string) error {
-	now := time.Now()
+// renewRunOut takes back the places of the streams that run here in the
+// transaction of a new claim, which would count them as free: they run out while
+// the database is away. renewed is for after the commit.
+func (s *Service) renewRunOut(ctx context.Context, tx *sql.Tx, source, login string, now time.Time) (renewed func(), err error) {
 	var out []*loginLease
 	s.loginPool.mu.Lock()
 	for _, l := range s.loginPool.live {
@@ -710,12 +718,29 @@ func (s *Service) renewRunOut(ctx context.Context, source, login string) error {
 		}
 	}
 	s.loginPool.mu.Unlock()
+	until := now.Add(loginSlotFor)
+	held := out[:0]
 	for _, l := range out {
-		if _, err := s.renewLoginSlot(ctx, l, now); err != nil {
-			return err
+		result, err := tx.ExecContext(ctx, `UPDATE livetv_login_slots SET until_ms=? WHERE source_id=? AND login_id=? AND slot=? AND holder=?`,
+			until.UnixMilli(), l.source, l.login, l.slot, l.holder)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := result.RowsAffected(); err != nil {
+			return nil, err
+		} else if n == 1 {
+			held = append(held, l)
 		}
 	}
-	return nil
+	return func() {
+		s.loginPool.mu.Lock()
+		defer s.loginPool.mu.Unlock()
+		for _, l := range held {
+			if l.until.Before(until) {
+				l.until = until
+			}
+		}
+	}, nil
 }
 
 func (s *Service) releaseLogin(l *loginLease) {

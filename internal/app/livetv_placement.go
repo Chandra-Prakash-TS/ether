@@ -135,8 +135,9 @@ func (a *App) admitLiveTVWork(ctx context.Context) (context.Context, func(), err
 // liveTVWanted reports whether this node should serve Live TV. The saved
 // dedicated node is a preference: while it is not a live placement candidate,
 // full servers stand in for it with the shared lock, exactly as when Live TV
-// runs on server nodes. The dedicated node takes the same lock exclusively,
-// so the database never lets both serve at once.
+// runs on server nodes. The dedicated node takes the same lock exclusively, so
+// both serve at once only while one of them is cut off from the database: it lets
+// its streams go on as long as their places at the providers are kept.
 func (a *App) liveTVWanted() (wanted, dedicated bool) {
 	cfg := a.cfg.Get()
 	if cfg.LiveTV.NodeID == "" {
@@ -173,6 +174,13 @@ const liveTVMembersEvery = 5 * time.Second
 // Live TV. A failed read keeps the previous decisions, however old they are: it
 // says nothing about other nodes. One that came meanwhile shows in the next read,
 // and in the lock if it is a dedicated one.
+//
+// After an outage nobody has written its row for a while, so every other node looks
+// dead. For the time a node may be silent, one that does says nothing, and the
+// decisions stay as they were.
+//
+// A node that is cut off alone, while another one comes up, goes on as if it were
+// alone. Ending everything at every outage would be worse.
 func (p *liveTVPlacer) refreshMembers(ctx context.Context) {
 	a, now := p.a, p.now()
 	cfg := a.cfg.Get()
@@ -190,11 +198,18 @@ func (p *liveTVPlacer) refreshMembers(ctx context.Context) {
 		return
 	}
 	p.read = now
+	silenceCounts := now.Sub(a.dbAvail.HeardFrom()) >= clusterLiveAfter
 	self := a.cluster.Self().ID
-	a.liveTVAlone.Store(!slices.ContainsFunc(nodes, func(n cluster.Node) bool {
+	others := slices.ContainsFunc(nodes, func(n cluster.Node) bool {
 		return n.ID != self && n.Live && (n.ServerEligible() || n.Caps.Roles.Has(config.RoleLiveTV))
-	}))
-	a.liveTVStandIn.Store(placed && !liveTVDedicatedAvailable(nodes, cfg.LiveTV.NodeID))
+	})
+	if others || silenceCounts {
+		a.liveTVAlone.Store(!others)
+	}
+	heard := slices.ContainsFunc(nodes, func(n cluster.Node) bool { return n.ID == cfg.LiveTV.NodeID && n.Live })
+	if !placed || heard || silenceCounts {
+		a.liveTVStandIn.Store(placed && !liveTVDedicatedAvailable(nodes, cfg.LiveTV.NodeID))
+	}
 }
 
 func liveTVPlacementSupported(nodes []cluster.Node) bool {
@@ -295,8 +310,9 @@ func (p *liveTVPlacer) step(ctx context.Context) {
 	a.autoAssignLiveTV(ctx)
 	p.refreshMembers(ctx)
 	wanted, dedicated := a.liveTVWanted()
-	away := a.dbAvail.Down()
-	over := away && !a.liveTVAlone.Load() && p.now().Sub(a.dbAvail.State().DownSince) >= livetv.LoginPlaceFor
+	db := a.dbAvail.State() // once: it can come back between two looks
+	away := !db.Reachable
+	over := away && !a.liveTVAlone.Load() && p.now().Sub(db.DownSince) >= livetv.LoginPlaceFor
 	if !wanted || over || p.drainReleased(dedicated) {
 		p.release()
 		a.liveTVLockWait.Store(false)

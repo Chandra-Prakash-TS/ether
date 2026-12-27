@@ -500,6 +500,7 @@ func (m *Manager) ProbePlexPlayHeaders(ctx context.Context, user *core.User, key
 	if user == nil || caps.ClientID == "" {
 		return core.ErrPrepareSlow
 	}
+	defer m.playStarts(ctx)()
 	sharedTracks := core.QueuePlayProbe(ctx)
 	// Queue creation already supplies the client's play deadline. Keep
 	// that allowance when waiting for its accepted source.
@@ -718,6 +719,7 @@ func (m *Manager) ProbePlayMetadata(ctx context.Context, user *core.User, key co
 	if user == nil || caps.ClientID == "" {
 		return core.ErrPrepareSlow
 	}
+	defer m.playStarts(ctx)()
 	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol))}
 	previous, _ := core.NextEpisodePreparation(ctx)
 	if previous == 0 {

@@ -1269,6 +1269,17 @@ func (m *Manager) PrepareVersionSwitch(ctx context.Context, wait time.Duration, 
 	return ps, err
 }
 
+// playStarts tells the transcoder that somebody pressed Play, if ctx is that
+// person's: a measurement of the server gives way. Call opened when the film is
+// open or could not be opened.
+func (m *Manager) playStarts(ctx context.Context) (opened func()) {
+	starts, ok := m.deps.Transcoder.(interface{ PlayStarts() func() })
+	if !ok || !core.ExplicitPlay(ctx) || core.SpeculativeIndexerWork(ctx) || core.IsBackgroundCheck(ctx) || core.IsBackgroundAnalysis(ctx) {
+		return func() {}
+	}
+	return starts.PlayStarts()
+}
+
 func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, user *core.User, key core.RatingKey, caps core.ClientCaps, prefer string, exact, deferSupersession, playRequested bool, reuseID string) (prepared *core.PlaySession, retired core.SourceRetirement, prepareErr error) {
 	prepareStarted := time.Now()
 	preroll := core.PrerollPreparation(ctx)
@@ -1305,10 +1316,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 	}
 	arrived, play := m.now(), !preroll && (!deferSupersession || playRequested)
 	recordRefusal := play || core.ExplicitPlay(ctx) || core.IsPlaybackDelivery(ctx)
-	if starts, ok := m.deps.Transcoder.(interface{ PlayStarts() func() }); ok && core.ExplicitPlay(ctx) &&
-		!core.SpeculativeIndexerWork(ctx) && !core.IsBackgroundCheck(ctx) && !core.IsBackgroundAnalysis(ctx) {
-		defer starts.PlayStarts()()
-	}
+	defer m.playStarts(ctx)()
 	// A new Auto start must revisit local files after a passive preparation
 	// or a stopped session. A paused seek or resume can reuse its source.
 	recheckLocal := recordRefusal && !core.DiscNavigation(ctx) &&

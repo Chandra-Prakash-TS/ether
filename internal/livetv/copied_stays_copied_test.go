@@ -196,7 +196,7 @@ type decoderAt struct {
 func (d *decoderAt) FFmpegPath() string { return d.path }
 
 // Damage in one segment changes nothing. Only a picture that stays broken for
-// three in a row ends the copy.
+// three in a row, and as long as three targets, ends the copy.
 func TestOnlyAPictureThatStaysBrokenEndsACopy(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "ffmpeg")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nif grep -q bad; then echo 'error while decoding MB 1 1' >&2; echo 'error while decoding MB 2 2' >&2; fi\n"), 0o755); err != nil {
@@ -206,8 +206,9 @@ func TestOnlyAPictureThatStaysBrokenEndsACopy(t *testing.T) {
 	ss := &session{ctx: t.Context(), info: SessionInfo{ID: "damage", Channel: Channel{ID: "c"}}, inputSource: StreamSource{ID: "src"}}
 	info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
 	p := s.newRelayProducer(ss, info, core.ClientCaps{}, core.Decision{Container: "mpegts", VideoCopy: true}, 2*time.Second)
+	length := 2 * time.Second
 	air := func(data string) bool {
-		seg := &ownedSegment{ext: "ts", dur: 2 * time.Second, data: []byte(data), format: mediaFormat{known: true, video: "h264", width: 1280, height: 720}}
+		seg := &ownedSegment{ext: "ts", dur: length, data: []byte(data), format: mediaFormat{known: true, video: "h264", width: 1280, height: 720}}
 		ok := p.accept(seg)
 		if ok {
 			p.tl.ingest(seg)
@@ -224,8 +225,16 @@ func TestOnlyAPictureThatStaysBrokenEndsACopy(t *testing.T) {
 			t.Fatalf("segment %d (%s) ended the copy", i, data)
 		}
 	}
+	// Segments of one second: three of them are gone sooner than two before.
+	air("good")
+	length = time.Second
+	for i := range 5 {
+		if !air("bad") || p.damaged.Load() {
+			t.Fatalf("%d seconds of damage ended the copy", i+1)
+		}
+	}
 	if air("bad") || !p.damaged.Load() {
-		t.Error("a picture broken for three segments in a row went on as a copy")
+		t.Error("a picture broken for three targets in a row went on as a copy")
 	}
 	if l := s.learnedHealth("c", ss.inputSource); l != nil {
 		t.Errorf("the channel is marked for its next start: %+v", l)

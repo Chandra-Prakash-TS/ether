@@ -87,7 +87,7 @@ func TestOwnedTimelineKeepsPublishingWhileReplacementWarms(t *testing.T) {
 			t.Fatalf("segment = %+v, want media and discontinuity sequence %d", seg, i)
 		}
 	}
-	for range 12 {
+	for range 24 {
 		tl.ingest(&ownedSegment{ext: "ts", dur: time.Second})
 	}
 	target, segments = parseOwned(t, tl.render(func(seq int64, _ string) string { return strconv.FormatInt(seq, 10) },

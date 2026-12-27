@@ -1624,11 +1624,15 @@ func hlsMuxArgs(s runSpec) []string {
 			}
 		}
 	}
+	muxCut := segDur
+	if s.LiveInput && s.Decision.VideoCopy && s.ChunkDir == "" {
+		muxCut = liveCopyCut(segDur)
+	}
 	args := []string{
 		"-avoid_negative_ts", "disabled",
 		"-max_muxing_queue_size", "4096",
 		"-f", "hls",
-		"-hls_time", secs(segDur),
+		"-hls_time", secs(muxCut),
 	}
 	if s.LiveKeyframeOpening && start == 0 && segDur >= time.Second {
 		// The private muxer uses an initial time only with a finite list.
@@ -1695,6 +1699,13 @@ func hlsMuxArgs(s runSpec) []string {
 	)
 	return args
 }
+
+// liveCopyCut is the muxer length of a copied channel. FFmpeg does not count
+// from the last cut: segment n ends at the first keyframe past n times this
+// length. With keyframes a little closer than the target it passed one over
+// every minute or so, and that segment came out twice as long. With half the
+// target no keyframe is passed over unless two of them fit in the target.
+func liveCopyCut(segDur time.Duration) time.Duration { return segDur / 2 }
 
 // chunkCut is a chunked run's muxer segment length: short enough that the
 // muxer cuts at every keyframe (it cuts at the first keyframe past

@@ -1264,19 +1264,6 @@ func (rc *readCtx) todayLeagues(ctx context.Context, feed string) ([]LeagueView,
 	return out, raw, err
 }
 
-func (rc *readCtx) leagueByID(ctx context.Context, feed, id string) (LeagueView, bool) {
-	leagues, _, err := rc.todayLeagues(ctx, feed)
-	if err != nil && !errors.Is(err, errPartialEvents) {
-		return LeagueView{}, false
-	}
-	for _, l := range leagues {
-		if strings.EqualFold(l.ID, id) {
-			return l, true
-		}
-	}
-	return LeagueView{}, false
-}
-
 func (rc *readCtx) liveLeagues(ctx context.Context, src screendoc.Source) (any, error) {
 	feed, _ := src.Args["feed"].(string)
 	leagues, _, err := rc.todayLeagues(ctx, feed)

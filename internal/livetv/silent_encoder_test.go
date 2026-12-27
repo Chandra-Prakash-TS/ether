@@ -71,11 +71,15 @@ func TestAReadyOutputEndsTheWaitForASilentEncoder(t *testing.T) {
 		offer   time.Duration // when the shared output is ready
 		dead    bool          // it has ended by the time it is looked at
 		want    string        // whose segments the viewer goes on with
+		height  int           // of the source; 0 is one the output has room for
 		retired bool          // the encoder is given up
+		unused  bool          // the output is given back
 	}{
 		{name: "a silent encoder", offer: time.Second, want: "steady-", retired: true},
 		{name: "an output that is ready before the encoder", offer: 0, want: "steady-", retired: true},
-		{name: "an output that has ended again", first: 3 * time.Second, offer: time.Second, dead: true, want: "encoded-"},
+		{name: "an output that has ended again", first: 3 * time.Second, offer: time.Second, dead: true, want: "encoded-", unused: true},
+		{name: "a silent encoder of a 4K channel", offer: time.Second, height: 2160, want: "steady-", retired: true},
+		{name: "a 4K channel whose encoder works", first: 3 * time.Second, offer: time.Second, height: 2160, want: "encoded-", unused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -88,7 +92,7 @@ func TestAReadyOutputEndsTheWaitForASilentEncoder(t *testing.T) {
 				g.snap.Store(&healthSnap{h: UpstreamHealth{Kind: "ts", Connected: true, LiveSocket: true}})
 				s.inputRelay.health.Store(ss, g)
 				s.inputRelay.bySess = map[*session]*inputGrant{ss: g}
-				info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
+				info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264", Width: tc.height * 16 / 9, Height: tc.height}}}
 				dec := core.Decision{Container: transcode.ContainerMPEGTS, VideoCopy: true, AudioCopy: true}
 				p := s.newRelayProducer(ss, info, ss.caps, dec, 2*time.Second)
 				p.tl.slates = func(slateProfile) *slateClip {
@@ -114,6 +118,7 @@ func TestAReadyOutputEndsTheWaitForASilentEncoder(t *testing.T) {
 				offer := func() {
 					p.mu.Lock()
 					defer p.mu.Unlock()
+					p.steadyLesser = aboveSteady(info.Video())
 					p.offerSteadyLocked(feed, "damage")
 				}
 				if tc.offer == 0 {
@@ -145,7 +150,7 @@ func TestAReadyOutputEndsTheWaitForASilentEncoder(t *testing.T) {
 					}
 				}
 				p.tl.mu.Unlock()
-				if got < 5 || cards != 0 || failed != nil {
+				if got < 5 || (cards != 0 && !(tc.height > 0 && tc.retired && cards == 1)) || failed != nil {
 					t.Errorf("%d segments of %q, %d of the reconnect screen, failed: %v", got, tc.want, cards, failed)
 				}
 				select {
@@ -160,7 +165,7 @@ func TestAReadyOutputEndsTheWaitForASilentEncoder(t *testing.T) {
 				}
 				feed.mu.Lock()
 				defer feed.mu.Unlock()
-				if feed.closed != tc.dead {
+				if feed.closed != tc.unused {
 					t.Errorf("shared output closed = %v", feed.closed)
 				}
 			})

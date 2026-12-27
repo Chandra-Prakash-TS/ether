@@ -36,12 +36,19 @@ type SteadyFeed interface {
 // both as one. It never pre-empts a running viewer: it fails with an
 // ErrStreamLimit error when capacity or allocation refuses, and with
 // core.ErrNotAvailable when the session may not use Steady at all.
+//
+// known is what the session's own producer knows of the source. With it a source
+// above 1080p is handed off as well, in 1080p: the caller takes that only where
+// its viewer would have no picture otherwise.
 func (s *Service) steadyHandoff(ctx context.Context, ss *session, known *core.MediaInfo) (SteadyFeed, error) {
 	return s.steadyHandoffFrom(ctx, ss, known, sourcePosition{})
 }
 
 func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *core.MediaInfo, position sourcePosition) (SteadyFeed, error) {
-	if !s.steadyAllowed(ss) {
+	ss.mu.Lock()
+	uhd := known != nil && ss.steadyRefused == steadyRefusedUHD
+	ss.mu.Unlock()
+	if !uhd && !s.steadyAllowed(ss) {
 		return nil, core.ErrNotAvailable
 	}
 	runner, ok := s.transcoder().(transcode.ContinuousRunner)
@@ -77,13 +84,9 @@ func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *cor
 		if info == nil && known != nil && known.Container != "hls" && known.Video() != nil && known.Video().Height > 0 {
 			// The probe is kept per viewer limit, and the link has none. A
 			// transport stream is the same for all of them.
-			key := probeCacheKey(link.ss)
-			s.probeMu.Lock()
-			s.storeProbeLocked(key, *known)
-			s.probeMu.Unlock()
 			info = known
 		}
-		if code, detail := steadyRefusal(info); code != "" {
+		if code, detail := steadyRefusal(info); code != "" && (code != steadyRefusedUHD || known == nil || hdrPicture(info.Video())) {
 			link.close(s)
 			return nil, fmt.Errorf("%w: %s", core.ErrNotAvailable, detail)
 		}

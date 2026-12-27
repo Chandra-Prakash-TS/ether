@@ -108,6 +108,9 @@ type relayProducer struct {
 	steadyClass   string
 	steadyBusy    bool
 	steadyRetryAt time.Time
+	// steadyLesser: the feed's picture is smaller than the source's, so it is
+	// taken only when the viewer would see the reconnect screen.
+	steadyLesser bool
 	// endWait ends the run loop's wait for the producer's playlist.
 	endWait context.CancelFunc
 	// churnAt and slateRuns are the run loop's own (no lock).

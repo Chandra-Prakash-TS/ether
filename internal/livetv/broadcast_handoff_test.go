@@ -71,6 +71,21 @@ func TestSteadyHandoffSharesTheDirectConnection(t *testing.T) {
 	}
 	feed.Close()
 
+	// A viewer whose 4K picture stands gets the channel in 1080p, at its own speed.
+	uhd := &session{info: SessionInfo{ID: "direct-session-0003", Channel: c}, user: direct.user, ready: true, inputSource: direct.inputSource, inputURL: direct.inputURL, inputHeaders: http.Header{}, steadyRefused: steadyRefusedUHD, ctx: direct.ctx, cancel: direct.cancel}
+	known.Streams[0].Width, known.Streams[0].Height, known.Streams[0].FrameRate = 3840, 2160, 60
+	if feed, err = s.steadyHandoff(ctx, uhd, known); err != nil {
+		t.Fatalf("hand-off of a 4K channel: %v", err)
+	}
+	if b := s.broadcasts.running(broadcastKey{channelID: c.ID}); b == nil || b.format.Height != 1080 || b.format.FPSNum < 60 {
+		t.Fatalf("a 4K channel with 60 pictures a second was handed off as %+v", b)
+	}
+	feed.Close()
+	known.Streams[0].ColorTransfer = "smpte2084"
+	if _, err := s.steadyHandoff(ctx, uhd, known); !errors.Is(err, core.ErrNotAvailable) {
+		t.Fatalf("a 4K HDR channel handed off without a conversion of its colours: %v", err)
+	}
+
 	hdr := &session{info: SessionInfo{ID: "direct-session-0002", Channel: c}, steadyRefused: steadyRefusedHDR, inputURL: direct.inputURL}
 	if _, err := s.steadyHandoff(ctx, hdr, nil); !errors.Is(err, core.ErrNotAvailable) {
 		t.Fatalf("HDR-refused session handed off: %v", err)

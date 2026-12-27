@@ -413,6 +413,13 @@ func (t *ownedTimeline) tsOnly() bool {
 	return t.mapRes == "" || strings.HasPrefix(t.mapRes, "slate-")
 }
 
+// onSlate reports that the reconnect screen stands, for want of media.
+func (t *ownedTimeline) onSlate() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.slating > 0
+}
+
 // slateRunCount is how many slate episodes the timeline has published.
 func (t *ownedTimeline) slateRunCount() int {
 	t.mu.Lock()

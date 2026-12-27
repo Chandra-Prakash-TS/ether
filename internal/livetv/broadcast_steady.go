@@ -147,13 +147,20 @@ func steadyRefusal(info *core.MediaInfo) (string, string) {
 		// The continuous decoder pairs every picture with its sound.
 		return steadyRefusedVideoOnly, "source without audio plays direct"
 	}
-	if v.Height > 1080 || v.Width > 1920 {
+	if aboveSteady(v) {
 		return steadyRefusedUHD, "source above 1080p stays direct"
 	}
-	if v.DolbyVision || v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67" {
+	if hdrPicture(v) {
 		return steadyRefusedHDR, "HDR source stays direct"
 	}
 	return "", ""
+}
+
+// aboveSteady reports a picture larger than Steady's own.
+func aboveSteady(v *core.StreamInfo) bool { return v != nil && (v.Height > 1080 || v.Width > 1920) }
+
+func hdrPicture(v *core.StreamInfo) bool {
+	return v.DolbyVision || v.ColorTransfer == "smpte2084" || v.ColorTransfer == "arib-std-b67"
 }
 
 // steadyAllowed reports a session Steady could still take over: it was never

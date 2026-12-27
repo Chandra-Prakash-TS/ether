@@ -207,8 +207,12 @@ func (p *relayProducer) wantSteady(ctx context.Context, class string) {
 	ss := p.sess.Load()
 	p.mu.Lock()
 	info := p.info
+	p.steadyLesser = aboveSteady(info.Video())
 	p.mu.Unlock()
-	if !p.s.steadyAllowed(ss) {
+	ss.mu.Lock()
+	uhd := ss.steadyRefused == steadyRefusedUHD
+	ss.mu.Unlock()
+	if !uhd && !p.s.steadyAllowed(ss) {
 		p.mu.Lock()
 		p.steadyBusy, p.steadyRetryAt = false, time.Now().Add(steadyRetry)
 		p.mu.Unlock()
@@ -247,7 +251,7 @@ func (p *relayProducer) step(ctx context.Context, in *hlsIngest) (bool, error) {
 	wait, end := context.WithCancel(ctx)
 	defer end()
 	p.mu.Lock()
-	if p.steadyReady != nil && !p.openedMedia {
+	if p.steadyReady != nil && p.steadyDueLocked() {
 		p.mu.Unlock()
 		return false, nil
 	}
@@ -266,18 +270,58 @@ func (p *relayProducer) step(ctx context.Context, in *hlsIngest) (bool, error) {
 // offerSteadyLocked leaves a ready feed to the run loop.
 func (p *relayProducer) offerSteadyLocked(feed SteadyFeed, class string) {
 	p.steadyReady, p.steadyClass = feed, class
+	if !p.steadyLesser {
+		p.endWaitLocked()
+		return
+	}
+	go func() {
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			p.mu.Lock()
+			waits := p.steadyReady == feed && !p.openedMedia
+			if waits && p.steadyDueLocked() {
+				p.endWaitLocked()
+				waits = false
+			}
+			p.mu.Unlock()
+			if !waits {
+				return
+			}
+			<-tick.C
+		}
+	}()
+}
+
+// steadyDueLocked reports that a ready feed goes before the producer, which has
+// brought nothing yet. A feed with a smaller picture leaves the producer the
+// time until the viewer has nothing left to see.
+func (p *relayProducer) steadyDueLocked() bool {
+	return !p.openedMedia && (!p.steadyLesser || p.tl.onSlate())
+}
+
+func (p *relayProducer) endWaitLocked() {
 	if p.endWait != nil && !p.openedMedia {
 		p.endWait()
 	}
 }
 
 // takeSteady splices a ready Steady feed in as the producer (run loop only).
-// If the feed has ended meanwhile, the producer stays.
+// If the feed has ended meanwhile, the producer stays. It stays as well if it
+// brings a larger picture than the feed.
 func (p *relayProducer) takeSteady(ctx context.Context) bool {
 	p.mu.Lock()
 	ready := p.steadyReady
+	unwanted := ready != nil && p.steadyLesser && p.openedMedia
+	early := ready != nil && p.steadyLesser && !p.steadyDueLocked()
+	if unwanted {
+		p.steadyReady = nil
+	}
 	p.mu.Unlock()
-	if ready == nil {
+	if unwanted {
+		ready.Close()
+	}
+	if ready == nil || early {
 		return false
 	}
 	if _, err := ready.Playlist(ctx); err != nil {

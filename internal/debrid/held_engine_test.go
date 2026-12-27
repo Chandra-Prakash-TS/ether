@@ -281,6 +281,13 @@ func TestHeldBlocksAreItsOwn(t *testing.T) {
 						if !bytes.Equal(got, s.m.data) {
 							t.Fatalf("stream %d has another file's bytes", i+1)
 						}
+						if f := src.(*httpSource).f; store == "disk" { // the last blocks are written beside the reading
+							for idx := range int64(size/testBlock + 1) {
+								if err := f.awaitWrite(t.Context(), idx); err != nil {
+									t.Fatal(err)
+								}
+							}
+						}
 						// Both stay on the disk, each in a part of its own.
 						if i > 0 && s.m.requests.Load() > asked && (tc.same || i == 2) && store == "disk" {
 							t.Errorf("stream %d is fetched again", i+1)

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -255,7 +256,7 @@ func (p *pacedInputs) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestTheWaitForAKeyframeEndsForTheBackupAndTheViewer(t *testing.T) {
 	for name, leaves := range map[string]time.Duration{"backup": 0, "the viewer leaves": 5 * time.Second} {
 		t.Run(name, func(t *testing.T) {
-			db, err := store.OpenMemory(context.Background())
+			db, err := store.OpenPath(context.Background(), filepath.Join(t.TempDir(), "ether.db")) // a bubble cannot own a PostgreSQL connection
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -334,7 +335,7 @@ func TestTheLastInputIsTriedWithoutAKeyframe(t *testing.T) {
 		"shared output, the last of four is gone": {shared: true, inputs: []string{"none", "none2", "none3", "gone"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, err := store.OpenMemory(context.Background())
+			db, err := store.OpenPath(context.Background(), filepath.Join(t.TempDir(), "ether.db")) // a bubble cannot own a PostgreSQL connection
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -400,7 +401,7 @@ func TestAnInputThatGaveWayGetsOneTurnMore(t *testing.T) {
 		"shared, no address":           {lost: true, transcoder: probedAdmission{probed: make(chan struct{}, 9)}, inputs: []string{"none", "none2", "none3", "gone"}, openings: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, err := store.OpenMemory(context.Background())
+			db, err := store.OpenPath(context.Background(), filepath.Join(t.TempDir(), "ether.db")) // a bubble cannot own a PostgreSQL connection
 			if err != nil {
 				t.Fatal(err)
 			}

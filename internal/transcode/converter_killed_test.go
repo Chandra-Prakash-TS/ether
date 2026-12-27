@@ -179,9 +179,9 @@ func TestAKilledConverterStartsAgainOnTheSameCopy(t *testing.T) {
 				if now := argValue(fr.lastStart(), "-c:v"); now != "libx264" || gaveUp.Load() != 0 {
 					t.Errorf("the film goes on with %s, and the copy was given up %d times", now, gaveUp.Load())
 				}
-				return
+			} else {
+				waitFor(t, "the third kill in a row counts", func() bool { return gaveUp.Load() > 0 })
 			}
-			waitFor(t, "the third kill in a row counts", func() bool { return gaveUp.Load() > 0 })
 			if aside := cardsAside(m); aside != 0 {
 				t.Errorf("three kills set %d cards aside", aside)
 			}

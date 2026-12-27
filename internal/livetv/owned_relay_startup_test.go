@@ -162,7 +162,7 @@ func TestVelaRelayCopyFallbackKeepsPlaylistMovingAfterFirstCut(t *testing.T) {
 		t.Fatal("the replacement's first cut did not publish with its own init section")
 	}
 
-	deadline := 5 * cut / 4
+	deadline := lateSegmentTargets * cut
 	clock = clock.Add(deadline - time.Millisecond)
 	tl.tickLocked(clock)
 	if tl.nextSeq != 3 {

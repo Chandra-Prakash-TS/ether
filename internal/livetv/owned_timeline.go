@@ -24,11 +24,12 @@ import (
 // switch streams.
 //
 // The client contract it enforces: a new segment appears within about one
-// target duration, always. Producers ingest segments; the timeline publishes
-// them at real-time pace from an optional reserve (a server-side buffer of
-// already-fetched provider segments) and, when nothing is ready about a
-// quarter target duration after a segment is due, publishes pre-encoded
-// slate instead.
+// target duration. Producers ingest segments; the timeline publishes them at
+// real-time pace from an optional reserve (a server-side buffer of
+// already-fetched provider segments). When nothing is ready it publishes
+// pre-encoded slate: about a quarter target duration after a segment is due
+// if the provider went silent, and only after lateSegmentTargets while it
+// keeps sending.
 type ownedTimeline struct {
 	hasA53Captions bool // caption packets observed in the actual HLS output
 	label          string
@@ -502,6 +503,11 @@ func (t *ownedTimeline) fail(err error) {
 	t.mu.Unlock()
 }
 
+// lateSegmentTargets is how many target durations the playlist may stand
+// still while the provider keeps sending. ExoPlayer gives a playlist up
+// after 3.5 of them.
+const lateSegmentTargets = 3
+
 func (t *ownedTimeline) tickLocked(now time.Time) {
 	if t.closed || t.recoveryFailed != nil {
 		return
@@ -607,22 +613,27 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		// Playlist sources have no persistent socket. Use the last new
 		// media received unless the producer has transport health.
 		quiet := now.Sub(t.lastIngestAt) >= 2*t.target
+		sending := !quiet
 		if t.inputHealth != nil {
 			if health, ok := t.inputHealth(); ok {
 				quiet = liveInputOutage(health, t.target)
+				sending = !quiet && !health.Stalled
 			}
 		}
 		elapsed := now.Sub(t.lastAt)
 		outputLate := (t.guardOutputDeadline || t.changingProducer) && (t.slating > 0 || elapsed >= 5*t.target/4)
 		outputLate = outputLate || t.passthroughOutputDeadline && (t.slating > 0 || elapsed >= t.target+passthroughCutGrace)
-		// Copy cannot cut until another keyframe arrives. Transport health
-		// can stay green for the whole long GOP. Cover that wait from the
-		// last published cut, allowing a small poll/muxer scheduling margin.
 		outputLate = outputLate || t.copyOutputDeadline && (t.slating > 0 || elapsed >= t.target+250*time.Millisecond)
 		if t.holdCopyCut {
 			// A long GOP or its handoff can run past one short hold.
 			// Recheck at the playlist deadline before inserting another.
 			outputLate = elapsed >= t.target+250*time.Millisecond
+		}
+		if sending && t.slating == 0 && elapsed < lateSegmentTargets*t.target {
+			// The provider is still sending, so the next segment is only
+			// late. A player waits for it. Slate changes the picture
+			// format twice, and some players never show a picture again.
+			outputLate = false
 		}
 		for (t.inputFailed || quiet || outputLate) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
 			if !t.publishSlateLocked() {

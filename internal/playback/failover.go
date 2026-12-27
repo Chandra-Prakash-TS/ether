@@ -1908,6 +1908,7 @@ func (m *Manager) nextResolutionWithSetAside(ctx context.Context, s *session, tr
 			}
 		}
 	}
+	ctx, _ = m.doubtOldChecks(ctx, s.ident.key)
 	finishResolve := m.velaSelectionStage(ctx, s, "resolver")
 	res, err := resolveWithSearchEvidence(ctx, func(ctx context.Context) (*core.Resolution, error) {
 		if core.IsAutoVersionSelector(req.Prefer) && !req.PreferredOnly && core.ExplicitPlay(ctx) {
@@ -2126,12 +2127,13 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 			warms.planReady(res.Release.ID, res.NZB, 0)
 		}
 	}
+	ctx, doubted := m.doubtOldChecks(ctx, s.ident.key)
 	_, canDeferHealth := m.deps.Resolver.(deferredPlaybackHealthChecker)
-	deferHealth := canDeferHealth && !m.titleHasBroken(s.ident.key) && res.DeferredPlaybackHealth && !res.HealthVerified && !pinned &&
+	deferHealth := canDeferHealth && !doubted && res.DeferredPlaybackHealth && !res.HealthVerified && !pinned &&
 		core.ExplicitPlay(ctx) && !core.IsBackgroundCheck(ctx) && !core.DiscNavigation(ctx)
 	if verifier, ok := m.deps.Resolver.(interface {
 		VerifyPlaybackResolution(context.Context, *core.Resolution) error
-	}); ok && !deferHealth && res.StagedHealth == nil && !res.HealthVerified && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
+	}); ok && !deferHealth && (doubted || res.StagedHealth == nil && !res.HealthVerified) && !res.Release.GrantedLocalFile() && !res.Release.OpensOnDemand() {
 		noteStartupPhase(ctx, "release_validation")
 		started := time.Now()
 		finishVerification := m.velaSelectionStage(ctx, s, "release_validation")
@@ -5946,6 +5948,8 @@ func replacementBps(g *generation, duration time.Duration) float64 {
 	return mediaBps(info, g.src.Size())
 }
 
+const brokenTogether = 10 * time.Minute
+
 func (m *Manager) rememberOpenFailure(s *session, r core.Release, err error) {
 	var mismatch *runtimeMismatchError
 	if !permanentSourceFailure(err) || errors.As(err, &mismatch) || m.ownerChoiceCovers(s, r.ID) {
@@ -5958,6 +5962,15 @@ func (m *Manager) rememberOpenFailure(s *session, r core.Release, err error) {
 	}
 	if len(m.openFailures) >= 256 && m.openFailures[s.ident.key] == nil {
 		clear(m.openFailures)
+		clear(m.brokenAt)
+	}
+	// Copies that fail one after the other are one event: what passed a check after the
+	// first of them still counts after the next.
+	if now := m.now(); now.Sub(m.brokenAt[s.ident.key]) > brokenTogether {
+		if m.brokenAt == nil {
+			m.brokenAt = make(map[core.RatingKey]time.Time)
+		}
+		m.brokenAt[s.ident.key] = now
 	}
 	if m.openFailures[s.ident.key] == nil {
 		m.openFailures[s.ident.key] = map[string]bool{}

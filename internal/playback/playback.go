@@ -330,6 +330,7 @@ type Manager struct {
 	identityFailures  playbackIdentityFailures
 	fileFailures      map[string]string
 	openFailures      map[core.RatingKey]map[string]bool
+	brokenAt          map[core.RatingKey]time.Time // when copies in openFailures began to fail
 	stalledMu         sync.Mutex
 	stalledRanges     map[stalledReleaseKey]map[stalledFileRange]uint64
 	stalledVersion    uint64

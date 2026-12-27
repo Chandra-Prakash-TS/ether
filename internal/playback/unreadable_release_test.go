@@ -67,18 +67,22 @@ func TestUnreadableStartFailsOver(t *testing.T) {
 // holedCopies knows of a copy with holes only when it checks it in full.
 type holedCopies struct {
 	*fakeResolver
-	holed string
+	holed         string
+	checkedBefore bool
 }
 
 func (r holedCopies) Resolve(ctx context.Context, req core.ResolveRequest) (*core.Resolution, error) {
 	res, err := r.fakeResolver.Resolve(ctx, req)
 	if err == nil {
-		res.DeferredPlaybackHealth = true
+		res.DeferredPlaybackHealth, res.HealthVerified = !r.checkedBefore, r.checkedBefore
 	}
 	return res, err
 }
 
-func (r holedCopies) VerifyPlaybackResolution(_ context.Context, res *core.Resolution) error {
+func (r holedCopies) VerifyPlaybackResolution(ctx context.Context, res *core.Resolution) error {
+	if r.checkedBefore && core.HealthSince(ctx).IsZero() {
+		return nil
+	}
 	if res.Release.ID == r.holed {
 		return core.ErrArticleMissing
 	}
@@ -87,13 +91,15 @@ func (r holedCopies) VerifyPlaybackResolution(_ context.Context, res *core.Resol
 
 func (holedCopies) CheckDeferredPlaybackHealth(*core.Resolution) {}
 
-// The copy that takes over for a broken one is checked in full first.
+// The copy that takes over for a broken one is checked in full first. A check that it
+// passed before the first one broke does not count.
 func TestACopyWithHolesDoesNotTakeOver(t *testing.T) {
-	for _, known := range []bool{true, false} {
-		t.Run(fmt.Sprintf("the other copies are known %t", known), func(t *testing.T) {
+	for i := range 4 {
+		known, checkedBefore := i&1 != 0, i&2 != 0
+		t.Run(fmt.Sprintf("the other copies are known %t, they once passed a check %t", known, checkedBefore), func(t *testing.T) {
 			h := newHarness(t, []*fakeRelease{mkv("A", 100_000, time.Minute), mkv("holed", 100_000, time.Minute), mkv("whole", 100_000, time.Minute)},
 				[]string{"A", "holed", "whole"}, func(h *harness, _ *Options) {
-					h.testEngine, h.testResolver = &contextEngine{h.engine}, holedCopies{h.resolver, "holed"}
+					h.testEngine, h.testResolver = &contextEngine{h.engine}, holedCopies{h.resolver, "holed", checkedBefore}
 				})
 			ps, err := h.m.PrepareSurface(core.WithExplicitPlay(t.Context()), owner, movieKey, defaultCaps("holes"), "A", true)
 			if err != nil {

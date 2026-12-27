@@ -560,12 +560,22 @@ func (s *Service) markVerifiedKeys(ctx context.Context, keys []string) {
 }
 
 func (s *Service) recentlyVerifiedKeys(ctx context.Context, keys []string) bool {
-	return len(s.verifiedAmongAt(ctx, keys, s.now(), s.healthTTL)) > 0
+	now := s.now()
+	return len(s.verifiedAmongAt(ctx, keys, now, s.trustWindow(ctx, now))) > 0
+}
+
+// trustWindow is how old a passed check may be to count.
+func (s *Service) trustWindow(ctx context.Context, now time.Time) time.Duration {
+	if since := core.HealthSince(ctx); !since.IsZero() {
+		return min(s.healthTTL, now.Sub(since))
+	}
+	return s.healthTTL
 }
 
 func (s *Service) verifiedAtRelease(ctx context.Context, rel core.Release) (time.Time, bool) {
 	keys := s.allVerificationKeys(rel)
-	stamps := s.verifiedAmongAt(ctx, keys, s.now(), s.healthTTL)
+	now := s.now()
+	stamps := s.verifiedAmongAt(ctx, keys, now, s.trustWindow(ctx, now))
 	for _, k := range keys {
 		if at, ok := stamps[k]; ok {
 			return at, true

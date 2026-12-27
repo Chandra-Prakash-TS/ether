@@ -257,7 +257,8 @@ func (s *Service) runHealthCheck(ctx context.Context, releaseID string, payload 
 // validation, including optimistic starts and direct failover alternates.
 func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolution) error {
 	ctx = context.WithValue(ctx, requestBookkeepingKey{}, true)
-	if res.HealthVerified || s.health == nil {
+	doubted := !core.HealthSince(ctx).IsZero()
+	if res.HealthVerified && !doubted || s.health == nil {
 		return nil
 	}
 	id := res.Release.ID
@@ -287,6 +288,9 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 		return err
 	}
 	keys := []string{exactPlaybackHealthKey(id, res.NZB)}
+	if doubted && usenet {
+		keys = append(keys, rel.ContentID) // the search may have checked this very file just now
+	}
 	if usenet && core.ReleaseEvidenceFrom(ctx) == nil {
 		ctx, _ = core.WithReleaseEvidence(ctx)
 	}
@@ -465,12 +469,13 @@ func classifyVerification(now, at time.Time, window time.Duration) verificationA
 const verifiedMissTTL = 2 * time.Minute
 
 func (s *Service) recentlyVerified(ctx context.Context, id string) bool {
-	return !s.verifiedAmongAt(ctx, []string{id}, s.now(), s.healthTTL)[id].IsZero()
+	return s.recentlyVerifiedKeys(ctx, []string{id})
 }
 
 func (s *Service) verifiedAmong(ctx context.Context, ids []string) map[string]bool {
 	out := make(map[string]bool)
-	for id := range s.verifiedAmongAt(ctx, ids, s.now(), s.healthTTL) {
+	now := s.now()
+	for id := range s.verifiedAmongAt(ctx, ids, now, s.trustWindow(ctx, now)) {
 		out[id] = true
 	}
 	return out

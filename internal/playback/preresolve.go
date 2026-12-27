@@ -1525,6 +1525,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		e.setCancel(cancel)
 		ctx = context.WithValue(ctx, warmOpenOwnerKey{}, e)
+		ctx, _ = m.doubtOldChecks(ctx, key)
 		ctx = core.WithSourceProgress(e.arrival.watch(ctx), &core.SourceProgress{Received: e.arrival.note})
 		if caps.Protocol == "plex" {
 			ctx = context.WithValue(ctx, plexHeaderProbeKey{}, &e.headers)

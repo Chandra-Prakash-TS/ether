@@ -356,9 +356,19 @@ func (m *Manager) forgetStalePrefersLocked(key core.RatingKey) {
 
 // titleHasBroken reports that a copy of the title could not be read.
 func (m *Manager) titleHasBroken(key core.RatingKey) bool {
+	_, broken := m.doubtOldChecks(context.Background(), key)
+	return broken
+}
+
+// doubtOldChecks lets only checks count that ran after a copy of the title turned out to
+// be broken. It reports whether one did.
+func (m *Manager) doubtOldChecks(ctx context.Context, key core.RatingKey) (context.Context, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return len(m.openFailures[key]) > 0
+	if len(m.openFailures[key]) == 0 {
+		return ctx, false
+	}
+	return core.WithHealthSince(ctx, m.brokenAt[key]), true
 }
 
 // ForgetCopyFailures opens copies again that could not be read before and count as
@@ -368,6 +378,7 @@ func (m *Manager) ForgetCopyFailures(releases []string) {
 	defer m.mu.Unlock()
 	if releases == nil {
 		clear(m.openFailures)
+		clear(m.brokenAt)
 		clear(m.stalePrefers)
 		return
 	}

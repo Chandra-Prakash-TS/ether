@@ -716,7 +716,7 @@ func (s *Service) validateOne(ctx context.Context, rel core.Release) (result val
 						v.err = core.ErrArticleMissing
 						return v
 					}
-					if s.healthTTL > 0 && !s.usenetBackingOff() {
+					if s.healthTTL > 0 && !s.usenetBackingOff() && core.HealthSince(ctx).IsZero() {
 						v.healthy = true
 						v.healthCached = true
 						reusedVerdict = true

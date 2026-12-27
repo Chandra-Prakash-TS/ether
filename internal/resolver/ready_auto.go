@@ -368,7 +368,7 @@ func (s *Service) readyAdmits(ctx context.Context, req core.ResolveRequest, prof
 // A prepared pass can bridge requests independently of the verification
 // cache. An explicit Forget of its identity requires fresh evidence.
 func (s *Service) preparedPlaybackVerified(ctx context.Context, prepared *core.Resolution, keys []string) bool {
-	return (prepared.HealthVerified && !s.playbackPassForgotten(keys, prepared.ResolvedAt)) || s.recentlyVerifiedKeys(ctx, keys)
+	return (prepared.HealthVerified && !prepared.ResolvedAt.Before(core.HealthSince(ctx)) && !s.playbackPassForgotten(keys, prepared.ResolvedAt)) || s.recentlyVerifiedKeys(ctx, keys)
 }
 
 func preparedMatchesRelease(prepared *core.Resolution, rel core.Release) bool {

@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -966,7 +965,7 @@ func (p *relayProducer) run(ctx context.Context) {
 			// The tap gave up on this source: fail over now, not after
 			// the deadline (a healthy backup should show within ~3 s).
 			p.recover(ctx, "input failed")
-		case healthy && (h.Stalled || h.Stalls > stalls) && !cold && since > p.tl.lastSegmentDuration() && p.tl.depth() < td && backups.ready(now) && p.hasFreshBackup():
+		case healthy && (h.Stalled || h.Stalls > stalls) && !cold && since > p.tl.lastSegmentDuration() && p.tl.depth() < td && backups.ready(now) && p.hasBackup():
 			// The tap's same-source reconnects already run; with a backup
 			// at hand the next rung starts now, while the client still
 			// plays its buffer, not after the deadline. A reconnect that has
@@ -1421,36 +1420,17 @@ func isBenignSegmentStderrLine(lower string) bool {
 	}
 }
 
-// backupRest spaces the attempts to leave an input that only stumbles for
-// backups that do not open. An input that failed for good does not ask it.
-type backupRest struct {
-	until time.Time
-	wait  time.Duration
-}
+// backupRest lets an input that only stumbles ask backups that did not open once
+// in 15 seconds at most. An input that failed for good does not ask it.
+type backupRest struct{ until time.Time }
 
 func (b *backupRest) ready(now time.Time) bool { return !now.Before(b.until) }
 
 func (b *backupRest) asked(now time.Time, switched bool) {
-	if switched || now.Sub(b.until) >= sourceFailureCounts {
-		b.wait = 0
+	b.until = time.Time{}
+	if !switched {
+		b.until = now.Add(15 * time.Second)
 	}
-	if switched {
-		b.until = time.Time{}
-		return
-	}
-	b.wait = min(max(2*b.wait, 15*time.Second), sourceFailureCounts)
-	b.until = now.Add(b.wait)
-}
-
-// hasFreshBackup leaves out the backups that have just refused somebody.
-func (p *relayProducer) hasFreshBackup() bool {
-	ss := p.sess.Load()
-	ss.mu.Lock()
-	c, cur := ss.info.Channel, ss.inputSource.ID
-	ss.mu.Unlock()
-	return slices.ContainsFunc(p.s.orderedSourceCandidates(c, cur), func(src StreamSource) bool {
-		return p.s.sourceStatus(c.ID, src).State != "cooling_down"
-	})
 }
 
 func (p *relayProducer) inputID() string {

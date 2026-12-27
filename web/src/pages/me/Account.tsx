@@ -1,6 +1,7 @@
 import { Button, SettingsSection } from "@braedonsaunders/appkit-ui";
 import {
   Baby,
+  Heart,
   KeyRound,
   Link2,
   ListChecks,
@@ -17,6 +18,7 @@ import { t } from "../../i18n";
 import { parseViewerContact } from "../../lib/contact";
 import { useAsync } from "../../lib/hooks";
 import { ProfileEditor } from "../viewers/ProfileEditor";
+import { PortalHeartWatchlist } from "./HeartWatchlist";
 import { MyKids, ParentsGuideLimits, useMyKids, useParentsGuide } from "./MyKids";
 import { MyRequests, useMyRequests } from "./MyRequests";
 import { PortalTrakt } from "./PortalTrakt";
@@ -96,6 +98,12 @@ export function Account({
           <PortalTrakt token={token} />
         </SettingsSection>
       ),
+    },
+    {
+      key: "heart",
+      label: t("Heart in Jellyfin and Emby"),
+      icon: <Heart />,
+      content: <PortalHeartWatchlist token={token} />,
     },
     requests.length > 0
       ? {

@@ -3,6 +3,7 @@ package watchlist
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ func newWaitingServer(t *testing.T, trakt Source) *waitingServer {
 	}
 	x.Service = New(db, Options{Waiting: x.marks, Catalog: titles, Trakt: trakt, Now: func() time.Time { return x.now },
 		Allowed: func(context.Context, *core.User, *core.Title) bool { return true }})
-	if err := x.SaveSettings(t.Context(), Settings{Enabled: true, CheckHours: 6}); err != nil {
+	if err := x.SaveSettings(t.Context(), Settings{Enabled: true, Trakt: trakt != nil, CheckHours: 6}); err != nil {
 		t.Fatal(err)
 	}
 	return x
@@ -220,4 +221,53 @@ func TestTraktIsToldBehindTheAnswer(t *testing.T) {
 	}
 	<-trakt.asked
 	trakt.answer <- nil
+}
+
+// What waits to be stored is on the list of the viewer's films and shows, the newest first,
+// and what has been taken off isn't.
+func TestTitleKeysWithWhatWaits(t *testing.T) {
+	x := newWaitingServer(t, nil)
+	x.set(t, core.MovieKey(1), true)
+	x.set(t, core.MovieKey(2), true)
+	free := x.holdWriter(t)
+	x.set(t, core.ShowKey(3), true)
+	x.set(t, core.MovieKey(1), false)
+	for range 2 {
+		keys, all, err := x.TitleKeys(t.Context(), 1, 2)
+		if err != nil || !all || !slices.Equal(keys, []core.RatingKey{core.ShowKey(3), core.MovieKey(2)}) {
+			t.Fatalf("keys %v, all %t, %v", keys, all, err)
+		}
+		if keys, all, err = x.TitleKeys(t.Context(), 1, 1); err != nil || all || !slices.Equal(keys, []core.RatingKey{core.ShowKey(3)}) {
+			t.Fatalf("the first: %v, all %t, %v", keys, all, err)
+		}
+		if free != nil {
+			free()
+			free = nil
+		}
+	}
+}
+
+// A full Trakt list is known when a change is stored, also when it waited for the writer:
+// the add stays here without another word to Trakt.
+func TestAFullTraktListWithAChangeThatWaits(t *testing.T) {
+	trakt := &writableTrakt{failAdds: traktFull}
+	x := newWaitingServer(t, trakt)
+	x.set(t, core.MovieKey(1), true)
+	tell := func() {
+		for len(x.changed) > 0 {
+			x.pushChange(t.Context(), <-x.changed)
+		}
+	}
+	tell()
+	if !mustStatus(t, x.Service, 1).Full {
+		t.Fatal("the list isn't marked full")
+	}
+	tries := trakt.tries()
+	free := x.holdWriter(t)
+	x.set(t, core.MovieKey(2), true)
+	free()
+	tell()
+	if trakt.tries() != tries || pendingTraktWrites(t, x.Service, 1) != 2 {
+		t.Fatalf("%d more tries, %d waiting", trakt.tries()-tries, pendingTraktWrites(t, x.Service, 1))
+	}
 }

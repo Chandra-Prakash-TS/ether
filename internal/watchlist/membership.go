@@ -1,6 +1,7 @@
 package watchlist
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -218,4 +219,54 @@ func (s *Service) MembershipTitles(ctx context.Context, viewer *core.User, keys 
 		}
 	}
 	return s.membershipPage(ctx, viewer, read, ""), nil
+}
+
+// TitleKeys lists up to n of a viewer's watchlisted movies and shows, newest
+// first, and whether that is all of them. What still waits to be stored counts.
+func (s *Service) TitleKeys(ctx context.Context, userID int64, n int) ([]core.RatingKey, bool, error) {
+	if n <= 0 {
+		return nil, false, nil
+	}
+	listable := func(key core.RatingKey) bool {
+		return key.Kind() == core.KindMovie || key.Kind() == core.KindShow
+	}
+	type added struct {
+		key core.RatingKey
+		at  time.Time
+	}
+	waiting := s.waiting(userID)
+	var fresh []added
+	for subject, change := range waiting {
+		if key, err := core.ParseRatingKey(subject); err == nil && change.On && listable(key) {
+			fresh = append(fresh, added{key, change.At})
+		}
+	}
+	slices.SortFunc(fresh, func(a, b added) int { return cmp.Or(b.at.Compare(a.at), cmp.Compare(a.key, b.key)) })
+	keys := make([]core.RatingKey, 0, min(n, 64))
+	for _, add := range fresh {
+		if len(keys) == n {
+			return keys, false, nil
+		}
+		keys = append(keys, add.key)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT item_key FROM watchlist_items WHERE user_id=?
+		GROUP BY item_key ORDER BY MAX(added) DESC, item_key LIMIT ?`, userID, n+len(waiting)+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		if err := rows.Scan(&key); err != nil {
+			return nil, false, err
+		}
+		if _, waits := waiting[key.String()]; waits || !listable(key) {
+			continue
+		}
+		if len(keys) == n {
+			return keys, false, nil
+		}
+		keys = append(keys, key)
+	}
+	return keys, true, rows.Err()
 }

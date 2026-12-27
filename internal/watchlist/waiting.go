@@ -64,6 +64,20 @@ func (s *Service) storeChange(ctx context.Context, tx *sql.Tx, viewerID int64, c
 	}
 	raw := change.Note
 	_, canPush := s.o.Trakt.(traktWriter)
+	var writesOn bool
+	if canPush {
+		if writesOn, err = s.traktWritesOn(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if canPush && !writesOn {
+		// Only a change that already waits is replaced while Trakt watchlists
+		// are off: it would be sent, outdated, once they are on again.
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM watchlist_trakt_writes WHERE user_id=? AND item_key=?)`,
+			viewerID, key).Scan(&canPush); err != nil {
+			return err
+		}
+	}
 	var title *core.Title
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &title); err != nil {
@@ -77,15 +91,61 @@ func (s *Service) storeChange(ctx context.Context, tx *sql.Tx, viewerID int64, c
 			raw = mustTitle(*title)
 		}
 	}
+	push := canPush && traktTitle(title)
+	if push && !change.On {
+		if push, err = traktRemovalWaits(ctx, tx, viewerID, key, s.o.Now()); err != nil {
+			return err
+		}
+	}
 	if change.On {
 		_, err = storeAddAt(ctx, tx, viewerID, manualWrite, key, raw, change.At.Unix())
 	} else {
 		err = removeMembership(ctx, tx, viewerID, key)
 	}
-	if err != nil || !canPush || !traktTitle(title) {
+	if err != nil || !push {
 		return err
 	}
-	_, err = queueTraktWrite(ctx, tx, viewerID, key, manualWrite, raw, change.On)
+	if change.On {
+		return s.queueTraktAdd(ctx, tx, viewerID, key, raw, writesOn)
+	}
+	_, err = queueTraktWrite(ctx, tx, viewerID, key, manualWrite, raw, false)
+	return err
+}
+
+// queueTraktAdd has an add wait for the viewer's Trakt watchlist. pushChange sends it
+// behind the answer, unless the list is known to be full: then it waits without asking
+// Trakt. A removal is sent all the same, as a change that can clear the mark, and so is one
+// add a day (traktFullAddDue), which finds out that the viewer made room on Trakt.
+func (s *Service) queueTraktAdd(ctx context.Context, tx *sql.Tx, viewerID int64, key core.RatingKey, raw string, writesOn bool) error {
+	// The add replaces or cancels a waiting removal, the only record that the title is on
+	// Trakt.
+	if err := recordOnTrakt(ctx, tx, viewerID, key, true); err != nil {
+		return err
+	}
+	room, full, err := traktQueueRoom(ctx, tx, viewerID, key)
+	if err != nil {
+		return err
+	}
+	if !room {
+		// The list is full and traktPendingMax adds already wait: this one stays in Ether
+		// only, and a waiting removal of the title is cancelled, leaving it as it is on Trakt.
+		s.o.Logger.Warn("watchlist Trakt list full and too many changes waiting, change kept in Ether only", "user", viewerID, "item", key)
+		_, err := tx.ExecContext(ctx, `DELETE FROM watchlist_trakt_writes WHERE user_id=? AND item_key=?`, viewerID, key)
+		return err
+	}
+	due := true
+	if full && writesOn {
+		if due, err = traktFullAddDue(ctx, tx, viewerID, s.o.Now()); err != nil {
+			return err
+		}
+	}
+	revision, err := queueTraktWrite(ctx, tx, viewerID, key, manualWrite, raw, true)
+	if err != nil || due {
+		return err
+	}
+	// It keeps its place among the waiting changes, which go out oldest attempt first.
+	_, err = tx.ExecContext(ctx, `UPDATE watchlist_trakt_writes SET last_attempt=? WHERE user_id=? AND item_key=? AND revision=?`,
+		s.o.Now().Unix(), viewerID, key, revision)
 	return err
 }
 
@@ -241,7 +301,7 @@ func (s *Service) pushChange(ctx context.Context, change changedTitle) {
 	if err == nil {
 		_, _, err = s.deliverTraktWrite(ctx, writer, change.viewer, change.key, revision)
 	}
-	if err != nil && ctx.Err() == nil {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, errTraktWritesOff) {
 		s.o.Logger.Warn("watchlist Trakt write pending", "user", change.viewer, "item", change.key, "err", err)
 	}
 }

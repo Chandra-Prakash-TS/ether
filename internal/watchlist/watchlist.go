@@ -204,6 +204,25 @@ type Service struct {
 	nextCheck          time.Time
 	gen                atomic.Uint64
 	friendsSyncRunning atomic.Bool
+	// traktFlushing holds the viewers whose waiting Trakt changes are being
+	// sent after their full mark cleared; traktFlushes counts those runs.
+	// They run on life, which Close ends; closeMu keeps a run from starting
+	// while Close waits for the others.
+	traktFlushing sync.Map
+	traktFlushes  sync.WaitGroup
+	closeMu       sync.Mutex
+	life          context.Context
+	endLife       context.CancelFunc
+}
+
+// Close ends the background work the service started on its own (sending
+// the changes that waited for a full Trakt watchlist) and waits for it. A
+// change being sent is released and waits for the next sync.
+func (s *Service) Close() {
+	s.closeMu.Lock()
+	s.endLife()
+	s.closeMu.Unlock()
+	s.traktFlushes.Wait()
 }
 
 // Generation changes when watchlist membership changes.
@@ -255,7 +274,8 @@ func New(db *sql.DB, o Options) *Service {
 	if o.RSSInterval <= 0 {
 		o.RSSInterval = 5 * time.Minute
 	}
-	s := &Service{db: db, o: o, rssClient: rssHTTPClient(o.Client), checkSlot: make(chan struct{}, 1), addWake: make(chan struct{}, 1), addPending: make(map[addedTitle]struct{}), changed: make(chan changedTitle, maxChangedQueued)}
+	life, endLife := context.WithCancel(context.Background())
+	s := &Service{db: db, o: o, rssClient: rssHTTPClient(o.Client), checkSlot: make(chan struct{}, 1), addWake: make(chan struct{}, 1), addPending: make(map[addedTitle]struct{}), changed: make(chan changedTitle, maxChangedQueued), life: life, endLife: endLife}
 	if o.Waiting != nil {
 		o.Waiting.KeepList(core.WatchlistList, s.storeChange)
 	}
@@ -714,10 +734,12 @@ func (s *Service) replace(ctx context.Context, u *core.User, source string, ts [
 	if err != nil {
 		return err
 	}
-	return s.applySnapshot(ctx, u, source, core.WatchlistSnapshot{Titles: ts, Complete: true}, order, nil)
+	return s.applySnapshot(ctx, u, source, core.WatchlistSnapshot{Titles: ts, Complete: true}, order, nil, nil)
 }
 
-func (s *Service) applySnapshot(ctx context.Context, u *core.User, source string, snapshot core.WatchlistSnapshot, order snapshotOrder, count *int) error {
+// applySnapshot applies one read of a source unless a newer read already
+// has. trakt is what Ether knew before a Trakt read, nil for other sources.
+func (s *Service) applySnapshot(ctx context.Context, u *core.User, source string, snapshot core.WatchlistSnapshot, order snapshotOrder, trakt *traktKnown, count *int) error {
 	if err := requireUsableSnapshot(snapshot); err != nil {
 		return err
 	}
@@ -739,6 +761,11 @@ func (s *Service) applySnapshot(ctx context.Context, u *core.User, source string
 			return tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watchlist_items WHERE user_id=? AND source=?`, u.ID, source).Scan(count)
 		}
 		return nil
+	}
+	if trakt != nil {
+		if snapshot, err = s.settleTraktImport(ctx, tx, u.ID, trakt, snapshot); err != nil {
+			return err
+		}
 	}
 	policyCtx := s.policyFor(ctx, u, snapshot.Titles)
 	diff, err := s.reconcileSource(ctx, tx, sourceScope{source: source, viewer: u.ID}, snapshot, func(t *core.Title) bool {
@@ -831,7 +858,7 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 				var snapshot core.WatchlistSnapshot
 				snapshot, e = s.plex(ctx, token)
 				if e == nil {
-					e = s.applySnapshot(ctx, u, "plex", snapshot, order, &result.Count)
+					e = s.applySnapshot(ctx, u, "plex", snapshot, order, nil, &result.Count)
 				}
 			}
 			if e != nil {
@@ -843,7 +870,7 @@ func (s *Service) syncViewer(ctx context.Context, u *core.User, result *SyncResu
 		}
 	}
 	if cfg.Trakt && s.o.Trakt != nil {
-		errs = append(errs, s.syncSource(ctx, u, "trakt", s.o.Trakt))
+		errs = append(errs, s.syncSource(ctx, u, sourceTrakt, s.o.Trakt))
 	}
 	if s.o.MDBList != nil {
 		errs = append(errs, s.syncSource(ctx, u, "mdblist", s.o.MDBList))
@@ -855,6 +882,12 @@ func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string
 	order, err := s.startSnapshot(ctx, viewer.ID, name)
 	if err != nil {
 		return err
+	}
+	var trakt *traktKnown
+	if name == sourceTrakt {
+		if trakt, err = s.knownOnTrakt(ctx, viewer.ID); err != nil {
+			return err
+		}
 	}
 	var snapshot core.WatchlistSnapshot
 	if src, ok := source.(snapshotSource); ok {
@@ -874,22 +907,7 @@ func (s *Service) syncSource(ctx context.Context, viewer *core.User, name string
 	if err != nil {
 		return err
 	}
-	if name == "trakt" {
-		pending, err := s.pendingTraktRemovals(ctx, viewer.ID)
-		if err != nil {
-			return err
-		}
-		if len(pending) > 0 {
-			filtered := make([]core.Title, 0, len(snapshot.Titles))
-			for _, title := range snapshot.Titles {
-				if !pending[title.Key] {
-					filtered = append(filtered, title)
-				}
-			}
-			snapshot.Titles = filtered
-		}
-	}
-	return s.applySnapshot(ctx, viewer, name, snapshot, order, nil)
+	return s.applySnapshot(ctx, viewer, name, snapshot, order, trakt, nil)
 }
 
 func (s *Service) Items(ctx context.Context, u *core.User) ([]Item, error) {

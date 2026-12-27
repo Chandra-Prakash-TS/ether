@@ -252,12 +252,13 @@ func (s *Service) withVaultVersionSources(ctx context.Context, title *core.Title
 		return results
 	}
 	var stored []core.Release
+	scope, _ := s.checkScope()
 	for _, e := range entries {
 		switch {
 		case e.Kind != vault.KindUsenet:
 		case e.Health == vault.HealthOK:
 			stored = append(stored, vaultSearchRelease(e))
-		case e.Health == vault.HealthDead:
+		case e.DeadOn(scope):
 			// Every listing of this NZB is the same broken copy.
 			s.noteFailedHealth(string(e.Key))
 		}

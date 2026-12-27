@@ -94,8 +94,17 @@ func TestABrokenKeptCopyStaysKnownAsBroken(t *testing.T) {
 	run.setScope("S2")
 	cfg.Usenet.Providers = append(cfg.Usenet.Providers, config.UsenetProvider{ID: "second", Host: "news2.example", Enabled: true})
 	run.s.UpdateConfig(cfg)
+	expect("with another account", true)
+	start()
+	expect("with another account, after a restart", true)
+	if got := run.state(run.key); got != "2/S1" {
+		t.Errorf("the kept record says %s, want what the old accounts said", got)
+	}
+	if err := vault.MarkPlaybackMissing(ctx, run.lib, run.key, "S2", false); err != nil {
+		t.Fatal(err)
+	}
+	expect("missing on the new accounts too", false)
 	if err := vault.MarkChecked(ctx, run.lib, run.key, vault.HealthOK, "S2"); err != nil {
 		t.Fatal(err)
 	}
-	expect("with another account", true)
 }

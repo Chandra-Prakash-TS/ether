@@ -102,6 +102,7 @@ func TestPlexPlaysWhateverRowIsPressed(t *testing.T) {
 			}
 			// An app picks by the file facts of an entry, so one whose copy failed carries
 			// none from then on, whichever way the app reads the page: press, page, press.
+			whole := false // the copies are back
 			readPage := func(pressed int) {
 				t.Helper()
 				for _, query := range []string{"?checkFiles=1&asyncCheckFiles=1&includeStreams=1", "?includeStreams=1"} {
@@ -116,9 +117,10 @@ func TestPlexPlaysWhateverRowIsPressed(t *testing.T) {
 						if tc.hangs != nil || isReleaseChoice(rows[i].ID) {
 							continue
 						}
-						failed := i <= pressed && tc.dead[rows[i].Release.ID] != nil
+						failed := !whole && i <= pressed && tc.dead[rows[i].Release.ID] != nil
 						facts := m.Width != 0 || m.VideoCodec != ""
-						if m.ID != body.Media[i].ID || failed && (facts || !strings.Contains(m.Title, "Unavailable")) {
+						if m.ID != body.Media[i].ID || failed && (facts || !strings.Contains(m.Title, "Unavailable")) ||
+							whole && strings.Contains(m.Title, "Unavailable") {
 							t.Errorf("page %s after row %d, row %d (%s, failed %t): %+v", query, pressed, i, rows[i].Release.ID, failed, m)
 						}
 					}
@@ -168,6 +170,15 @@ func TestPlexPlaysWhateverRowIsPressed(t *testing.T) {
 				}
 				readPage(index)
 			}
+			// Another account may hold what these copies lacked: each is offered again.
+			other := cfg
+			other.Usenet.Providers = []config.UsenetProvider{{ID: "second", Host: "news.example", Enabled: true}}
+			rs.UpdateConfig(other)
+			if done := rs.RefillSearchCache(title); done != nil {
+				<-done
+			}
+			whole = true
+			readPage(len(rows))
 		}
 		t.Run(tc.name, func(t *testing.T) { press(t, false) })
 		t.Run("file: "+tc.name, func(t *testing.T) { press(t, true) })

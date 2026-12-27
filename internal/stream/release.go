@@ -139,7 +139,8 @@ func (r *release) hasReusablePlan() bool {
 
 // ensurePlan builds the plan once. Rejections (compressed, encrypted, no
 // playable file ...) are cached; transient errors are retried by the next
-// caller.
+// caller, and so is a missing article: the accounts remember those, and only
+// as long as they hold.
 func (r *release) ensurePlan(ctx context.Context, prio core.Priority, cacheID string) (*plan, error) {
 	return r.ensurePlanWithCandidate(ctx, prio, cacheID, nil)
 }
@@ -258,7 +259,7 @@ func (r *release) buildPlan(ctx context.Context, prio core.Priority, cacheID str
 		err = fmt.Errorf("stream: another file than the one asked for: %w", ErrNoPlayableFile)
 	}
 	if err != nil {
-		if IsRejection(err) && !probeOnly {
+		if IsRejection(err) && !isMissing(err) && !probeOnly {
 			r.planErr = err
 		}
 		return nil, err
@@ -283,7 +284,7 @@ func (r *release) runBuild(ctx context.Context, b *builder) (*plan, error) {
 		}
 	}
 	if err != nil {
-		if !IsRejection(err) {
+		if !IsRejection(err) || isMissing(err) {
 			b.takeBack()
 		}
 		return nil, err

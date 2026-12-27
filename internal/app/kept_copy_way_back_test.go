@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/config"
@@ -102,6 +103,23 @@ func TestACheckByHandBringsAKeptCopyBack(t *testing.T) {
 				if got := !a.resolver.VersionSourceUnavailable(title, release); got != offered {
 					t.Fatalf("%s: offered %v, want %v", when, got, offered)
 				}
+			}
+
+			for _, s := range servers {
+				s.SetFault(func(cmd, _ string) nntptest.Fault { return nntptest.Fault{Drop: cmd == "STAT" || cmd == "BODY"} })
+			}
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest("POST", "/vault/"+string(key)+"/check", nil)
+			r.SetPathValue("key", string(key))
+			start().checkVaultRecord(w, r)
+			if w.Code != 503 || !strings.Contains(w.Body.String(), "usenet_unanswered") {
+				t.Fatalf("no account answers: %d %s", w.Code, w.Body.String())
+			}
+			if e, err := lib.Entry(ctx, key); err != nil || e.Health != vault.HealthUnknown {
+				t.Fatalf("a check without an answer says %v (%v)", e.Health, err)
+			}
+			for _, s := range servers {
+				s.SetFault(nil)
 			}
 
 			missing(true, all)

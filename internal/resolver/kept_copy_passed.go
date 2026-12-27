@@ -13,6 +13,10 @@ import (
 // found it whole: the short and the lasting memory under each of its keys, and the
 // automatic blocks made for missing articles. What an owner blocked stays blocked.
 func (s *Service) KeptCopyPassed(ctx context.Context, key vault.Key) error {
+	// A Play before the check may still be writing its failure down.
+	if err := s.flushBookkeeping(ctx); err != nil {
+		return err
+	}
 	content := string(key)
 	keys := []string{content}
 	ids := []string{content}

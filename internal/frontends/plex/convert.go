@@ -1344,7 +1344,7 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			return nil, "", info
 		}
 		if reuseMenu && ps == nil {
-			versions = s.withFailedVersions(t.Key, versions, func() []frontend.ReleaseVariant {
+			versions = s.withKnownHealth(t.Key, versions, func() []frontend.ReleaseVariant {
 				latest, _ := source.VersionSlots(vctx, req, frontend.MaxVariants, true)
 				return latest
 			})

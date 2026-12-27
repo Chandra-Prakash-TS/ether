@@ -197,9 +197,8 @@ type Entry struct {
 	ProfileFP    string // profile fingerprint when it was chosen
 	Info         core.ReleaseInfo
 
-	// Scope is the provider scope a Dead health was seen on, read by Entry
-	// and the stale listing (not by list pages); a conditional health write
-	// compares it. It is never shown.
+	// Scope is the provider scope a Dead health was seen on; a conditional
+	// health write compares it. It is never shown.
 	Scope string
 	// Looks counts the automatic checks since the current providers called the record
 	// Dead. Only DueDead reads it.

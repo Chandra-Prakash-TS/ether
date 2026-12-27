@@ -48,6 +48,12 @@ func MarkChecked(ctx context.Context, s Store, k Key, h Health, scope string) er
 	return s.MarkHealth(ctx, k, h)
 }
 
+// DeadOn reports a Dead seen on the providers of scope, by a check or mid-play. What
+// others called Dead is no more than unknown on these.
+func (e Entry) DeadOn(scope string) bool {
+	return e.Health == HealthDead && scope != "" && strings.TrimPrefix(e.Scope, PlaybackScopePrefix) == scope
+}
+
 func (v *library) SetProviderScope(scope string) { v.scope.Store(&scope) }
 
 func (v *library) providerScope() string {

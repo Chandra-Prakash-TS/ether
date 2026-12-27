@@ -758,7 +758,7 @@ func (v *library) resolveSourceSearchPlanWithGen(ctx context.Context, q string, 
 	}, nil
 }
 
-const columns = "key,kind,name,title_key,tmdb,year,season,episode,size,segments,source,added,last_used,uses,health,health_at,private,profile_fp,info,cache_id,owner_match,catalog_key,title_type,tvdb,imdb"
+const columns = "key,kind,name,title_key,tmdb,year,season,episode,size,segments,source,added,last_used,uses,health,health_at,private,profile_fp,info,cache_id,owner_match,catalog_key,title_type,tvdb,imdb,outcome_scope"
 
 const (
 	distinctSourceFirstSQL = `SELECT source FROM vault_releases WHERE dead=0 ORDER BY source ASC LIMIT 1`
@@ -774,7 +774,7 @@ func scanEntry(row interface{ Scan(...any) error }, extra ...any) (Entry, error)
 	var added, used, health int64
 	var raw string
 	var private, ownerMatch int
-	e := row.Scan(append([]any{&x.Key, &x.Kind, &x.Name, &x.TitleKey, &x.Binding.IDs.TMDB, &x.Year, &x.Season, &x.Episode, &x.Size, &x.Segments, &x.Source, &added, &used, &x.Uses, &x.Health, &health, &private, &x.ProfileFP, &raw, &x.CacheID, &ownerMatch, &x.Binding.Key, &x.Binding.Type, &x.Binding.IDs.TVDB, &x.Binding.IDs.IMDB}, extra...)...)
+	e := row.Scan(append([]any{&x.Key, &x.Kind, &x.Name, &x.TitleKey, &x.Binding.IDs.TMDB, &x.Year, &x.Season, &x.Episode, &x.Size, &x.Segments, &x.Source, &added, &used, &x.Uses, &x.Health, &health, &private, &x.ProfileFP, &raw, &x.CacheID, &ownerMatch, &x.Binding.Key, &x.Binding.Type, &x.Binding.IDs.TVDB, &x.Binding.IDs.IMDB, &x.Scope}, extra...)...)
 	x.OwnerMatch = ownerMatch != 0
 	if errors.Is(e, sql.ErrNoRows) {
 		return x, ErrNotFound
@@ -802,7 +802,7 @@ func scanPageRow(row interface{ Scan(...any) error }) (pageRow, error) {
 	var added, used, health int64
 	var raw string
 	var private, ownerMatch int
-	e := row.Scan(&out.entry.Key, &out.entry.Kind, &out.entry.Name, &out.entry.TitleKey, &out.entry.Binding.IDs.TMDB, &out.entry.Year, &out.entry.Season, &out.entry.Episode, &out.entry.Size, &out.entry.Segments, &out.entry.Source, &added, &used, &out.entry.Uses, &out.entry.Health, &health, &private, &out.entry.ProfileFP, &raw, &out.entry.CacheID, &ownerMatch, &out.entry.Binding.Key, &out.entry.Binding.Type, &out.entry.Binding.IDs.TVDB, &out.entry.Binding.IDs.IMDB, &out.nameSort)
+	e := row.Scan(&out.entry.Key, &out.entry.Kind, &out.entry.Name, &out.entry.TitleKey, &out.entry.Binding.IDs.TMDB, &out.entry.Year, &out.entry.Season, &out.entry.Episode, &out.entry.Size, &out.entry.Segments, &out.entry.Source, &added, &used, &out.entry.Uses, &out.entry.Health, &health, &private, &out.entry.ProfileFP, &raw, &out.entry.CacheID, &ownerMatch, &out.entry.Binding.Key, &out.entry.Binding.Type, &out.entry.Binding.IDs.TVDB, &out.entry.Binding.IDs.IMDB, &out.entry.Scope, &out.nameSort)
 	out.entry.OwnerMatch = ownerMatch != 0
 	if errors.Is(e, sql.ErrNoRows) {
 		return out, ErrNotFound
@@ -843,10 +843,7 @@ func (v *library) SpeedSampleKeys(ctx context.Context) ([]Key, error) {
 }
 
 func (v *library) Entry(ctx context.Context, k Key) (Entry, error) {
-	var scope string
-	x, e := scanEntry(v.DB.QueryRowContext(ctx, "SELECT "+columns+",outcome_scope FROM vault_releases WHERE key=? AND dead=0", k), &scope)
-	x.Scope = scope
-	return x, e
+	return scan(v.DB.QueryRowContext(ctx, "SELECT "+columns+" FROM vault_releases WHERE key=? AND dead=0", k))
 }
 func (v *library) entries(ctx context.Context, where string, args ...any) ([]Entry, error) {
 	return v.queryEntries(ctx, "SELECT "+columns+" FROM vault_releases WHERE dead=0 AND "+where, args...)

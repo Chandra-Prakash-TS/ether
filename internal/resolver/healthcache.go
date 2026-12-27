@@ -296,7 +296,8 @@ func (s *Service) VerifyPlaybackResolution(ctx context.Context, res *core.Resolu
 			!core.IsOwnerPinnedRelease(ctx, id) && ctx.Value(speculativeHealthKey{}) == nil &&
 			(errors.Is(err, stream.ErrIncomplete) || missing || errors.Is(err, core.ErrNotMediaFile)) {
 			var extraKeys []string
-			if confirmedAbsent && id != "" {
+			if id != "" {
+				// After a restart only this link says which content failed.
 				rel, extraKeys = s.learnReleaseContent(ctx, res.Title, rel, res.NZB)
 			}
 			s.recordUsenetVerdict(rel, res.NZB, false, err.Error())

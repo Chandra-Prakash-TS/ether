@@ -183,27 +183,35 @@ func (s *Server) renderVariantIDs(ctx context.Context, pr *Request, refs []front
 	return ids, err
 }
 
-// withFailedVersions marks the rows of a list this client already holds whose copy has
-// failed since. Rows keep their place and IDs, and a row that another copy fills by now
-// stays as it is. It reads what is known; latest is asked only after a failure.
-func (s *Server) withFailedVersions(key frontend.RatingKey, versions []frontend.ReleaseVariant, latest func() []frontend.ReleaseVariant) []frontend.ReleaseVariant {
+// withKnownHealth brings a list this client already holds up to date with what became of
+// its copies: one that failed since is unavailable, and one that is whole again is not.
+// Rows keep their place and IDs, and a row that another copy fills by now stays as it
+// is. It reads what is known; latest is asked only when something changed.
+func (s *Server) withKnownHealth(key frontend.RatingKey, versions []frontend.ReleaseVariant, latest func() []frontend.ReleaseVariant) []frontend.ReleaseVariant {
 	health, ok := s.svc().variants.(frontend.VersionSourceHealth)
 	if !ok {
 		return versions
 	}
-	failed := func(v frontend.ReleaseVariant) bool {
-		return !v.Auto && !placeholderSlot(v) && v.Availability != frontend.VersionUnavailable && health.VersionSourceUnavailable(key, v.Release)
+	changed := func(v frontend.ReleaseVariant) bool {
+		return !v.Auto && !placeholderSlot(v) && health.VersionSourceUnavailable(key, v.Release) != (v.Availability == frontend.VersionUnavailable)
 	}
-	if !slices.ContainsFunc(versions, failed) {
+	if !slices.ContainsFunc(versions, changed) {
 		return versions
 	}
 	versions = slices.Clone(versions)
 	current := latest()
 	for i, v := range versions {
-		if failed(v) && !slices.ContainsFunc(current, func(now frontend.ReleaseVariant) bool {
+		if !changed(v) {
+			continue
+		}
+		now := slices.IndexFunc(current, func(now frontend.ReleaseVariant) bool {
 			return versionIdentity(now) == versionIdentity(v) && !placeholderSlot(now) && now.Availability != frontend.VersionUnavailable
-		}) {
+		})
+		switch {
+		case v.Availability != frontend.VersionUnavailable && now < 0:
 			versions[i].Availability, versions[i].AvailabilityNote = frontend.VersionUnavailable, ""
+		case v.Availability == frontend.VersionUnavailable && now >= 0 && current[now].Release.ID == v.Release.ID:
+			versions[i].Availability, versions[i].AvailabilityNote = current[now].Availability, current[now].AvailabilityNote
 		}
 	}
 	return versions

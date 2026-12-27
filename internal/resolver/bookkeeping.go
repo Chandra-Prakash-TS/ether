@@ -260,7 +260,7 @@ func (s *Service) removeBookkeepingLocked(index int) {
 	s.bookkeeping = s.bookkeeping[:len(s.bookkeeping)-1]
 }
 
-// flushBookkeeping is a deterministic barrier for evidence readers in tests.
+// flushBookkeeping is a deterministic barrier for evidence readers.
 // It waits for the current queue to drain, without joining unrelated discovery.
 func (s *Service) flushBookkeeping(ctx context.Context) error {
 	s.bgMu.Lock()

@@ -1026,9 +1026,13 @@ func (t *upstreamTap) readAs(ctx context.Context, rd *tapReader, off int64, p []
 	} else if t.ts != nil && g != nil && g.steady && t.depthLocked(off) > max(60*time.Second, g.joinDepth()+10*time.Second) {
 		// Safety valve: if accumulated hold delay ever exceeds 60 s, make one
 		// single clean cut at a keyframe rather than dropping frames per tick.
-		off = t.keyAtDepthLocked(max(g.joinDepth(), 2*time.Second))
-		if rd.pace != nil {
-			rd.pace.anchored = false
+		// Never backwards: with no keyframe for that long it would serve the
+		// same media again and again.
+		if key := t.keyAtDepthLocked(max(g.joinDepth(), 2*time.Second)); key > off {
+			off = key
+			if rd.pace != nil {
+				rd.pace.anchored = false
+			}
 		}
 	}
 	end := t.written

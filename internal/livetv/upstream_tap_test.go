@@ -453,3 +453,28 @@ func TestConcurrentTapReadersDoNotSharePaceAnchor(t *testing.T) {
 		t.Fatalf("after refill, first reader anchored = %v, isolated reader anchored = %v", rd1.pace.anchored, rd2.pace.anchored)
 	}
 }
+
+// A reader more than a minute behind catches up at a keyframe. While the source
+// has sent none for that long, it reads on instead of starting over.
+func TestALateReaderNeverGoesBack(t *testing.T) {
+	const second = 188
+	tap := &upstreamTap{active: map[*tapReader]struct{}{}, ring: make([]byte, 200*second), ts: &tsSplicer{clock: 100 * tsClockHz}, written: 100 * second}
+	tap.cond = sync.NewCond(&tap.mu)
+	for i := range int64(100) {
+		tap.marks = append(tap.marks, tsMark{off: i * second, entry: i * second, clock: i * tsClockHz, key: i == 5})
+	}
+	rd := &tapReader{g: &inputGrant{steady: true}}
+	buf := make([]byte, 10*second)
+	off := int64(5 * second)
+	for range 3 {
+		_, next, err := tap.readAs(t.Context(), rd, off, buf)
+		if err != nil || next != off+int64(len(buf)) {
+			t.Fatalf("read at %d went on at %d, %v", off, next, err)
+		}
+		off = next
+	}
+	tap.marks[90].key = true
+	if _, next, _ := tap.readAs(t.Context(), rd, off, buf); next != 100*second {
+		t.Fatalf("with a keyframe near the live edge it went on at %d", next)
+	}
+}

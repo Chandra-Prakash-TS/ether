@@ -1148,17 +1148,26 @@ func (s *Service) getSession(ctx context.Context, id string, u *core.User) (*ses
 
 // beginDelivery holds the viewer lease while an authorized manifest or segment
 // request waits for the producer. The reaper uses the same registry lock.
-func (s *Service) beginDelivery(r *http.Request, id string, u *core.User) (*session, func(), error) {
+func (s *Service) beginDelivery(r *http.Request, id string, u *core.User, media bool) (*session, func(), error) {
 	ss, err := s.getSession(r.Context(), id, u)
 	if err != nil {
 		return nil, nil, err
 	}
+	// A startup may hold the session's lock for a while: never wait for it with
+	// the registry's lock in hand.
+	ss.mu.Lock()
+	playing := ss.mediaStarted
+	ss.mu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.sessions[id] != ss {
 		return nil, nil, core.ErrNotFound
 	}
 	if r.Method == http.MethodHead {
+		return ss, func() {}, nil
+	}
+	if playing && !media {
+		// Once there is a picture, a waiting playlist does not keep the place either.
 		return ss, func() {}, nil
 	}
 	ss.lastDeliveryStart.Store(s.clockNow().UnixNano())
@@ -1193,12 +1202,31 @@ func (s *Service) renewViewerLeaseLocked(ss *session) {
 	}
 }
 
+// firstPictureWait is how long a viewer keeps the place while the first picture
+// is still coming. The place may be the provider's only one, and a player that
+// hangs or lies in the background asks for its playlist for hours.
+const firstPictureWait = time.Minute
+
+const viewerIdle = 30 * time.Second
+
+// renewManifestLease keeps the place of a viewer who waits for the first picture.
+// After that only media keeps it: a playlist alone does not show that somebody watches.
 func (s *Service) renewManifestLease(r *http.Request, ss *session) {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	if r.Method != http.MethodHead && r.Context().Err() == nil {
+	if r.Method != http.MethodHead && r.Context().Err() == nil && !ss.mediaStarted &&
+		s.clockNow().Sub(ss.askedSince()) <= firstPictureWait-viewerIdle {
 		s.renewViewerLeaseLocked(ss)
 	}
+}
+
+// askedSince is when this viewer last got media, or tuned in without any yet.
+// Caller holds ss.mu.
+func (ss *session) askedSince() time.Time {
+	if ss.mediaStarted || ss.info.StartedAt.IsZero() {
+		return ss.last
+	}
+	return ss.info.StartedAt
 }
 
 // writeManifest writes the already-rendered successful response to the
@@ -1390,7 +1418,7 @@ func writeStreamError(w http.ResponseWriter, err error) {
 // ServePlaylist writes the shared broadcast view or the owner's unchanged
 // IPTV passthrough/relay view when continuous output is disabled.
 func (s *Service) ServePlaylist(w http.ResponseWriter, r *http.Request, id string, u *core.User) {
-	ss, done, err := s.beginDelivery(r, id, u)
+	ss, done, err := s.beginDelivery(r, id, u, false)
 	if err != nil {
 		writeStreamError(w, err)
 		return
@@ -1761,7 +1789,7 @@ func (s *Service) passthroughToRelay(ctx context.Context, ss *session) (*ownedLe
 // ServeRelaySegment serves segment n of the session's owned timeline (or of
 // its shared broadcast).
 func (s *Service) ServeRelaySegment(w http.ResponseWriter, r *http.Request, id string, n int, u *core.User) {
-	ss, done, err := s.beginDelivery(r, id, u)
+	ss, done, err := s.beginDelivery(r, id, u, true)
 	if err != nil {
 		writeStreamError(w, err)
 		return
@@ -1840,7 +1868,7 @@ func (s *Service) sessionLivenessLocked(ss *session, now time.Time) core.Session
 		IsLive:         true,
 		ActiveReads:    ss.activeReads.Load(),
 		AbandonedAfter: 20 * time.Second,
-		IdleTimeout:    30 * time.Second,
+		IdleTimeout:    viewerIdle,
 	}
 	if ss.mediaStarted {
 		in.LastMediaAt = ss.last
@@ -1848,7 +1876,9 @@ func (s *Service) sessionLivenessLocked(ss *session, now time.Time) core.Session
 	}
 	liveness := core.EvaluateSessionLiveness(in, now)
 	deliveryPending := false
-	if ss.pendingDeliveries.Load() > 0 {
+	// A player on a silent channel nearly always has a request waiting, so that
+	// counts no longer than the first picture may take.
+	if ss.pendingDeliveries.Load() > 0 && now.Sub(ss.askedSince()) <= firstPictureWait {
 		manager, _ := s.transcoder().(*transcode.Manager)
 		deliveryPending = now.Sub(time.Unix(0, ss.lastDeliveryStart.Load())) <= manager.SegmentDeliveryTimeout()
 	}

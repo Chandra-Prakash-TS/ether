@@ -19,6 +19,7 @@ type Availability struct {
 	mu      sync.Mutex
 	down    bool
 	since   time.Time
+	back    time.Time // the end of the last outage
 	lastErr string
 	up      chan struct{} // closed while available; replaced on each outage
 	subs    map[int]func(bool)
@@ -103,7 +104,7 @@ func (a *Availability) OK() {
 		a.mu.Unlock()
 		return
 	}
-	a.down, a.since, a.lastErr = false, time.Time{}, ""
+	a.down, a.since, a.lastErr, a.back = false, time.Time{}, "", a.now()
 	close(a.up)
 	a.notifyLocked(true)
 }
@@ -158,6 +159,21 @@ func (a *Availability) Up() <-chan struct{} {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.up
+}
+
+// HeardFrom is since when the database answers again after its last outage, now
+// while it is away, and zero if there was none. Requests are refused during an
+// outage, so nobody's silence counts from before that.
+func (a *Availability) HeardFrom() time.Time {
+	if a == nil {
+		return time.Time{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.down {
+		return a.now()
+	}
+	return a.back
 }
 
 // State snapshots the tracker.

@@ -1991,7 +1991,8 @@ func (s *Service) sessionLivenessLocked(ss *session, now time.Time) core.Session
 	}
 	// Player observations and completed deliveries renew the viewer lease
 	// independently of playback accounting.
-	if !ss.closed && (deliveryPending ||
+	heard := s.o.Database.HeardFrom()
+	if !ss.closed && (deliveryPending || !heard.IsZero() && now.Sub(heard) <= in.IdleTimeout ||
 		!ss.lastControl.IsZero() && now.Sub(ss.lastControl) <= in.IdleTimeout) {
 		liveness.Expired = false
 	}

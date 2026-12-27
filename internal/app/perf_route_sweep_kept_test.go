@@ -164,7 +164,9 @@ func seedRouteSweepKept(ctx context.Context, a *App, viewers []perfharness.Viewe
 		{"/kept-lists/" + list + "/titles?state=waiting&limit=50", "titles"},
 		{"/kept-requests?state=answered&limit=24", "requests"},
 	} {
-		others = append(others, read(r.path, has(r.has)))
+		step := read(r.path, has(r.has))
+		step.Name = strings.ReplaceAll(r.path, source, "{collection}")
+		others = append(others, step)
 	}
 	return reads, others, nil
 }

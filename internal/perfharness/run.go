@@ -212,6 +212,8 @@ func (r *Runner) SetSweepReadFixtures(steps map[MatrixRouteKey]Step) {
 
 // SetSweepConsoleReads adds requests the console makes beside the one of each
 // registered route: another page, filter or state of a route that has its fixture.
+// One whose path has an id that is another one in each library has a Name to be
+// compared by.
 func (r *Runner) SetSweepConsoleReads(steps []Step) { r.sweepConsoleReads = steps }
 
 // NewRunner drives a server whose main port is basePort. With shared set,

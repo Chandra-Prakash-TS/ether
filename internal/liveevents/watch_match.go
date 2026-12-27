@@ -1815,6 +1815,7 @@ type scoredWatchTarget struct {
 	broadcastRank     int
 	feedQuality       int
 	dedupeKey         string
+	overrun           bool // the game outlasts its guide entry on this channel
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -1885,6 +1886,9 @@ func betterScoredTarget(a, b scoredWatchTarget) bool {
 	if a.tier != b.tier {
 		return a.tier < b.tier
 	}
+	if a.overrun != b.overrun {
+		return b.overrun
+	}
 	if a.favorite != b.favorite {
 		return a.favorite
 	}
@@ -1954,6 +1958,7 @@ func matchEventToCandidatesAtWithRegion(ev core.LiveEvent, candidates []GuideCan
 	prof := buildEventMatchProfile(ev, now)
 	prof.serverRegion = canonicalBroadcastRegion(serverRegion)
 	eventLive := ev.Status.State == core.LiveEventStateIn
+	eventStart := parseEventTime(ev.Start)
 
 	// Deduplicate by channelId, retaining the highest-ranked match per channel
 	// (preferring healthy over unhealthy if both appear for the same channel).
@@ -2006,8 +2011,15 @@ func matchEventToCandidatesAtWithRegion(ev core.LiveEvent, candidates []GuideCan
 				st.target.Programme = &core.LiveEventWatchProgramme{ID: cand.ProgrammeID, Start: cand.Start.UTC(), End: cand.End.UTC(), CatchUp: catchUp, StartOver: startOver, ArchiveDays: cand.ArchiveDays}
 			}
 		}
+		// Extra time, a late start or a delay carries a running game past its guide entry.
+		// The channel keeps it, unless the entry was over before the game began or the
+		// channel's next one names another game.
+		ended := eventLive && !cand.ChannelOnly && !cand.End.IsZero() && !cand.End.After(now)
 		outsideLiveSlot := eventLive && !cand.ChannelOnly && !cand.Start.IsZero() && !cand.End.IsZero() &&
-			(cand.Start.After(now) || !cand.End.After(now))
+			(cand.Start.After(now) || ended && !cand.End.After(eventStart))
+		if ended && !outsideLiveSlot && st.target.Programme == nil {
+			st.overrun, st.target.Live = true, true
+		}
 		if (outsideLiveSlot || blockedLiveChannels[cand.ChannelID]) && (st.target.Programme == nil || !st.target.Programme.CatchUp) {
 			continue
 		}

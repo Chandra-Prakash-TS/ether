@@ -325,6 +325,80 @@ func TestWatchMatcherIntegrationWithLiveTVService(t *testing.T) {
 	}
 }
 
+// The guide gives a game two hours and it goes into extra time. It keeps its channel for as
+// long as it is running, whatever the guide has next there, unless that is another game.
+func TestAGameInExtraTimeKeepsItsChannel(t *testing.T) {
+	now := time.Date(2026, 12, 27, 21, 5, 0, 0, time.UTC)
+	hour := func(h int) time.Time { return time.Date(2026, 12, 27, h, 0, 0, 0, time.UTC) }
+	const game, other = "Metro Sharks vs Harbor Seals", "City Owls vs Valley Foxes"
+	for _, tc := range []struct {
+		name  string
+		state string
+		want  bool
+		airs  []livetv.Programme
+	}{
+		{"it ended five minutes ago", core.LiveEventStateIn, true, []livetv.Programme{
+			{Start: hour(19), End: hour(21), Item: livetv.Item{Title: game}}}},
+		{"the news is next", core.LiveEventStateIn, true, []livetv.Programme{
+			{Start: hour(19), End: hour(21), Item: livetv.Item{Title: game}},
+			{Start: hour(21), End: hour(22), Item: livetv.Item{Title: "Late News", Genres: []string{"News"}}}}},
+		{"another game is next", core.LiveEventStateIn, false, []livetv.Programme{
+			{Start: hour(19), End: hour(21), Item: livetv.Item{Title: game}},
+			{Start: hour(21), End: hour(23), Item: livetv.Item{Title: other}}}},
+		{"only a repeat later", core.LiveEventStateIn, false, []livetv.Programme{
+			{Start: hour(22), End: hour(23), Item: livetv.Item{Title: game}}}},
+		{"over before the game began", core.LiveEventStateIn, false, []livetv.Programme{
+			{Start: hour(17), End: hour(19), Item: livetv.Item{Title: game}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := store.OpenTest(t)
+			ch := livetv.Channel{ID: "ch", Number: "40", Name: "Channel Forty", Kind: "iptv", Enabled: true, SourceID: "s1", GuideID: "g", StreamURL: "https://example.invalid/40.m3u8"}
+			raw, _ := json.Marshal(ch)
+			if _, err := db.ExecContext(ctx, `INSERT INTO livetv_channels(id, data) VALUES(?, ?)`, ch.ID, string(raw)); err != nil {
+				t.Fatal(err)
+			}
+			for i, p := range tc.airs {
+				p.ID, p.ChannelID = fmt.Sprint("p", i), "g"
+				if p.Item.Genres == nil {
+					p.Item.Genres = []string{"Sports"}
+				}
+				raw, _ := json.Marshal(p)
+				if _, err := livetvtest.InsertAiring(ctx, db, "s1", "g", p.Start.UnixMilli(), p.End.UnixMilli(), string(raw)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ltv, err := livetv.New(livetv.Options{DB: db, Now: func() time.Time { return now }, WorkAllowed: func() bool { return false }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ltv.Close()
+			ev := core.LiveEvent{ID: "demo:feed:m1", Feed: "feed", Start: hour(19).Format(time.RFC3339),
+				Status:      core.LiveEventStatus{State: tc.state},
+				Competitors: []core.LiveEventCompetitor{{ID: "a", Name: "Metro Sharks", Abbr: "MSH"}, {ID: "b", Name: "Harbor Seals", Abbr: "HSE"}}}
+			m := NewWatchMatcher(WatchMatcherOptions{Guide: NewLiveTVGuideSource(ltv), Now: func() time.Time { return now }})
+			got, err := m.WatchTargets(ctx, ev, &core.User{ID: 5})
+			if err != nil || (len(got) == 1 && got[0].ChannelID == "ch" && got[0].Live) != tc.want || !tc.want && len(got) != 0 {
+				t.Errorf("WatchTargets = (%+v, %v), want the channel: %t", got, err, tc.want)
+			}
+			batch, err := m.WatchTargetsBatch(ctx, []core.LiveEvent{ev}, &core.User{ID: 6})
+			if err != nil || len(batch[ev.ID]) != len(got) {
+				t.Errorf("in a list = (%+v, %v), want %+v", batch, err, got)
+			}
+		})
+	}
+	// A channel that has the game in its guide now stands before one that had it.
+	ev := core.LiveEvent{ID: "e", Start: hour(19).Format(time.RFC3339), Status: core.LiveEventStatus{State: core.LiveEventStateIn},
+		Competitors: []core.LiveEventCompetitor{{Name: "Metro Sharks"}, {Name: "Harbor Seals"}}}
+	got := matchEventToCandidatesAt(ev, []GuideCandidate{
+		{ChannelID: "had", ChannelName: "Alpha", Favorite: true, Title: game, Genres: []string{"Sports"}, Start: hour(19), End: hour(21)},
+		{ChannelID: "has", ChannelName: "Beta", Title: game, Genres: []string{"Sports"}, Start: hour(19), End: hour(22), Live: true},
+	}, now)
+	if len(got) != 2 || got[0].ChannelID != "has" {
+		t.Errorf("order = %+v, want the channel that has it now first", got)
+	}
+}
+
 type countingWatchGuide struct {
 	GuideSource
 	queries int

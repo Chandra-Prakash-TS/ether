@@ -2391,9 +2391,6 @@ func (f *remoteFile) startRunRecording(ctx context.Context, idx, n int64, mode f
 	end := min(idx+max(n, 1), f.nblocks)
 	for i := idx + 1; i < max(end, min(idx+minimum, f.nblocks)); i++ {
 		if held(i) {
-			if i < idx+minimum {
-				return nil, false
-			}
 			end = i
 			break
 		}

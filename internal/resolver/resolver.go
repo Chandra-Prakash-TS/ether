@@ -623,7 +623,8 @@ type Service struct {
 	indexerSourceBand    map[string]int  // indexer id → priority band when any add-on keeps its own order
 	defaultSourceBand    int             // band for sources not listed in cfg.Indexers
 	scorerErr            error
-	sources              string // sourcesKey of the applied config
+	sources              string            // sourcesKey of the applied config
+	copyHolders          map[string]string // copyHolders of the applied config
 
 	mu                   sync.RWMutex
 	bad                  map[string]badMark     // release id -> blocklist mark
@@ -904,9 +905,10 @@ func withProbedAudioLanguages(rel core.Release, probedLangs []string) core.Relea
 // UpdateConfig swaps the resolver/quality config snapshot. When the owner
 // changes where releases come from (indexers, Usenet or debrid accounts,
 // debrid's cached-only switch), cached searches and "not available"
-// answers describe the old sources and are forgotten.
+// answers describe the old sources and are forgotten. What is known about
+// broken copies is forgotten only when a changed source may hold them whole.
 func (s *Service) UpdateConfig(cfg config.Config) {
-	key := sourcesKey(cfg)
+	key, holders := sourcesKey(cfg), copyHolders(cfg)
 	s.cfgMu.Lock()
 	s.rcfg = cfg.Resolver
 	s.quality, s.keepUpgrades = withoutUpgrades(cfg.Quality)
@@ -934,7 +936,8 @@ func (s *Service) UpdateConfig(cfg config.Config) {
 	}
 	s.indexerAddonOrder, s.indexerSourceBand, s.defaultSourceBand = computeSourceBands(cfg.Indexers)
 	changed := s.sources != "" && s.sources != key
-	s.sources = key
+	mended := changed && copyHoldersChanged(s.copyHolders, holders)
+	s.sources, s.copyHolders = key, holders
 	s.cfgMu.Unlock()
 	s.descriptorPools.reset()
 	s.mu.Lock()
@@ -942,9 +945,42 @@ func (s *Service) UpdateConfig(cfg config.Config) {
 	s.mu.Unlock()
 	s.InvalidateDetailVariants()
 	s.keepRounds.drop()
+	if mended {
+		s.forgetFailedCopies(context.Background())
+	}
 	if changed {
 		s.forgetSourceResults(context.Background())
 	}
+}
+
+// copyHolders lists who holds the bytes of a copy: the Usenet and debrid accounts, and
+// each indexer's address, which hands out the NZB.
+func copyHolders(cfg config.Config) map[string]string {
+	holders := map[string]string{"accounts": ""}
+	var b strings.Builder
+	for _, p := range cfg.Usenet.Providers {
+		fmt.Fprintf(&b, "u|%s|%s|%t\n", p.ID, p.Host, p.Enabled)
+	}
+	fmt.Fprintf(&b, "d|%t\n", cfg.Debrid.CachedOnly)
+	for _, d := range cfg.Debrid.Providers {
+		fmt.Fprintf(&b, "d|%s|%s|%t\n", d.ID, d.Kind, d.Enabled)
+	}
+	holders["accounts"] = b.String()
+	for _, ix := range cfg.Indexers {
+		holders["i|"+ix.ID] = ix.URL + "|" + string(ix.Kind)
+	}
+	return holders
+}
+
+// copyHoldersChanged reports a changed account or a known indexer with a new address.
+// An indexer that joins, as every plugin's does at a start, brings copies of its own.
+func copyHoldersChanged(old, now map[string]string) bool {
+	for id, was := range old {
+		if is, ok := now[id]; ok && is != was {
+			return true
+		}
+	}
+	return false
 }
 
 // sourcesKey fingerprints the settings that decide which releases a search
@@ -972,9 +1008,23 @@ func sourcesKey(cfg config.Config) string {
 	return b.String()
 }
 
-// forgetSourceResults drops cached searches, "not available" answers and
-// briefly-skipped failed sources, so the next play searches the current
-// sources afresh.
+// forgetFailedCopies drops what is known about broken copies.
+func (s *Service) forgetFailedCopies(ctx context.Context) {
+	s.mu.Lock()
+	clear(s.failedHealth)
+	clear(s.failedUncached)
+	clear(s.failedGrabs)
+	s.mu.Unlock()
+	s.usenetVerdicts.Clear()
+	if s.db != nil {
+		if err := s.clearSourceRows(ctx, "resolver_failed_grabs"); err != nil {
+			s.log.Warn("forget failed grabs", "err", err)
+		}
+	}
+}
+
+// forgetSourceResults drops cached searches and "not available" answers, so
+// the next play searches the current sources afresh.
 func (s *Service) forgetSourceResults(ctx context.Context) {
 	s.availPersistMu.Lock()
 	defer s.availPersistMu.Unlock()
@@ -991,17 +1041,10 @@ func (s *Service) forgetSourceResults(ctx context.Context) {
 	clear(s.poolRevisions)
 	clear(s.recentWarmPicks)
 	clear(s.recentAutoSelections)
-	clear(s.failedHealth)
-	clear(s.failedUncached)
-	clear(s.failedGrabs)
 	s.mu.Unlock()
-	s.usenetVerdicts.Clear()
 	if s.db != nil {
 		if err := s.clearSourceRows(ctx, "resolver_availability WHERE available = 0"); err != nil {
 			s.log.Warn("forget unavailable titles", "err", err)
-		}
-		if err := s.clearSourceRows(ctx, "resolver_failed_grabs"); err != nil {
-			s.log.Warn("forget failed grabs", "err", err)
 		}
 	}
 	s.log.Info("sources changed: cleared cached searches and unavailable titles")
@@ -4712,7 +4755,8 @@ func fallbackHeight(info core.ReleaseInfo) int {
 	return floorHeight(info)
 }
 
-// SourcesChanged invalidates remembered results when a database-backed source changes.
+// SourcesChanged forgets cached searches when a source outside the settings changes,
+// such as a plugin's. Copies known as broken stay known.
 func (s *Service) SourcesChanged(ctx context.Context) { s.forgetSourceResults(ctx) }
 
 // episodeIdentityEvidence distinguishes corroboration from absence of a

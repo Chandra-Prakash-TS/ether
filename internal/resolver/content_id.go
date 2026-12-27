@@ -17,6 +17,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/nzb"
 	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/stream"
 	"github.com/braedonsaunders/ether/internal/vault"
 )
 
@@ -43,8 +44,8 @@ CREATE INDEX resolver_failed_grabs_updated ON resolver_failed_grabs(updated_at);
 const (
 	// failedGrabRetention is how long a dead post or missing NZB grab is
 	// remembered across indexers so other indexers are not queried for the
-	// same dead upload. Changing configured Usenet providers or indexers
-	// clears it immediately via forgetSourceResults.
+	// same dead upload. A changed Usenet or debrid account or indexer address
+	// clears it immediately via forgetFailedCopies.
 	failedGrabRetention = 24 * time.Hour
 
 	maxContentLinks = 20_000
@@ -759,6 +760,33 @@ func (s *Service) recordFailedValidation(ctx context.Context, rel core.Release, 
 		if len(contentKeys) > 0 {
 			s.noteFailedGrab(ctx, contentKeys, reason)
 		}
+		s.markKeptCopyDead(ctx, rel, contentKeys, v)
+	}
+}
+
+// markKeptCopyDead gives a failed check the last word on the copy's kept record. The
+// first articles of a set that lacks volumes read well, which marks the record healthy.
+// It holds until the Usenet accounts change or a check by hand passes.
+func (s *Service) markKeptCopyDead(ctx context.Context, rel core.Release, contentKeys []string, v validation) {
+	if s.vault == nil || rel.Target != nil || protocolOf(rel) != core.ProtocolUsenet ||
+		v.err != nil && !errors.Is(v.err, stream.ErrIncomplete) && !errors.Is(v.err, core.ErrSampledArticlesAbsent) {
+		return
+	}
+	scope, locked := s.checkScope()
+	if locked || scope == "" {
+		return
+	}
+	for _, k := range contentKeys {
+		if !strings.HasPrefix(k, nzb.ContentIDPrefix) {
+			continue
+		}
+		s.persistWrite(ctx, func(ctx context.Context) error {
+			err := vault.MarkChecked(ctx, s.vault, vault.Key(k), vault.HealthDead, scope)
+			if errors.Is(err, vault.ErrNotFound) {
+				return nil
+			}
+			return err
+		})
 	}
 }
 

@@ -253,8 +253,13 @@ func (s *Service) withVaultVersionSources(ctx context.Context, title *core.Title
 	}
 	var stored []core.Release
 	for _, e := range entries {
-		if e.Kind == vault.KindUsenet && e.Health == vault.HealthOK {
+		switch {
+		case e.Kind != vault.KindUsenet:
+		case e.Health == vault.HealthOK:
 			stored = append(stored, vaultSearchRelease(e))
+		case e.Health == vault.HealthDead:
+			// Every listing of this NZB is the same broken copy.
+			s.noteFailedHealth(string(e.Key))
 		}
 	}
 	if len(stored) == 0 {

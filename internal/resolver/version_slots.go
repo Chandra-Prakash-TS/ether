@@ -226,10 +226,12 @@ func (s *Service) VersionSlots(ctx context.Context, req core.ResolveRequest, lim
 			versions = mergeDiscVariants(versions, s.currentDiscVariants(ctx, req, limit))
 			versions = s.retainDiscVariants(ctx, req, limit, versions)
 		}
-		// The provider's cache verdict can change while the ranked menu is cached.
+		// The provider's cache verdict can change while the ranked menu is cached,
+		// and a copy can fail.
 		for j := range versions {
 			v := &versions[j]
-			if v.Release.Protocol == core.ProtocolTorrent || v.DiscFormat != "" {
+			listed := !v.Auto && v.Release.ID != "" && !strings.HasPrefix(v.Release.ID, core.VersionSelectorPrefix)
+			if v.Release.Protocol == core.ProtocolTorrent || v.DiscFormat != "" || listed && s.VersionSourceUnavailable(req.Title.Key, v.Release) {
 				v.Availability, v.AvailabilityNote = s.classifyVariantAvailability(ctx, req.Title.Key, v.Release, false, true)
 			} else if positionalMenu(req) {
 				v.Availability, v.AvailabilityNote = s.promoteVaultVersionAvailability(req, v.Release, v.Availability, v.AvailabilityNote)

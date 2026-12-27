@@ -100,6 +100,30 @@ func TestPlexPlaysWhateverRowIsPressed(t *testing.T) {
 			if len(rows) != 6 || rows[1].ID == rows[1].Release.ID || rows[2].ID != "uhd-theatrical" {
 				t.Fatalf("the list has no configured version and no row named by its file: %+v", rows)
 			}
+			// An app picks by the file facts of an entry, so one whose copy failed carries
+			// none from then on, whichever way the app reads the page: press, page, press.
+			readPage := func(pressed int) {
+				t.Helper()
+				for _, query := range []string{"?checkFiles=1&asyncCheckFiles=1&includeStreams=1", "?includeStreams=1"} {
+					rec := f.get(t, path+query, headers...)
+					var again struct {
+						Media []mobileSlotMedia `xml:"Video>Media"`
+					}
+					if err := xml.Unmarshal(rec.Body.Bytes(), &again); err != nil || len(again.Media) != len(rows) {
+						t.Fatalf("page %s: %d entries, want %d: %v", query, len(again.Media), len(rows), err)
+					}
+					for i, m := range again.Media {
+						if tc.hangs != nil || isReleaseChoice(rows[i].ID) {
+							continue
+						}
+						failed := i <= pressed && tc.dead[rows[i].Release.ID] != nil
+						facts := m.Width != 0 || m.VideoCodec != ""
+						if m.ID != body.Media[i].ID || failed && (facts || !strings.Contains(m.Title, "Unavailable")) {
+							t.Errorf("page %s after row %d, row %d (%s, failed %t): %+v", query, pressed, i, rows[i].Release.ID, failed, m)
+						}
+					}
+				}
+			}
 			for index := range rows {
 				if tc.hangs != nil && !tc.hangs[rows[index].Release.ID] {
 					continue
@@ -142,6 +166,7 @@ func TestPlexPlaysWhateverRowIsPressed(t *testing.T) {
 					}
 					mgr.Stop(ps.ID)
 				}
+				readPage(index)
 			}
 		}
 		t.Run(tc.name, func(t *testing.T) { press(t, false) })

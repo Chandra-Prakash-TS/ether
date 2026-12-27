@@ -1343,6 +1343,12 @@ func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.
 			pr.versionErr = err
 			return nil, "", info
 		}
+		if reuseMenu && ps == nil {
+			versions = s.withFailedVersions(t.Key, versions, func() []frontend.ReleaseVariant {
+				latest, _ := source.VersionSlots(vctx, req, frontend.MaxVariants, true)
+				return latest
+			})
+		}
 		// Pinned menus still require the viewer's current permission for
 		// release choices.
 		if _, ok := source.(frontend.ReleaseChoiceSource); ok && !s.canChooseRelease(pr.User) {

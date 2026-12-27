@@ -55,6 +55,10 @@ func (v listedCopies) CheckReleaseChoice(ctx context.Context, req core.ResolveRe
 	return v.rs.CheckReleaseChoice(ctx, req, release, actual)
 }
 
+func (v listedCopies) VersionSourceUnavailable(item core.RatingKey, release core.Release) bool {
+	return v.rs.VersionSourceUnavailable(item, release)
+}
+
 func (v listedCopies) LookupReleaseChoice(_ context.Context, key core.RatingKey, id string) (core.Release, bool) {
 	release, item, ok := v.rs.LookupReleaseMeta(id)
 	return release, ok && item == key

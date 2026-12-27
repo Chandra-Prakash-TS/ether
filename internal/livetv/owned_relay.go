@@ -658,8 +658,9 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 const brokenAfterSegments = 3
 
 // copyCutWait is how long a running copy may go without a cut while the input
-// sends. Its viewers see the reconnect screen by then.
-const copyCutWait = 10 * time.Second
+// sends: longer than the longest cut it takes. Its viewers see the reconnect
+// screen by then.
+const copyCutWait = relayCopyTargetLimit + time.Second
 
 // copyFits reserves the target for the entire cut before its parts can
 // publish. A cut that came out longer than the target still airs as it is.

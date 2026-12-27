@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +20,7 @@ import (
 
 // slowKeyProvider sends a channel with a full picture every five seconds, and
 // counts the lines opened to it.
-func slowKeyProvider(t *testing.T, codec string) (*httptest.Server, *atomic.Int32) {
+func slowKeyProvider(t *testing.T, codec string) (*httptest.Server, *providerLines) {
 	t.Helper()
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -28,9 +29,13 @@ func slowKeyProvider(t *testing.T, codec string) (*httptest.Server, *atomic.Int3
 	if _, err := exec.LookPath("ffprobe"); err != nil {
 		t.Skip("ffprobe not installed")
 	}
-	lines := new(atomic.Int32)
+	lines := new(providerLines)
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		lines.Add(1)
+		now := lines.open.Add(1)
+		defer lines.open.Add(-1)
+		for most := lines.most.Load(); now > most && !lines.most.CompareAndSwap(most, now); most = lines.most.Load() {
+		}
 		cmd := exec.CommandContext(r.Context(), ffmpeg, "-hide_banner", "-loglevel", "error", "-re",
 			"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
 			"-c:v", codec, "-pix_fmt", "yuv420p", "-b:v", "400k", "-bf", "0", "-g", "125", "-keyint_min", "125", "-sc_threshold", "0",
@@ -43,6 +48,12 @@ func slowKeyProvider(t *testing.T, codec string) (*httptest.Server, *atomic.Int3
 	return up, lines
 }
 
+// providerLines counts the lines opened, those open now, and the most at once.
+type providerLines struct {
+	atomic.Int32
+	open, most atomic.Int32
+}
+
 type flushWriter struct{ w http.ResponseWriter }
 
 func (f flushWriter) Write(p []byte) (int, error) {
@@ -52,9 +63,11 @@ func (f flushWriter) Write(p []byte) (int, error) {
 }
 
 // oneEncoder is a server with room for a single conversion.
-func oneEncoder(t *testing.T) *transcode.Manager {
+func oneEncoder(t *testing.T) *transcode.Manager { return encoders(t, 1) }
+
+func encoders(t *testing.T, limit int) *transcode.Manager {
 	t.Helper()
-	m, err := transcode.New(config.Transcode{TempDir: t.TempDir(), HWAccel: "none", MaxTranscodes: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)), transcode.WithoutHWDetection())
+	m, err := transcode.New(config.Transcode{TempDir: t.TempDir(), HWAccel: "none", MaxTranscodes: limit}, slog.New(slog.NewTextHandler(io.Discard, nil)), transcode.WithoutHWDetection())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,6 +237,194 @@ func TestARefusedOpeningGivesItsEncoderBack(t *testing.T) {
 			}
 			if asked.Load() == 0 || held.Load() != asked.Load() {
 				t.Fatalf("the provider was asked %d times, %d of them with an encoder", asked.Load(), held.Load())
+			}
+		})
+	}
+}
+
+var tvBox = core.ClientCaps{VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}, HLSContainers: []string{"mpegts"}}
+
+// oneLineChannel is a channel of an account that allows a single line.
+func oneLineChannel(t *testing.T, codec string, limit int, history bool) (*Service, Channel, *transcode.Manager, *providerLines) {
+	t.Helper()
+	up, lines := slowKeyProvider(t, codec)
+	m := encoders(t, limit)
+	owner := &core.User{ID: 1, IsOwner: true}
+	s := testDVRViewerService(t, Options{Transcoder: m, HTTPClient: up.Client(), InputUser: func(context.Context) (*core.User, error) { return owner, nil }})
+	if _, err := s.ImportSource(t.Context(), Source{ID: "account", Name: "Account", Playlist: "#EXTM3U\n#EXTINF:-1,One\n" + up.URL + "/one.ts\n"}); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := s.sourceEntry(t.Context(), "account")
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry.limit = 1
+	s.setSourceEntry("account", entry)
+	channels, err := s.Channels(t.Context())
+	if err != nil || len(channels) != 1 {
+		t.Fatalf("%d channels, %v", len(channels), err)
+	}
+	c := channels[0]
+	if err := normalizeStreamSources(&c); err != nil {
+		t.Fatal(err)
+	}
+	if history {
+		s.noteSourceEvidence(c.ID, c.StreamSources[0], SourceEvidence{Media: time.Minute, KeyframeGap: 5 * time.Second})
+	}
+	return s, c, m, lines
+}
+
+func firstPlaylist(t *testing.T, s *Service, id string, u *core.User) int {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	s.ServePlaylist(rec, httptest.NewRequest(http.MethodGet, "/index.m3u8", nil), id, u)
+	return rec.Code
+}
+
+// Two people press the same channel at once. Whoever finds no encoder waits for the
+// other's start and joins it: both see the channel over one line, and no recording ends.
+func TestTwoPressesShareTheLastEncoder(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		codec   string
+		history bool
+		limit   int
+	}{
+		{"H.264", "libx264", true, 1},
+		{"a picture they can't take", "mpeg2video", true, 1},
+		{"found out by the direct start", "mpeg2video", false, 1},
+		{"room for both", "libx264", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, c, m, lines := oneLineChannel(t, tc.codec, tc.limit, tc.history)
+			recording := &session{info: SessionInfo{ID: "recording", UserID: 9}, ready: true, ctx: t.Context(), cancel: func() {},
+				owned: &ownedLease{tl: newSyntheticRelayTimeline(time.Now, 2*time.Second), relay: &relayProducer{}, release: func() {}}}
+			s.mu.Lock()
+			s.sessions[recording.info.ID] = recording
+			s.mu.Unlock()
+			rec := &dvrRecorder{d: s.recorder, userID: 9}
+			rec.session.Store(&recording.info.ID)
+			s.recorder.mu.Lock()
+			s.recorder.active["job"] = rec
+			s.recorder.mu.Unlock()
+			defer func() {
+				s.recorder.mu.Lock()
+				delete(s.recorder.active, "job")
+				s.recorder.mu.Unlock()
+				s.mu.Lock()
+				delete(s.sessions, recording.info.ID)
+				s.mu.Unlock()
+			}()
+
+			var infos [2]SessionInfo
+			var errs [2]error
+			var wg sync.WaitGroup
+			for i := range infos {
+				wg.Go(func() {
+					caps := tvBox
+					caps.ClientID = "tv" + string(rune('a'+i))
+					infos[i], errs[i] = s.Tune(t.Context(), &core.User{ID: int64(i + 2)}, c.ID, caps)
+				})
+				time.Sleep(100 * time.Millisecond)
+			}
+			wg.Wait()
+			for i := range infos {
+				if errs[i] != nil {
+					t.Fatalf("viewer %d: %v", i, errs[i])
+				}
+				if code := firstPlaylist(t, s, infos[i].ID, &core.User{ID: int64(i + 2)}); code != http.StatusOK {
+					t.Fatalf("viewer %d got %d", i, code)
+				}
+			}
+			if lines.most.Load() != 1 || m.EncodingCount() != 1 || recording.isClosed() {
+				t.Fatalf("%d lines at once, %d encoders, recording ended %v", lines.most.Load(), m.EncodingCount(), recording.isClosed())
+			}
+			s.steadyStartMu.Lock()
+			defer s.steadyStartMu.Unlock()
+			if len(s.steadyStarts) != 0 {
+				t.Fatal("a start is still noted")
+			}
+		})
+	}
+}
+
+// Another size of a running channel needs an encoder of its own. Without one it is
+// copied from the line that is open already.
+func TestAnotherSizeWithoutAnEncoderSharesTheLine(t *testing.T) {
+	s, c, _, lines := oneLineChannel(t, "libx264", 1, true)
+	for i, height := range []int{0, 360} {
+		caps, u := tvBox, &core.User{ID: int64(i + 2)}
+		caps.ClientID, caps.MaxHeight = "tv"+string(rune('a'+i)), height
+		info, err := s.Tune(t.Context(), u, c.ID, caps)
+		if err != nil {
+			t.Fatalf("height %d: %v", height, err)
+		}
+		if code := firstPlaylist(t, s, info.ID, u); code != http.StatusOK {
+			t.Fatalf("height %d got %d", height, code)
+		}
+	}
+	if lines.Load() != 1 {
+		t.Fatalf("%d lines opened", lines.Load())
+	}
+}
+
+// The output of somebody who watches ends, and its encoder goes to another. The
+// refusal holds for that moment only: the picture is back without a new press.
+func TestAViewerComesBackOnceAnEncoderIsFree(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		codec   string
+		history bool
+	}{
+		{"converted at once", "libx264", true},
+		{"converted after the direct start", "mpeg2video", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, c, m, _ := oneLineChannel(t, tc.codec, 1, tc.history)
+			u := &core.User{ID: 2}
+			info, err := s.Tune(t.Context(), u, c.ID, tvBox)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := s.broadcasts.running(broadcastKey{channelID: c.ID})
+			if b == nil {
+				t.Fatal("the channel isn't converted")
+			}
+			b.cancel()
+			// An encoder is asked for until the ended output has given it back.
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			var busy *transcode.ChannelGrant
+			for busy == nil {
+				if busy, err = m.ReserveChannelEncoder(ctx, transcode.ChannelWork{Codec: "h264", Height: 720, FPSNum: 25, FPSDen: 1}, ""); err != nil && !errors.Is(err, transcode.ErrTooManyTranscodes) {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Millisecond)
+			}
+			defer busy.Release()
+			s.mu.Lock()
+			ss := s.sessions[info.ID]
+			s.mu.Unlock()
+			rejoin := func() error { // what the player's next request does
+				ss.mu.Lock()
+				stale := ss.broadcast
+				ss.mu.Unlock()
+				<-s.ensureBroadcastRejoin(ss, stale)
+				ss.mu.Lock()
+				defer ss.mu.Unlock()
+				return ss.rejoinErr
+			}
+			if err := rejoin(); !errors.Is(err, errSteadyRefused) {
+				t.Fatalf("without an encoder: %v", err)
+			}
+			busy.Release()
+			if err := rejoin(); err != nil {
+				t.Fatalf("locked out: %v", err)
+			}
+			if code := firstPlaylist(t, s, info.ID, u); code != http.StatusOK {
+				t.Fatalf("the playlist says %d", code)
 			}
 		})
 	}

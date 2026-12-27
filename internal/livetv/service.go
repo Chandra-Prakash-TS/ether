@@ -130,6 +130,8 @@ type Service struct {
 	libraryStartMu        sync.Mutex
 	uhdPlayed             sync.Once // a 4K channel has made its first piece
 	libraryStarts         map[broadcastKey]*libraryStart
+	steadyStartMu         sync.Mutex
+	steadyStarts          map[broadcastKey]*steadyStart
 	broadcastProviders    map[string]map[string]string
 	providerWait          providerWaitQueue
 	records               channelRecords  // unpacked own channels, shared by all readers

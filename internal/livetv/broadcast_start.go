@@ -456,6 +456,7 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	ss.mu.Lock()
 	c, user, caps, refused := ss.info.Channel, ss.user, ss.caps, ss.steadyRefused
 	initialTune, copyFirst := !ss.ready, ss.copyFirst
+	watching := ss.broadcast != nil // its output has ended
 	ss.mu.Unlock()
 	if copyFirst {
 		return nil, fmt.Errorf("%w: copy-first playback", errSteadyRefused)
@@ -493,39 +494,47 @@ func (s *Service) startBroadcastAttempt(ctx context.Context, ss *session, failed
 	defer func() { started() }()
 	var baseHeight, baseBitrate int
 	if c.Kind == "iptv" {
-		if refused != "" {
-			// A direct tune that Steady already refused never escalates back.
+		if refused != "" && !(watching && refusedForNow(refused)) {
+			// A direct tune that Steady already refused never escalates back. A
+			// viewer who has had this output has no direct way: they ask again.
 			return nil, fmt.Errorf("%w: %s", errSteadyRefused, refused)
 		}
-		full := 0
-		if running := s.broadcasts.running(key); running != nil {
-			format, full = running.format, running.steadyBitrate
-		} else if !s.preferSteadyAtTune(c, key) {
-			s.sessionLog(ss).Debug("live steady deferred", "reason", steadyRefusedCopy)
+		refuse := func(code, detail string) error {
 			ss.mu.Lock()
-			ss.steadyRefused = steadyRefusedCopy
+			ss.steadyRefused = code
 			ss.mu.Unlock()
-			return nil, fmt.Errorf("%w: direct copy preferred", errSteadyRefused)
-		} else {
+			return fmt.Errorf("%w: %s", errSteadyRefused, detail)
+		}
+		full := 0
+		for until := time.Now().Add(steadyStartWait); ; {
+			if running := s.broadcasts.running(key); running != nil {
+				format, full = running.format, running.steadyBitrate
+				break
+			}
+			if !watching && !s.preferSteadyAtTune(c, key) {
+				s.sessionLog(ss).Debug("live steady deferred", "reason", steadyRefusedCopy)
+				return nil, refuse(steadyRefusedCopy, "direct copy preferred")
+			}
 			var code, detail string
 			var admissionErr error
 			ss.mu.Lock()
 			direct := ss.direct
 			inputURL := ss.inputURL
 			ss.mu.Unlock()
-			admitted, code, detail, admissionErr = s.admitSteadySeed(ctx, c, caps.MultiviewGroup, direct, ss.cachedMasterFor(inputURL), relaySeed)
+			admitted, code, detail, admissionErr = s.admitSteadySeed(ctx, c, key, caps.MultiviewGroup, until, direct, ss.cachedMasterFor(inputURL), relaySeed)
+			if errors.Is(admissionErr, errSteadyStarted) {
+				continue // somebody else's start of this channel has ended; join it
+			}
 			if admissionErr != nil {
 				return nil, admissionErr
 			}
 			if code != "" {
 				s.sessionLog(ss).Info("live playback path selected", "path", "direct", "reason", code, "detail", detail)
-				ss.mu.Lock()
-				ss.steadyRefused = code
-				ss.mu.Unlock()
-				return nil, fmt.Errorf("%w: %s", errSteadyRefused, detail)
+				return nil, refuse(code, detail)
 			}
 			format, full = admitted.shape.format, admitted.shape.bitrateKbps
-			picture.grant = admitted.grant
+			picture.grant, started = admitted.grant, admitted.started
+			break
 		}
 		outputHeight, bitrate = steadyRendition(format, full, caps)
 	} else {

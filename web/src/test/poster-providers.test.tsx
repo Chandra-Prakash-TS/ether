@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { PosterAccounts } from "../pages/settings/PosterAccounts";
 import { PosterProviders } from "../pages/metadata/PosterProviders";
-import { api, apiFetch } from "../lib/api";
+import { api, ApiError, apiFetch } from "../lib/api";
 vi.mock("../lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/api")>()),
   api: { getConfig: vi.fn() },
@@ -166,3 +166,65 @@ it("leaves an enabled provider's tab without throwing", async () => {
   await waitFor(() => expect(screen.queryByLabelText("Server URL")).not.toBeInTheDocument());
   expect(screen.getByRole("switch", { name: "PostersPlus enabled" })).toBeInTheDocument();
 });
+
+// After any first save the server sends every provider, the ones never set up with empty
+// fields. In 0.4.0 to 0.4.2 that saved "on" with nothing in it, and the server refused.
+it.each([
+  ["PostersPlus", "postersplus", "Server URL", "baseUrl", "is required for this service"],
+  ["XRDB", "xrdb", "Server URL", "baseUrl", "is required for this service"],
+  ["RPDB", "rpdb", "API key", "apiKey", "An API key is required."],
+  [
+    "Custom posters",
+    "custom",
+    "Poster URL template",
+    "urlTemplate",
+    "is required for this service",
+  ],
+])(
+  "opens the setup of %s once other posters were saved",
+  async (name, id, label, field, message) => {
+    const empty = { enabled: false, baseUrl: "", apiKey: "", urlTemplate: "", profile: "" };
+    const accounts = {
+      postersplus: empty,
+      xrdb: empty,
+      betterposters: { ...empty, enabled: true },
+      rpdb: empty,
+      custom: empty,
+    };
+    const posters = { ...empty, accounts, version: 1, generation: 1, source: "tmdb" };
+    vi.mocked(api.getConfig).mockResolvedValue({ posters } as unknown as Awaited<
+      ReturnType<typeof api.getConfig>
+    >);
+    vi.mocked(apiFetch).mockReset();
+    vi.mocked(apiFetch).mockRejectedValue(
+      new ApiError(400, "invalid_config", "configuration is invalid", [
+        { field: `posters.accounts.${id}.${field}`, message },
+      ]),
+    );
+    render(
+      <MemoryRouter>
+        <PosterAccounts locked={false}>{(cards) => <>{cards}</>}</PosterAccounts>
+      </MemoryRouter>,
+    );
+    for (const role of ["switch", "button"]) {
+      const control = await screen.findByRole(role, {
+        name: role === "switch" ? `${name} enabled` : new RegExp(`Set up ${name}`),
+      });
+      await waitFor(() => expect(control).toBeEnabled());
+      fireEvent.click(control);
+      const dialog = await screen.findByRole("dialog");
+      expect(within(dialog).getByLabelText(label)).toHaveValue("");
+      expect(apiFetch).toHaveBeenCalledTimes(role === "switch" ? 0 : 1);
+      expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+      if (role === "button") break;
+
+      // Saved with nothing in it, the reason stands at the field.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Save and enable" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        id === "rpdb" ? "An API key is required." : "This service requires an address.",
+      );
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    }
+  },
+);

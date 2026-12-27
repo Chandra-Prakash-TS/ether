@@ -120,6 +120,10 @@ export function translateConfigMessage(message: string): string {
 
     case "is required for this service":
       return t("This service requires an address.");
+    case "Enter a web address that starts with http:// or https://.":
+      return t("Enter a web address that starts with http:// or https://.");
+    case "An API key is required.":
+      return t("An API key is required.");
     case "Ether runs as a Windows service and can't see mapped drives. Use the network path, such as \\\\nas\\share\\folder.":
       return t(
         "Ether runs as a Windows service and can't see mapped drives. Use the network path, such as \\\\nas\\share\\folder.",

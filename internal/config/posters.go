@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -92,6 +93,28 @@ func PostersEqual(a, b Posters) bool {
 	return reflect.DeepEqual(a, b)
 }
 
+// PosterFieldError is what is wrong with one field, named by its path below posters.
+type PosterFieldError struct{ Field, Message string }
+
+func (e *PosterFieldError) Error() string { return e.Message }
+
+// The console has these texts in every language (translateConfigMessage).
+const (
+	posterAddressMissing = "is required for this service"
+	posterAddressWrong   = "Enter a web address that starts with http:// or https://."
+)
+
+// posterAddress names the plain fault of an address in field: none, or not a web address.
+func posterAddress(field, address string) error {
+	if address == "" {
+		return &PosterFieldError{field, posterAddressMissing}
+	}
+	if u, err := url.Parse(address); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" {
+		return &PosterFieldError{field, posterAddressWrong}
+	}
+	return nil
+}
+
 func (p Posters) Validate() error {
 	seen := make(map[string]bool, len(p.Order))
 	for _, id := range p.Order {
@@ -118,8 +141,13 @@ func (p Posters) Validate() error {
 		}
 	}
 	if p.Version > 0 {
-		for source, a := range p.Accounts.Entries() {
+		accounts := p.Accounts.Entries()
+		for _, source := range slices.Sorted(maps.Keys(accounts)) {
+			a := accounts[source]
 			if err := (Posters{Enabled: a.Enabled, Source: source, BaseURL: a.BaseURL, APIKey: a.APIKey, URLTemplate: a.URLTemplate, Profile: a.Profile}).Validate(); err != nil {
+				if field := (*PosterFieldError)(nil); errors.As(err, &field) {
+					return &PosterFieldError{"accounts." + source + "." + field.Field, field.Message}
+				}
 				return err
 			}
 		}
@@ -140,24 +168,30 @@ func (p Posters) Validate() error {
 	switch p.Source {
 	case "rpdb":
 		if p.APIKey == "" {
-			return errors.New("RPDB requires an API key")
+			return &PosterFieldError{"apiKey", "An API key is required."}
 		}
 	case "postersplus", "xrdb":
+		if err := posterAddress("baseUrl", p.BaseURL); err != nil {
+			return err
+		}
 		u, e := url.Parse(p.BaseURL)
 		if e != nil || !posterURL(u) || u.RawQuery != "" || strings.ContainsAny(p.BaseURL, "{}") {
-			return errors.New("poster provider requires an HTTP(S) base URL without credentials or query")
+			return &PosterFieldError{"baseUrl", "poster provider requires an HTTP(S) base URL without credentials or query"}
 		}
 	case "betterposters", "custom":
 		template := p.URLTemplate
 		if template == "" && p.Source == "betterposters" {
 			return nil
 		}
+		if err := posterAddress("urlTemplate", template); err != nil {
+			return err
+		}
 		u, e := url.Parse(template)
 		if e != nil || !posterURL(u) || strings.ContainsAny(u.Host, "{}") {
-			return errors.New("poster template requires a fixed HTTP(S) host without user information")
+			return &PosterFieldError{"urlTemplate", "poster template requires a fixed HTTP(S) host without user information"}
 		}
 		if p.Source == "betterposters" && (u.Scheme != "https" || u.Host != "btttr.cc") {
-			return errors.New("BetterPosters templates must use https://btttr.cc")
+			return &PosterFieldError{"urlTemplate", "BetterPosters templates must use https://btttr.cc"}
 		}
 		hasID := false
 		for _, key := range []string{"imdb_id", "tmdb_id", "type", "api_key"} {
@@ -168,10 +202,10 @@ func (p Posters) Validate() error {
 			template = strings.ReplaceAll(template, token, "")
 		}
 		if !hasID || strings.ContainsAny(template, "{}") {
-			return errors.New("use {imdb_id}, or {tmdb_id} with {type}; optional {api_key}")
+			return &PosterFieldError{"urlTemplate", "use {imdb_id}, or {tmdb_id} with {type}; optional {api_key}"}
 		}
 		if strings.Contains(p.URLTemplate, "{tmdb_id}") && !strings.Contains(p.URLTemplate, "{type}") {
-			return errors.New("TMDB templates require {type} to distinguish movie and TV IDs")
+			return &PosterFieldError{"urlTemplate", "TMDB templates require {type} to distinguish movie and TV IDs"}
 		}
 	default:
 		return errors.New("choose a supported poster source")

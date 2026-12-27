@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"path/filepath"
@@ -343,6 +344,10 @@ func (v *validator) checkLiveTV(cfg config.Config) {
 
 func (v *validator) checkPosters(cfg config.Config) {
 	if err := cfg.Posters.Validate(); err != nil {
+		if field := (*config.PosterFieldError)(nil); errors.As(err, &field) {
+			v.add("posters."+field.Field, "%s", field.Message)
+			return
+		}
 		v.add("posters", "%s", err.Error())
 	}
 }

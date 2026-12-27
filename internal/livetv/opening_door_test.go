@@ -353,3 +353,40 @@ func TestOldFailuresNeverRefuseANewPress(t *testing.T) {
 		t.Fatalf("an early no was written down: %+v", st)
 	}
 }
+
+// A channel that changes to its backup still names the input it leaves. The
+// backup's openings are its own all the same.
+func TestABackupHasItsOwnCount(t *testing.T) {
+	var second atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/two" {
+			http.Error(w, "full", http.StatusServiceUnavailable)
+			return
+		}
+		second.Add(1)
+		_, _ = w.Write(append([]byte{0x47, 0x1f, 0xff, 0x10}, make([]byte, tsPacket-4)...))
+	}))
+	defer up.Close()
+	s := testService(t, Options{HTTPClient: up.Client()})
+	one := StreamSource{ID: "one", URL: up.URL + "/one", Enabled: true}
+	two := StreamSource{ID: "two", URL: up.URL + "/two", Enabled: true, Priority: 1}
+	ss := &session{info: SessionInfo{ID: "s", Channel: Channel{ID: "c", Name: "News", StreamSources: []StreamSource{one, two}}}, inputSource: one, inputURL: one.URL}
+	ss.ctx, ss.cancel = context.WithCancel(s.serviceContext())
+	defer ss.cancel()
+	s.inputRelay.door.inputs = map[string]*openings{openingKey("c", "one"): {failed: openingBurst, last: time.Now(), why: core.ErrNotAvailable}}
+	// What it does is written down for it, whatever address it has this time.
+	for _, address := range []string{"/two?token=1", "/two?token=2", "/two"} {
+		opened := two
+		opened.URL = up.URL + address
+		if err := s.grantInput(ss, opened, http.Header{}); err != nil {
+			t.Fatal(err)
+		}
+		if g := s.sessionGrant(ss); sourceHealthKey("c", g.histSrc) != sourceHealthKey("c", two) {
+			t.Fatalf("%s goes into the history of %s", address, g.histSrc.URL)
+		}
+	}
+	defer s.revokeInput(ss)
+	if _, _, err := s.sniffInput(t.Context(), ss, 7); err != nil || second.Load() != 1 {
+		t.Fatalf("the backup was opened %d times: %v", second.Load(), err)
+	}
+}

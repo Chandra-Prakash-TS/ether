@@ -80,6 +80,7 @@ func TestPremiereSeriesRequiresVisibleEpisode(t *testing.T) {
 	x.s.Invalidate(t.Context(), "good")
 	check(show, true) // Sticky gate stays open once opened.
 	x.f.sources[0].Generation = "changed"
+	x.reviewCarried(t)
 	check(show, false)
 	x.f.sources[0].Generation = "one"
 	check(show, true)

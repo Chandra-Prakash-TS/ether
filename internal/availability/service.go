@@ -851,10 +851,11 @@ func (s *Service) cycle(ctx context.Context, seedDiscovery bool) error {
 		if err := s.judgeOpenEpisodesAgain(ctx); err != nil && !benign(err) {
 			s.log.Warn("open episodes not judged again", "error", err)
 		}
-		if s.settled() {
-			if _, err := s.reviewCarriedGates(ctx); err != nil && !benign(err) {
-				s.log.Warn("availability gate review failed", "error", err)
-			}
+	}
+	// Also where nothing is checked: what is shown is decided here and nowhere else.
+	if s.hasGateTable && (s.checksEnabled(cfg) || s.playableGateActive(cfg)) && s.settled() {
+		if err := s.reviewAllCarriedGates(ctx); err != nil && !benign(err) {
+			s.log.Warn("availability gate review failed", "error", err)
 		}
 	}
 	if verify {

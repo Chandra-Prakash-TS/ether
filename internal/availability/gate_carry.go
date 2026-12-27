@@ -26,30 +26,21 @@ type gateCarryReview struct {
 // hour apart. They stay visible after it, too.
 const carryAskRounds = 24
 
-// discoveryGateKeys trusts current-policy openings and checks carried ones
-// against local evidence before using them for the requested titles.
-func (s *Service) discoveryGateKeys(ctx context.Context, input discoverySnapshot, keys []core.RatingKey, titles map[core.RatingKey]*core.Title) (map[core.RatingKey]bool, map[core.RatingKey]bool) {
-	open := s.visibleGateKeys(ctx, input.gatePolicy, keys)
-	current := s.gateKeys(ctx, "g.policy=? AND g.closed=0 AND ", []any{input.gatePolicy}, keys)
-	var carried []core.RatingKey
-	for key := range open {
-		if !current[key] {
-			carried = append(carried, key)
+// carryReviewFor is how long one cycle goes on with the review; the next one takes it
+// up again where it stopped. Until a title's turn every list and page still shows it.
+const carryReviewFor = 20 * time.Second
+
+func (s *Service) reviewAllCarriedGates(ctx context.Context) error {
+	for began := time.Now(); time.Since(began) < carryReviewFor; {
+		before := s.carryReview.cursor
+		if _, err := s.reviewCarriedGates(ctx); err != nil || s.carryReview.cursor == before {
+			return err
 		}
 	}
-	rejected := map[core.RatingKey]bool{}
-	if len(carried) > 0 {
-		if _, closed, err := s.evaluateCarriedGates(ctx, input, carried, titles); err == nil {
-			for _, key := range closed {
-				delete(open, key)
-				rejected[key] = true
-			}
-		}
-	}
-	return open, rejected
+	return nil
 }
 
-// reviewCarriedGates walks a small indexed batch per monitor cycle. Existing
+// reviewCarriedGates walks a small indexed batch. Existing
 // admissions stay visible until current local evidence establishes that none
 // of a title's retained candidates qualify. Missing evidence, temporary
 // failures, and accepted but unverified candidates leave the admission carried.

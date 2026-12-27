@@ -135,13 +135,10 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 
 	if len(playableKeys) > 0 {
 		published := calendar || core.PublishedAvailability(ctx)
-		var open, rejected map[core.RatingKey]bool
-		if published {
-			open = s.visibleGateKeys(ctx, input.gatePolicy, playableKeys)
-		} else {
-			open, rejected = s.discoveryGateKeys(ctx, input, playableKeys, titles)
-		}
-		for k := range open {
+		// Every reader asks the published gate, so a row, a poster and a title page never
+		// judge one title differently. An opening from other settings counts until the
+		// review has decided about it.
+		for k := range s.visibleGateKeys(ctx, input.gatePolicy, playableKeys) {
 			acceptable[k] = true
 		}
 		if input.availability.DigitalDateEvidence {
@@ -175,9 +172,6 @@ func (s *Service) filterReleaseDiscovery(ctx context.Context, items []core.Title
 			}
 			s.matchRetainedAndOpenGate(ctx, ungated, feeds, input, acceptable)
 			if seeding {
-				for k := range rejected {
-					delete(ungated, k)
-				}
 				s.provisionalGateKeys(ctx, ungated, input, acceptable)
 			}
 		}

@@ -57,8 +57,11 @@ func TestRecentEvidenceWindow(t *testing.T) {
 	visible(title, 0)
 	x.s.Observe(t.Context(), &title, core.Release{ID: "good", Name: "Film.2020.1080p.WEB-DL.ENG", Indexer: "Fake"})
 	visible(title, 1)
-	// Policy/credential changes start a fresh gate policy without reusing old evidence.
+	// Policy/credential changes start a fresh gate policy without reusing old evidence:
+	// what was shown is judged again by the review, for every list and page at once.
 	x.f.sources[0].Generation = "two"
+	visible(title, 1)
+	x.reviewCarried(t)
 	visible(title, 0)
 	x.f.sources[0].Generation = "one"
 	visible(title, 1)

@@ -66,7 +66,7 @@ func TestADecoderWithoutPictures(t *testing.T) {
 						if at := time.Since(start); at < tc.full {
 							return n, true
 						} else if tc.stopped > 0 && at >= tc.stopped {
-							n.Anew++
+							n.Anew = 188
 						}
 						n.Full += n.All
 						return n, true
@@ -125,8 +125,9 @@ func TestADecoderWithoutPictures(t *testing.T) {
 				if d.videoStarved.Load() != tc.card {
 					t.Errorf("says something about the card: %v, want %v", !tc.card, tc.card)
 				}
-				if back := errors.Is(err, ErrPictureBack); back != (tc.early > 0) {
-					t.Errorf("told as a picture that was away: %v", back)
+				var back PictureBackError
+				if is := errors.As(err, &back); is != (tc.early > 0) || (back.At == 188) != (tc.stopped > 0) {
+					t.Errorf("told as a picture that was away: %v, stopped at %d", is, back.At)
 				}
 				// ffmpeg was never kept from reading on.
 				sound := d.reads[1].Load()

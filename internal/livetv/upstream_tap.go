@@ -336,6 +336,7 @@ func (r *tapRegistry) queued(source string, now time.Time) time.Duration {
 // restarted decoder where its grant's previous reader stopped.
 type tapReader struct {
 	g          *inputGrant
+	paired     *pairedReader // a decoder's input; see pairedInput
 	start, off int64
 	// A paced reader (a real-time consumer's grant) shares its grant's
 	// schedule; see tapPace.
@@ -856,18 +857,10 @@ func (t *upstreamTap) joinOffsetLocked() int64 {
 // "live" is the live edge; "keyframe" is a recent keyframe behind the head so
 // HTTP live readers start cleanly without skipping forward; "format" is the
 // first keyframe of the current program format (after the latest PMT change),
-// so a decoder reopened for a codec change reads the new format's backlog at once;
-// "back" is the first keyframe after the grant's last reader was stopped because the
-// picture's time began anew.
+// so a decoder reopened for a codec change reads the new format's backlog at once.
 func (t *upstreamTap) joinLocked(g *inputGrant, join string) int64 {
 	if join == "format" && t.ts != nil {
 		if off, ok := t.formatEntryLocked(); ok {
-			return off
-		}
-		join = "live"
-	}
-	if join == "back" && t.ts != nil && g != nil {
-		if off, ok := t.anewEntryLocked(g.anewAt.Load()); ok && g.anew.Load() > 0 {
 			return off
 		}
 		join = "live"
@@ -989,18 +982,25 @@ func (t *upstreamTap) anewLocked(start, off int64) (int64, bool) {
 	return 0, false
 }
 
-// anewEntryLocked is the entry of the first keyframe from that place on, or the place
-// itself where none can be told.
+// anewWait is how much a decoder's input waits for behind such a place without a
+// keyframe. Some channels never send one.
+const anewWait = 12 * time.Second
+
+// anewEntryLocked is where the next decoder begins after one was stopped at that place:
+// the entry of the first keyframe from there on, or of the place itself when none came
+// for anewWait, or the live edge once the place is no longer buffered. False while a
+// keyframe may still come.
 func (t *upstreamTap) anewEntryLocked(at int64) (int64, bool) {
-	if at < t.ringStartLocked() {
-		return 0, false
+	i := sort.Search(len(t.marks), func(i int) bool { return t.marks[i].off >= at })
+	if i == len(t.marks) || !t.marks[i].anew || t.marks[i].off != at || t.marks[i].entry < t.ringStartLocked() {
+		return t.keyBeforeLocked(t.written, 0), true
 	}
-	for i := sort.Search(len(t.marks), func(i int) bool { return t.marks[i].off >= at }); i < len(t.marks); i++ {
-		if t.marks[i].key {
-			return t.marks[i].entry, true
+	for _, m := range t.marks[i:] {
+		if m.key {
+			return m.entry, true
 		}
 	}
-	return at, !t.ts.findsKeys()
+	return t.marks[i].entry, !t.ts.findsKeys() || time.Duration(t.headClockLocked()-t.marks[i].clock)*time.Second/tsClockHz >= anewWait
 }
 
 // keyBeforeLocked is the entry of the last keyframe at or before off whose
@@ -1127,7 +1127,7 @@ func (t *upstreamTap) readAs(ctx context.Context, rd *tapReader, off int64, p []
 		}
 	}
 	end := t.written
-	if g != nil && g.paired.Load() && t.ts != nil {
+	if rd != nil && rd.paired != nil && t.ts != nil {
 		if at, ok := t.anewLocked(rd.start, off); ok && off < at {
 			end = at
 		} else if ok {
@@ -1135,11 +1135,9 @@ func (t *upstreamTap) readAs(ctx context.Context, rd *tapReader, off int64, p []
 			// closes that step in the picture alone. Another decoder takes both
 			// from the first full picture on. ffmpeg would come back at an end, so
 			// this reader gets nothing more, and is closed with its decoder.
-			for told := false; ctx.Err() == nil && !t.closed; t.cond.Wait() {
-				if _, ok := t.anewEntryLocked(at); ok && !told {
-					told = true
-					g.anewAt.Store(at)
-					g.anew.Add(1)
+			for ; ctx.Err() == nil && !t.closed; t.cond.Wait() {
+				if _, ok := t.anewEntryLocked(at); ok {
+					rd.paired.stopped.Store(at)
 				}
 			}
 			return 0, off, io.EOF
@@ -1156,9 +1154,9 @@ func (t *upstreamTap) readAs(ctx context.Context, rd *tapReader, off int64, p []
 	copy(p, t.ring[at:at+n])
 	if rd != nil {
 		rd.off = off + int64(n)
-		if g != nil && g.steady && t.ts != nil {
-			g.pictures.Add(t.picturesLocked(off, rd.off))
-			g.fullOnes.Add(t.fullPicturesLocked(off, rd.off))
+		if rd.paired != nil && t.ts != nil {
+			rd.paired.pictures.Add(t.picturesLocked(off, rd.off))
+			rd.paired.fullOnes.Add(t.fullPicturesLocked(off, rd.off))
 		}
 		if t.finite {
 			t.cond.Broadcast()
@@ -1646,7 +1644,16 @@ func (s *Service) serveTapped(w http.ResponseWriter, r *http.Request, g *inputGr
 		t.awaitOpened(r.Context(), openingKeyNear)
 		t.mu.Lock()
 	}
-	off := t.joinLocked(g, join)
+	back, _ := strconv.ParseInt(query.Get("at"), 10, 64)
+	if join == "back" && back == 0 {
+		join = "live"
+	}
+	off := int64(0)
+	if join == "back" && t.ts != nil {
+		off, _ = t.anewEntryLocked(back)
+	} else {
+		off = t.joinLocked(g, join)
+	}
 	if join == "decoder-splice" && t.ts != nil && t.ts.maxPTS >= 0 {
 		if ns, err := strconv.ParseInt(query.Get("pts_ns"), 10, 64); err == nil && ns >= 0 {
 			wrap := time.Duration(tsWrap) * time.Second / tsClockHz
@@ -1664,6 +1671,7 @@ func (s *Service) serveTapped(w http.ResponseWriter, r *http.Request, g *inputGr
 		return true
 	}
 	rd := t.addReaderLocked(g, off)
+	rd.paired = g.pairedReader(query.Get(relayPairQuery))
 	t.mu.Unlock()
 	defer t.dropReader(rd)
 	ctx, cancel := context.WithCancel(r.Context())

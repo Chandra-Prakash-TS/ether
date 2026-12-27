@@ -391,7 +391,8 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 		input, err := p.s.relayInputLive(link.ss)
 		var decoder transcode.Decoder
 		if err == nil {
-			decoder, err = p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, Channel: link.ss.info.Channel.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode, LiveInputKey: link.decodeInputKey(), PicturesIn: p.s.picturesIn(link.ss)})
+			paired, picturesIn := p.s.pairedInput(link.ss, input)
+			decoder, err = p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, Channel: link.ss.info.Channel.ID, InputURL: paired, Format: p.format, Live: true, PoolVideo: true, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode, LiveInputKey: link.decodeInputKey(), PicturesIn: picturesIn})
 		}
 		if err != nil {
 			link.close(p.s)

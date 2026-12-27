@@ -4,11 +4,16 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // dryStream sends what frame returns, one after the other, 40 ms apart.
@@ -578,8 +583,9 @@ func TestTheTapCountsThePicturesItHandsOut(t *testing.T) {
 	tap := &upstreamTap{ctx: ctx, cancel: cancel, ts: newTSSplicer(), lastData: time.Now()}
 	tap.cond = sync.NewCond(&tap.mu)
 	tap.allocRingLocked(500*tsPacket + 77) // a packet lies across its end
-	grant := &inputGrant{steady: true}
-	rd := &tapReader{g: grant}
+	grant := &inputGrant{}                 // counted whatever the input is for
+	rd := &tapReader{g: grant, paired: &pairedReader{}}
+	beside := &tapReader{g: grant, paired: &pairedReader{}} // another decoder on the same grant
 	off, buf := int64(0), make([]byte, 1000)
 	read := func(want int64, b []byte) {
 		t.Helper()
@@ -594,10 +600,10 @@ func TestTheTapCountsThePicturesItHandsOut(t *testing.T) {
 			off = next
 			_ = n
 		}
-		if got := grant.pictures.Load(); got != want {
+		if got := rd.paired.pictures.Load(); got != want {
 			t.Fatalf("%d pictures were handed out, counted %d", want, got)
 		}
-		if got, full := grant.fullOnes.Load(), want/25+min(want%25, 1); got != full {
+		if got, full := rd.paired.fullOnes.Load(), want/25+min(want%25, 1); got != full {
 			t.Fatalf("%d full pictures were handed out, counted %d", full, got)
 		}
 	}
@@ -616,8 +622,88 @@ func TestTheTapCountsThePicturesItHandsOut(t *testing.T) {
 	}
 	time.Sleep(time.Millisecond)
 	read(199, b)
+	if n := beside.paired.pictures.Load(); n != 0 {
+		t.Fatalf("%d pictures count for a decoder that was given none", n)
+	}
 	if got := tap.written; got < 501*tsPacket {
 		t.Fatalf("the ring never went round: %d bytes", got)
+	}
+}
+
+// Two decoders on one input, as while one is replaced: a new clock stops the one that
+// comes to it, and says nothing to the one that began behind it.
+func TestEachDecoderHasItsOwnCount(t *testing.T) {
+	g := &tsGen{cc: map[int]byte{}, dts: 100 * 90000, gop: 25}
+	var film []byte
+	for range 50 {
+		film = append(film, g.next()...)
+	}
+	for range 50 {
+		film = append(film, g.sound(1)...)
+	}
+	g.dts -= 50 * 90000
+	for range 50 {
+		film = append(film, g.next()...)
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp2t")
+		w.Write(film)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer up.Close()
+	s := testService(t, Options{HTTPClient: up.Client()})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ss := &session{ctx: ctx, cancel: cancel, info: SessionInfo{ID: "steady-m", Channel: Channel{ID: "m", Kind: "iptv"}}}
+	if err := s.grantInput(ss, StreamSource{ID: "a", URL: up.URL + "/live/1.ts"}, http.Header{}); err != nil {
+		t.Fatal(err)
+	}
+	defer s.revokeInput(ss)
+	open := func(input string) func() (transcode.PictureCount, bool) {
+		input, count := s.pairedInput(ss, input)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, input, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { defer resp.Body.Close(); io.Copy(io.Discard, resp.Body) }()
+		return count
+	}
+	input, err := s.relayInput(ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	until := func(count func() (transcode.PictureCount, bool), ok func(transcode.PictureCount) bool) transcode.PictureCount {
+		t.Helper()
+		n, _ := count()
+		for end := time.Now().Add(time.Minute); !ok(n); n, _ = count() {
+			if time.Now().After(end) {
+				t.Fatalf("counted %+v", n)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		return n
+	}
+	first := open(input)
+	was := until(first, func(n transcode.PictureCount) bool { return n.Anew != 0 })
+	if was.All != 50 || was.Full != 2 {
+		t.Fatalf("before the new clock there were 50 pictures, counted %+v", was)
+	}
+	second := open(input + "?" + relayJoinQuery + "=back&at=" + strconv.FormatInt(was.Anew, 10))
+	if n := until(second, func(n transcode.PictureCount) bool { return n.All >= 45 }); n.Anew != 0 || n.Full != 2 {
+		t.Fatalf("the second was given all from the first full picture on, counted %+v", n)
+	}
+	if n, _ := first(); n != was {
+		t.Fatalf("the second's pictures count for the first: %+v", n)
+	}
+	// A picture that was only late stopped nobody: the next decoder begins at the live
+	// edge, not at the place of an earlier one.
+	late := open(input + "?" + relayJoinQuery + "=back&at=0")
+	until(late, func(n transcode.PictureCount) bool { return n.All >= 20 })
+	time.Sleep(100 * time.Millisecond)
+	if n, _ := late(); n.All > 25 || n.Full != 1 || n.Anew != 0 {
+		t.Fatalf("it was given more than the last group of pictures: %+v", n)
 	}
 }
 
@@ -631,6 +717,7 @@ func TestADecoderStopsWhereThePictureBeginsAnew(t *testing.T) {
 		step  int64 // of both clocks after it
 		lost  bool  // the pictures of that time are lost, not late
 		copy  bool
+		noKey bool // the channel sends no full picture any more
 		stops bool
 	}{
 		{name: "nothing happens"},
@@ -639,6 +726,7 @@ func TestADecoderStopsWhereThePictureBeginsAnew(t *testing.T) {
 		{name: "ten seconds are lost", away: 250, lost: true, stops: true},
 		{name: "the clock begins anew", step: -50 * 90000},
 		{name: "the clock begins anew after a gap", away: 50, lost: true, step: -50 * 90000, stops: true},
+		{name: "the same, and no full picture ever comes", away: 50, lost: true, step: -50 * 90000, noKey: true, stops: true},
 		{name: "the same, copied", away: 50, lost: true, step: -50 * 90000, copy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -648,8 +736,7 @@ func TestADecoderStopsWhereThePictureBeginsAnew(t *testing.T) {
 			tap := &upstreamTap{ctx: ctx, cancel: cancel, ts: newTSSplicer(), lastData: time.Now()}
 			tap.cond = sync.NewCond(&tap.mu)
 			tap.allocRingLocked(4000 * tsPacket)
-			grant := &inputGrant{steady: true}
-			grant.paired.Store(!tc.copy)
+			paired := &pairedReader{}
 			fill := func(b []byte) {
 				if err := tap.fillTS(bytes.NewReader(b)); err != io.EOF {
 					t.Fatal(err)
@@ -675,7 +762,10 @@ func TestADecoderStopsWhereThePictureBeginsAnew(t *testing.T) {
 			fill(after)
 			var got atomic.Int64
 			done := make(chan struct{})
-			rd := &tapReader{g: grant}
+			rd := &tapReader{g: &inputGrant{}, paired: paired}
+			if tc.copy {
+				rd.paired = nil
+			}
 			go func() {
 				defer close(done)
 				off, buf := int64(0), make([]byte, 1000)
@@ -696,35 +786,53 @@ func TestADecoderStopsWhereThePictureBeginsAnew(t *testing.T) {
 				}
 			}
 			settle()
-			if grant.anew.Load() != 0 {
+			if paired.stopped.Load() != 0 {
 				t.Fatal("told before a full picture was there")
 			}
 			after = nil
-			for range 40 {
+			if tc.noKey {
+				g.gop = 1 << 30
+				for range 200 { // eight seconds more
+					after = append(after, g.next()...)
+				}
+				fill(after)
+				settle()
+				if paired.stopped.Load() != 0 {
+					t.Fatal("told while a full picture may still come")
+				}
+				after = nil
+			}
+			for range 150 {
 				after = append(after, g.next()...)
 			}
 			fill(after)
 			for range 250 {
-				if !tc.stops || grant.anew.Load() != 0 {
+				if !tc.stops || paired.stopped.Load() != 0 {
 					break
 				}
 				time.Sleep(20 * time.Millisecond)
 			}
 			settle()
-			if tc.stops != (grant.anew.Load() == 1) || tc.stops != (got.Load() < tap.written) || got.Load() < step-10*tsPacket {
-				t.Fatalf("stopped %d times after %d of %d bytes, the step is near %d", grant.anew.Load(), got.Load(), tap.written, step)
+			if tc.stops != (paired.stopped.Load() != 0) || tc.stops != (got.Load() < tap.written) || got.Load() < step-10*tsPacket {
+				t.Fatalf("stopped at %d after %d of %d bytes, the step is near %d", paired.stopped.Load(), got.Load(), tap.written, step)
 			}
 			if !tc.stops {
 				return
 			}
 			tap.mu.Lock()
 			defer tap.mu.Unlock()
-			off := tap.joinLocked(grant, "back")
-			if off <= got.Load() || tap.fullPicturesLocked(off, off+5*tsPacket) != 1 {
+			place := paired.stopped.Load()
+			off, _ := tap.anewEntryLocked(place)
+			if off < got.Load()-5*tsPacket || !tc.noKey && tap.fullPicturesLocked(off, off+5*tsPacket) != 1 {
 				t.Fatalf("the next decoder begins at %d, the last ended at %d", off, got.Load())
 			}
 			if _, again := tap.anewLocked(off, off); again {
 				t.Fatal("and would stop at the same place")
+			}
+			// Once the place is no longer buffered, it begins at the live edge.
+			tap.written += int64(len(tap.ring))
+			if off, ok := tap.anewEntryLocked(place); !ok || off < tap.ringStartLocked() {
+				t.Fatalf("a place that is gone: %d, %v", off, ok)
 			}
 		})
 	}

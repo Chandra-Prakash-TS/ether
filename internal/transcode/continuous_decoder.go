@@ -56,7 +56,6 @@ type continuousDecoder struct {
 	flowing      atomic.Int64       // how long the other stream has gone on arriving, 0 while it stands still
 	kept         [2][]decoderBuffer // taken out of a full queue to see whether more arrives
 	picturesIn   func() (PictureCount, bool)
-	anewAt       int64        // PictureCount.Anew when this decoder began
 	queuedSince  atomic.Int64 // one stream has a backlog while the other waits
 	otherStream  atomic.Int64 // reads index of the stream not waited for
 	otherAtWait  atomic.Int64 // its buffers read when the wait began
@@ -192,10 +191,6 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 	// dozens; the queue holds far more than that.
 	pts := make(chan time.Duration, 4096)
 	d := &continuousDecoder{videoRoute: core.HWAccel{Name: AccelNone}, args: args, picturesIn: r.PicturesIn}
-	if d.picturesIn != nil {
-		n, _ := d.picturesIn()
-		d.anewAt = n.Anew
-	}
 	if library != nil {
 		d.libraryRoute = library.route
 	}
@@ -510,7 +505,7 @@ const (
 // buffers and goes on arriving, for liveStarvedAfter altogether. While pictures
 // are waited for and none goes into the decoder, nothing has changed: the
 // provider sends none, and its sound is kept for when they come. ffmpeg fills
-// what is missing with the last picture. It reports ErrPictureBack when pictures go
+// what is missing with the last picture. It reports PictureBackError when pictures go
 // in again, from a full one on, and none comes out, and when the input was stopped
 // because the picture's time began anew: ffmpeg closes such a step in the picture
 // alone, and the sound would run beside it from then on.
@@ -561,9 +556,9 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan decoder
 			if d.picturesIn != nil {
 				n, ok = d.picturesIn()
 			}
-			if ok && n.Anew != d.anewAt {
+			if ok && n.Anew != 0 {
 				if wait.stopped++; wait.stopped > 1 {
-					return decoderBuffer{}, ErrPictureBack
+					return decoderBuffer{}, PictureBackError{n.Anew}
 				}
 				continue // the last ones may still come out
 			}
@@ -578,7 +573,7 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan decoder
 						wait.fullIn = now
 					}
 					if !ok || now.Sub(wait.fullIn) >= liveFullOut {
-						return decoderBuffer{}, ErrPictureBack
+						return decoderBuffer{}, PictureBackError{n.Anew}
 					}
 				}
 			}

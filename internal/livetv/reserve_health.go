@@ -1,6 +1,8 @@
 package livetv
 
 import (
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -244,23 +246,50 @@ func (s *Service) relayInputFormat(ss *session) (string, error) {
 // relayJoinQuery is the relay URL query naming a reader's join point.
 const relayJoinQuery = "join"
 
-// picturesIn counts the pictures that a session's readers were given, and the full
-// ones among them. Only the tap of a transport stream knows them.
-// The readers' input stops where the picture's time began anew while it was away.
-func (s *Service) picturesIn(ss *session) func() (transcode.PictureCount, bool) {
-	if g := s.sessionGrant(ss); g != nil {
-		g.paired.Store(true)
+// relayPairQuery names one decoder's input in the relay URL.
+const relayPairQuery = "pair"
+
+// pairedReader is what one decoder's input was given.
+type pairedReader struct {
+	pictures, fullOnes atomic.Int64
+	stopped            atomic.Int64 // where its picture's time began anew, 0 while it goes on
+}
+
+// pairedInput makes input a decoder's own: its pictures are counted, and the full ones
+// among them, and it stops where the picture's time began anew while it was away. Only
+// the tap of a transport stream knows them.
+func (s *Service) pairedInput(ss *session, input string) (string, func() (transcode.PictureCount, bool)) {
+	g := s.sessionGrant(ss)
+	if g == nil {
+		return input, nil
 	}
-	return func() (transcode.PictureCount, bool) {
-		g := s.sessionGrant(ss)
-		if g == nil {
-			return transcode.PictureCount{}, false
-		}
+	rd := &pairedReader{}
+	g.mu.Lock()
+	if g.paired == nil {
+		g.paired = map[int]*pairedReader{}
+	}
+	g.pairs++
+	n := g.pairs
+	g.paired[n] = rd
+	delete(g.paired, n-8) // never so many at once
+	g.mu.Unlock()
+	mark := "?"
+	if strings.Contains(input, "?") {
+		mark = "&"
+	}
+	return input + mark + relayPairQuery + "=" + strconv.Itoa(n), func() (transcode.PictureCount, bool) {
 		g.mu.Lock()
 		t := g.tap
 		g.mu.Unlock()
-		return transcode.PictureCount{All: g.pictures.Load(), Full: g.fullOnes.Load(), Anew: g.anew.Load()}, t != nil && t.ts != nil
+		return transcode.PictureCount{All: rd.pictures.Load(), Full: rd.fullOnes.Load(), Anew: rd.stopped.Load()}, t != nil && t.ts != nil
 	}
+}
+
+func (g *inputGrant) pairedReader(name string) *pairedReader {
+	n, _ := strconv.Atoi(name)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.paired[n]
 }
 
 func (s *Service) sessionGrant(ss *session) *inputGrant {

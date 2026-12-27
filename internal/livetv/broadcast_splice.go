@@ -180,7 +180,7 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			// Even an early change belongs to this splice, not to a new
 			// planner attempt. Keep the output clock and source grant alive.
 			failed = true
-			d.pictureBack = errors.Is(r.err, transcode.ErrPictureBack)
+			d.pictureBack = errors.As(r.err, &d.backAt)
 			d.cur.ch = nil
 			if d.cand != nil && d.cand.forSlowVideo && d.cand.held != nil && d.replayed(d.cand.held.frame) {
 				d.cand.held.frame.ReleaseVideo()
@@ -241,7 +241,7 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			d.lastCandidate = time.Now()
 			open := d.reopen
 			if d.pictureBack && d.reopenBack != nil {
-				open = d.reopenBack
+				open = func() (transcode.Decoder, error) { return d.reopenBack(d.backAt.At) }
 			}
 			if dec, err := open(); err == nil {
 				d.cand = startPump(d.life, dec)

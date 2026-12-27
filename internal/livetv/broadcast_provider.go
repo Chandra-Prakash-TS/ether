@@ -800,11 +800,12 @@ func (p *providerBroadcastPlanner) startDecoder(ctx context.Context, link *stead
 	if join != "" {
 		input += "?" + relayJoinQuery + "=" + join
 	}
+	input, picturesIn := p.s.pairedInput(link.ss, input)
 	p.mu.Lock()
 	_, aired := p.lastAired[link.src.ID]
 	p.mu.Unlock()
 	reserve := p.s.stabilityReserve(p.channel) > 0 || link.handoffPosition.valid
-	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, Channel: link.ss.info.Channel.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, PrimeLive: !aired && !reserve && spliceAt == nil, ReserveStart: reserve && join != "live" || spliceAt != nil, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode, LiveInputKey: link.decodeInputKey(), PicturesIn: p.s.picturesIn(link.ss)})
+	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, Channel: link.ss.info.Channel.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, PrimeLive: !aired && !reserve && spliceAt == nil, ReserveStart: reserve && join != "live" || spliceAt != nil, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode, LiveInputKey: link.decodeInputKey(), PicturesIn: picturesIn})
 }
 
 func (s *Service) steadyDecodeVideo(link *steadyLink) *core.StreamInfo {
@@ -818,13 +819,16 @@ func (s *Service) steadyDecodeVideo(link *steadyLink) *core.StreamInfo {
 func (p *providerBroadcastPlanner) wrap(ctx context.Context, src StreamSource, link *steadyLink, d transcode.Decoder, firstFrame time.Duration) *providerBroadcastDecoder {
 	c := p.channel
 	life, cancel := context.WithCancel(ctx)
-	var reopen, reopenBack func() (transcode.Decoder, error)
+	var reopen func() (transcode.Decoder, error)
+	var reopenBack func(int64) (transcode.Decoder, error)
 	var reopenSlow func(time.Duration) (transcode.Decoder, error)
 	var inputHealth func() UpstreamHealth
 	var provider servingProvider
 	if link != nil {
 		reopen = func() (transcode.Decoder, error) { return p.startDecoder(life, link, "live", nil) }
-		reopenBack = func() (transcode.Decoder, error) { return p.startDecoder(life, link, "back", nil) }
+		reopenBack = func(at int64) (transcode.Decoder, error) {
+			return p.startDecoder(life, link, "back&at="+strconv.FormatInt(at, 10), nil)
+		}
 		reopenSlow = func(at time.Duration) (transcode.Decoder, error) {
 			return p.startDecoder(life, link, "", &at)
 		}
@@ -1024,7 +1028,7 @@ type providerBroadcastDecoder struct {
 	// Stream-change splicing (broadcast_splice.go): reopen starts a decoder
 	// on the same input at its live edge; life bounds the frame pumps.
 	reopen         func() (transcode.Decoder, error)
-	reopenBack     func() (transcode.Decoder, error) // begins with the picture that came back
+	reopenBack     func(int64) (transcode.Decoder, error) // begins with the picture that came back
 	reopenSlow     func(time.Duration) (transcode.Decoder, error)
 	life           context.Context
 	cancel         context.CancelFunc
@@ -1040,6 +1044,7 @@ type providerBroadcastDecoder struct {
 	lastDecodedPTS time.Duration
 	stayedAway     bool // no other source to leave for while the picture is away
 	pictureBack    bool // the last decoder ended because pictures come in again
+	backAt         transcode.PictureBackError
 	decodedPairs   atomic.Int64
 	// Only the output clock samples decoding throughput.
 	inputHealth        func() UpstreamHealth

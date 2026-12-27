@@ -110,11 +110,10 @@ type StreamSourceStatus struct {
 type streamSourceHealth struct {
 	StreamSourceStatus
 	gone bool // the provider's last answer (streamGone)
-	// An input that stopped while it played (noteStop): since when it had played, when it
-	// stopped, and for how long that counts.
+	// An input that stopped while it played (noteStop): since when it had played, and when
+	// it stopped.
 	playingSince time.Time
 	stopped      time.Time
-	stopCounts   time.Duration
 }
 
 func validStreamURL(raw string) bool {
@@ -478,17 +477,13 @@ func (s *Service) autoDonorActive(donorID string) bool {
 // in the background, so without an end the input would never get its turn again.
 const sourceFailureCounts = 10 * time.Minute
 
-// sourceStopCountsMost is how long an input that stopped again and again is held back.
-const sourceStopCountsMost = 2 * time.Hour
-
 // sourceStopRecovers is how long it has to play on until its stop no longer counts.
 const sourceStopRecovers = 2 * time.Minute
 
 // noteStop notes that an input which was playing has stopped. It may open well at every
 // check and stop again after twenty seconds with every viewer, so a check that opens it
-// doesn't give its place back: only time does. Stopping again once that time is over doubles
-// it, until the input has played longer than it was held back for. What it does while it is
-// held back adds nothing: in one outage every input fails many times.
+// doesn't give its place back: it goes last for sourceFailureCounts. What it does meanwhile
+// adds nothing: in one outage every input fails many times.
 func (h *streamSourceHealth) noteStop(now time.Time, err error, played bool) {
 	switch {
 	case played:
@@ -499,20 +494,15 @@ func (h *streamSourceHealth) noteStop(now time.Time, err error, played bool) {
 			h.stopped = time.Time{} // it stumbled, and plays on
 		}
 	case err != nil && !h.playingSince.IsZero():
-		held, playedFor := h.stopCounts, now.Sub(h.playingSince)
 		h.playingSince = time.Time{}
-		if h.heldBack(now) {
-			return
+		if !h.heldBack(now) {
+			h.stopped = now
 		}
-		if playedFor > held {
-			held = 0
-		}
-		h.stopped, h.stopCounts = now, min(max(2*held, sourceFailureCounts), sourceStopCountsMost)
 	}
 }
 
 func (h *streamSourceHealth) heldBack(now time.Time) bool {
-	return !h.stopped.IsZero() && now.Sub(h.stopped) < h.stopCounts
+	return !h.stopped.IsZero() && now.Sub(h.stopped) < sourceFailureCounts
 }
 
 // sourceStopped reports whether an input is held back because it stopped (noteStop).

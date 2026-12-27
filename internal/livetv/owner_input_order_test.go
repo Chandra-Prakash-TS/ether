@@ -221,10 +221,10 @@ func TestAnInputThatStopsStepsBackForAWhile(t *testing.T) {
 	later(10 * time.Minute)
 	begins("once its time is over", first)
 	stops(20 * time.Second)
-	later(12 * time.Minute)
+	later(9 * time.Minute)
 	begins("after it stopped again", second)
-	later(10 * time.Minute)
-	begins("once twice that time is over", first)
+	later(2 * time.Minute)
+	begins("once its time is over again", first)
 
 	stops(5 * time.Hour)
 	later(time.Minute)

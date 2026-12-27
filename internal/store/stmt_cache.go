@@ -688,6 +688,7 @@ func (c *stmtConn) Close() error {
 		// even if this handle would normally be retired off the request path.
 		defer c.endTx()
 		if conn != nil {
+			defer c.pool.refillSoon()
 			return c.pool.closeAbandonedWriter(conn)
 		}
 		return nil

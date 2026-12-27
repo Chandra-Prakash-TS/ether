@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"slices"
 	"time"
 )
 
@@ -37,7 +36,7 @@ func KeepForSaves(ctx context.Context, db *sql.DB, within time.Duration) {
 func (p *sqliteConns) keepForSaves(ctx context.Context, within time.Duration) {
 	beside := func(count int) *sqliteConns {
 		conns := newSQLiteConns(p.open, p.gate, count)
-		conns.root = p
+		conns.root, conns.mu = p, p.mu
 		conns.suspendMmap.Store(p.suspendMmap.Load())
 		return conns
 	}
@@ -121,36 +120,24 @@ func pressed(ctx context.Context) bool {
 }
 
 // takeForSave gives the writer and a request that saves their connection: one of those kept
-// for them, an idle one of the pool, or the next of theirs that comes back. It returns nil
+// for them, an idle one of the pool, or the first of both that comes back. It returns nil
 // for everybody else. The checkout belongs to the pool that it was taken from.
+//
+// Nobody waits only for the kept ones. Two requests that each read from one and ask another
+// question would wait for each other, however many the pool has by then. In both lines a
+// save waits for nothing that it wouldn't wait for without the kept ones.
 func (c *stmtConn) takeForSave(ctx context.Context, writer bool) (*sqliteConn, error) {
 	saves := c.pool.saves.Load()
 	if saves == nil || !writer && !pressed(ctx) {
 		return nil, nil
 	}
-	own := saves.pressed
+	kept := saves.pressed
 	if writer {
-		own = saves.writer
+		kept = saves.writer
 	}
-	for _, p := range []*sqliteConns{own, c.pool} {
-		if conn := p.takeIdle(writer); conn != nil {
-			c.pool = p
-			return p.ready(ctx, conn)
-		}
+	conn, from, err := c.pool.takeAlso(ctx, writer, kept)
+	if err == nil {
+		c.pool = from
 	}
-	c.pool = own
-	return own.take(ctx, writer)
-}
-
-// takeIdle returns an idle connection, or nil.
-func (p *sqliteConns) takeIdle(writer bool) *sqliteConn {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.closed || len(p.idle) == 0 {
-		return nil
-	}
-	i := p.pick(writer)
-	conn := p.idle[i]
-	p.idle = slices.Delete(p.idle, i, i+1)
-	return conn
+	return conn, err
 }

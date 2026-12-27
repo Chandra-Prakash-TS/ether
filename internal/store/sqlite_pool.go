@@ -180,7 +180,7 @@ type sqliteConns struct {
 	gate        *writeGate
 	capacity    int
 	suspendMmap atomic.Bool
-	mu          sync.Mutex
+	mu          *sync.Mutex // one for the pool and those beside it: a save stands in two lines
 	// idle is the connections nobody holds, most recently used last. The
 	// last one is taken first, so a quiet pool keeps few connections warm.
 	idle []*sqliteConn
@@ -218,14 +218,49 @@ type connWaiter struct {
 	ready   chan *sqliteConn
 	served  atomic.Bool // it left the line, for those who don't hold sqliteConns.mu
 	opening bool        // one is being opened for it, so it needs no leave
-	out     bool        // it left the line. Guarded by sqliteConns.mu, as is err
-	err     error       // why that one could not be opened
+	saves   bool        // it goes before those who only read
+	// Guarded by sqliteConns.mu.
+	places []connPlace  // where it stands: in one line, or for a save in two
+	out    bool         // it left the line
+	from   *sqliteConns // whose connection, or leave, it got
+	err    error        // why that one could not be opened
 }
 
-// takeWaiter takes entry out of the line.
+type connPlace struct {
+	pool  *sqliteConns
+	entry *list.Element
+}
+
+// stand puts w in the line. The writer goes first, then what people press.
+func (p *sqliteConns) stand(w *connWaiter, writer bool) *list.Element {
+	var entry *list.Element
+	switch {
+	case writer:
+		entry = p.waiting.PushFront(w)
+	case w.saves:
+		next := p.waiting.Front()
+		for next != nil && next.Value.(*connWaiter).saves {
+			next = next.Next()
+		}
+		if next == nil {
+			entry = p.waiting.PushBack(w)
+		} else {
+			entry = p.waiting.InsertBefore(w, next)
+		}
+	default:
+		entry = p.waiting.PushBack(w)
+	}
+	w.places = append(w.places, connPlace{p, entry})
+	return entry
+}
+
+// takeWaiter takes entry out of the line, and out of the other that it stands in.
 func (p *sqliteConns) takeWaiter(entry *list.Element) *connWaiter {
-	w := p.waiting.Remove(entry).(*connWaiter)
-	w.out = true
+	w := entry.Value.(*connWaiter)
+	for _, place := range w.places {
+		place.pool.waiting.Remove(place.entry)
+	}
+	w.places, w.from, w.out = nil, p, true
 	w.served.Store(true)
 	return w
 }
@@ -235,15 +270,22 @@ var errSQLiteClosed = errors.New("sql: database is closed")
 
 func newSQLiteConns(open func(context.Context) (*sqliteConn, error), gate *writeGate, capacity int) *sqliteConns {
 	life, end := context.WithCancel(context.Background())
-	return &sqliteConns{open: open, gate: gate, capacity: max(capacity, 1), life: life, end: end}
+	return &sqliteConns{open: open, gate: gate, capacity: max(capacity, 1), mu: new(sync.Mutex), life: life, end: end}
 }
 
 // take returns a connection for the caller alone. A caller that has to wait
 // is served in arrival order, except the writer holding the gate's turn,
 // which goes first: the gate serves nobody else until that writer has run.
 func (p *sqliteConns) take(ctx context.Context, writer bool) (*sqliteConn, error) {
+	conn, _, err := p.takeAlso(ctx, writer, nil)
+	return conn, err
+}
+
+// takeAlso is take for a save, which gets one of kept as well (takeForSave), and says
+// which pool it is from.
+func (p *sqliteConns) takeAlso(ctx context.Context, writer bool, kept *sqliteConns) (*sqliteConn, *sqliteConns, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if writer {
 		ctx = withFirstInLine(ctx, always(true)) // everybody waits for it
@@ -251,38 +293,43 @@ func (p *sqliteConns) take(ctx context.Context, writer bool) (*sqliteConn, error
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
-		return nil, errSQLiteClosed
+		return nil, nil, errSQLiteClosed
 	}
-	if len(p.idle) > 0 {
-		i := p.pick(writer)
-		conn := p.idle[i]
-		p.idle = slices.Delete(p.idle, i, i+1)
-		p.openAheadLocked()
-		p.mu.Unlock()
-		return p.ready(ctx, conn)
+	if kept != nil && kept.live < kept.capacity {
+		kept.refillSoon()
+	}
+	for _, from := range [...]*sqliteConns{kept, p} {
+		if from != nil && len(from.idle) > 0 {
+			i := from.pick(writer)
+			conn := from.idle[i]
+			from.idle = slices.Delete(from.idle, i, i+1)
+			p.openAheadLocked()
+			p.mu.Unlock()
+			conn, err := from.ready(ctx, conn)
+			return conn, from, err
+		}
+	}
+	w := &connWaiter{ready: make(chan *sqliteConn, 1), saves: writer || kept != nil}
+	if kept != nil {
+		kept.stand(w, writer)
 	}
 	// One that was begun for somebody who has left serves this caller. On a slow disk one
 	// who tried again every second once left an opening behind each time, until those had
 	// every place and all read the schema at once.
 	if p.live < p.capacity && p.unclaimedLocked() <= 0 {
 		p.live++
-		if p.live > 1 {
-			return p.openBeside(ctx, writer)
+		if p.live > 1 || kept != nil {
+			return p.openBeside(ctx, w, writer)
 		}
 		p.mu.Unlock()
-		return p.openOne(ctx)
+		conn, err := p.openOne(ctx)
+		return conn, p, err
 	}
 	if firstInLine(ctx)() {
 		p.relying.Add(1)
 		defer p.relying.Add(-1)
 	}
-	w := &connWaiter{ready: make(chan *sqliteConn, 1)}
-	var entry *list.Element
-	if writer {
-		entry = p.waiting.PushFront(w)
-	} else {
-		entry = p.waiting.PushBack(w)
-	}
+	entry := p.stand(w, writer)
 	p.mu.Unlock()
 
 	start := time.Now()
@@ -297,7 +344,8 @@ func (p *sqliteConns) take(ctx context.Context, writer bool) (*sqliteConn, error
 	select {
 	case conn, ok := <-w.ready:
 		waited()
-		return p.served(ctx, conn, ok)
+		conn, err := w.from.served(ctx, conn, ok)
+		return conn, w.from, err
 	case <-ctx.Done():
 		waited()
 		p.mu.Lock()
@@ -307,15 +355,15 @@ func (p *sqliteConns) take(ctx context.Context, writer bool) (*sqliteConn, error
 			p.mu.Unlock()
 			switch {
 			case conn != nil:
-				_ = p.put(conn, true)
+				_ = w.from.put(conn, true)
 			case ok:
-				p.drop()
+				w.from.drop()
 			}
 		default:
 			p.takeWaiter(entry)
 			p.mu.Unlock()
 		}
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 }
 
@@ -337,18 +385,13 @@ func (p *sqliteConns) openingEnded(w *connWaiter) {
 	}
 }
 
-// openBeside opens a connection, and returns that one or another that comes back before
+// openBeside opens a connection for w, and returns that one or another that comes back before
 // it is open. A new one reads the schema first, some hundred pages one after the other:
 // seconds on a cold disk that others use, while a question takes milliseconds. The new
 // one then serves whoever is next. It is called with p.mu held and the new one counted.
-func (p *sqliteConns) openBeside(ctx context.Context, writer bool) (*sqliteConn, error) {
-	w := &connWaiter{ready: make(chan *sqliteConn, 1), opening: true}
-	var entry *list.Element
-	if writer {
-		entry = p.waiting.PushFront(w)
-	} else {
-		entry = p.waiting.PushBack(w)
-	}
+func (p *sqliteConns) openBeside(ctx context.Context, w *connWaiter, writer bool) (*sqliteConn, *sqliteConns, error) {
+	w.opening = true
+	entry := p.stand(w, writer)
 	// One that nobody waits for any more goes behind those of the other pools that
 	// somebody does: after a start a page opened a dozen here, and got its first answer
 	// from one that came back, while its next question stood behind them all.
@@ -365,23 +408,24 @@ func (p *sqliteConns) openBeside(ctx context.Context, writer bool) (*sqliteConn,
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			if w.err != nil {
-				return nil, w.err
+				return nil, nil, w.err
 			}
-			return nil, errSQLiteClosed
+			return nil, nil, errSQLiteClosed
 		}
-		return p.served(ctx, conn, ok)
+		conn, err := w.from.served(ctx, conn, ok)
+		return conn, w.from, err
 	case <-ctx.Done():
 		p.mu.Lock()
 		if !w.out {
 			p.takeWaiter(entry)
 			p.mu.Unlock()
-			return nil, ctx.Err()
+			return nil, nil, ctx.Err()
 		}
 		p.mu.Unlock()
 		if conn := <-w.ready; conn != nil {
-			_ = p.put(conn, true)
+			_ = w.from.put(conn, true)
 		}
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 }
 
@@ -493,7 +537,8 @@ func (p *sqliteConns) openOne(ctx context.Context) (*sqliteConn, error) {
 }
 
 // drop gives up a connection's place in the pool. A caller waiting for a
-// connection gets leave to open one in that place.
+// connection gets leave to open one in that place, but not of those kept for saves: whoever
+// waits for one stands in the pool's own line too, and refill opens it.
 func (p *sqliteConns) drop() {
 	p.mu.Lock()
 	p.dropLocked()
@@ -502,7 +547,7 @@ func (p *sqliteConns) drop() {
 
 func (p *sqliteConns) dropLocked() {
 	p.live--
-	if p.closed || p.live >= p.capacity {
+	if p.closed || p.root != nil || p.live >= p.capacity {
 		return
 	}
 	for front := p.waiting.Front(); front != nil; front = front.Next() {

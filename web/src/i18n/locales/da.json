@@ -10525,6 +10525,7 @@
   "m_14e062f3ce291a": "Erstatter børnesikring, afspilningsbegrænsninger og tilladte tidspunkter nedenfor.",
   "m_14e0dc48c02d56": "Hulu originaler",
   "m_14e0e75235b4d7": "Alle kanaler",
+  "m_14e1550fd79a4e": "Lever testfiler",
   "m_14e156790061c9": "Tom eller 0 = automatisk (standard {seconds}s).",
   "m_14e2e582e75dd4": "Downloadgrænsens mængde",
   "m_14e3400461a2ba": "Starter en katalogsynkronisering nu og viser, hvor mange titler den har tjekket. Der kan kun køre én synkronisering ad gangen, og den kræver en TMDB-nøgle.",

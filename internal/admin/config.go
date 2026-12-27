@@ -172,6 +172,13 @@ func (h *Handler) trySaveConfig(counts *ProfileCounts, prepare func(config.Confi
 			next.Personalize.HomeNetworkCollections = prev.Personalize.HomeNetworkCollections
 		}
 		next.ArrIntegrations = prev.ArrIntegrations // Saved only through the integrations API.
+		if slices.Equal(sections, []string{"spike"}) && !prev.Spike.Enabled {
+			// Whoever adds a test file wants it served. They can turn the switch off after that.
+			added := func(file string) bool {
+				return strings.TrimSpace(file) != "" && !slices.Contains(prev.Spike.LocalFiles, file)
+			}
+			next.Spike.Enabled = next.Spike.Enabled || slices.ContainsFunc(next.Spike.LocalFiles, added)
+		}
 		nameErrs, err := counts.Settle(&next, prev)
 		if err != nil {
 			return err

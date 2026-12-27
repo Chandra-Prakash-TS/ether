@@ -10991,6 +10991,7 @@
   "m_14e062f3ce291a": "Zastępuje kontrolę rodzicielską, ograniczenia odtwarzania i dozwolone godziny poniżej.",
   "m_14e0dc48c02d56": "Oryginały Hulu",
   "m_14e0e75235b4d7": "Wszystkie kanały",
+  "m_14e1550fd79a4e": "Udostępniaj pliki testowe",
   "m_14e156790061c9": "Puste lub 0 = automatycznie (domyślnie {seconds}s).",
   "m_14e2e582e75dd4": "Wartość limitu pobierania",
   "m_14e3400461a2ba": "Uruchamia synchronizację katalogu od razu i pokazuje liczbę sprawdzonych tytułów. Może trwać tylko jedna synchronizacja naraz. Wymaga klucza TMDB.",

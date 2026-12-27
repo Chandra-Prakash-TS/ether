@@ -129,11 +129,14 @@ func (a *App) buildIntegrations(ctx context.Context, cfg config.Config) error {
 	}
 	a.frontendClients = newFrontendClients(a.db, a.log.With("component", "frontend-clients"), nil)
 	a.closers = append(a.closers, a.frontendClients.Close)
+	// The test files are the whole library while they are served. A list that was left
+	// there with the switch off must not take its place; one from the environment has no
+	// switch, and counts for itself.
 	_, envFilesSet, testFilesErr := config.EnvSpikeLocalFiles()
 	if len(cfg.Spike.LocalFiles) == 0 && cfg.Spike.Enabled && !envFilesSet {
 		a.log.Warn("No test files were added. Ether will start with its usual library.")
 	}
-	if len(cfg.Spike.LocalFiles) > 0 {
+	if len(cfg.Spike.LocalFiles) > 0 && (cfg.Spike.Enabled || envFilesSet) {
 		a.spikeLibrary, testFilesErr = spike.New(ctx, a.cfg.Read, spike.Options{Logger: a.log.With("component", "spike")})
 	}
 	a.optionalStartup(ctx, "test-files", "Test files", testFilesErr)

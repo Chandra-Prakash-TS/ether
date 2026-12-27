@@ -10532,6 +10532,7 @@
   "m_14e062f3ce291a": "Replaces the parental controls, playback restrictions and allowed times below.",
   "m_14e0dc48c02d56": "Hulu Originals",
   "m_14e0e75235b4d7": "Every channel",
+  "m_14e1550fd79a4e": "Serve test files",
   "m_14e156790061c9": "Blank or 0 = automatic (default {seconds}s).",
   "m_14e2e582e75dd4": "Download limit amount",
   "m_14e3400461a2ba": "Starts a catalogue sync now instead of waiting for the next scheduled one, and shows how many titles it has checked. Only one sync can run at a time, and it needs a TMDB key.",

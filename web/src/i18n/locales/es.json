@@ -10757,6 +10757,7 @@
   "m_14e062f3ce291a": "Reemplaza el control parental, las restricciones de reproducción y los horarios permitidos de abajo.",
   "m_14e0dc48c02d56": "Originales de Hulu",
   "m_14e0e75235b4d7": "Todos los canales",
+  "m_14e1550fd79a4e": "Servir archivos de prueba",
   "m_14e156790061c9": "Vacío o 0 = automático (predeterminado {seconds}s).",
   "m_14e2e582e75dd4": "Cantidad del límite de descargas",
   "m_14e3400461a2ba": "Inicia el cotejo del catálogo de inmediato y muestra cuántos títulos ha revisado. Solo puede haber una sincronización activa. Hace falta una clave de TMDB.",

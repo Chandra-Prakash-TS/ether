@@ -10757,6 +10757,7 @@
   "m_14e062f3ce291a": "Remplace le contrôle parental, les restrictions de lecture et les plages autorisées ci-dessous.",
   "m_14e0dc48c02d56": "Hulu Originaux",
   "m_14e0e75235b4d7": "Toutes les chaînes",
+  "m_14e1550fd79a4e": "Servir des fichiers de test",
   "m_14e156790061c9": "Vide ou 0 = automatique (par défaut {seconds}s).",
   "m_14e2e582e75dd4": "Montant de la limite de téléchargement",
   "m_14e3400461a2ba": "Lance une synchronisation du catalogue sans attendre le prochain créneau et indique combien de titres ont été vérifiés. Une seule synchronisation peut fonctionner à la fois. Une clé TMDB est nécessaire.",

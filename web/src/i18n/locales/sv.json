@@ -10525,6 +10525,7 @@
   "m_14e062f3ce291a": "Ersätter föräldrakontrollen, uppspelningsbegränsningarna och tillåtna tider nedan.",
   "m_14e0dc48c02d56": "Hulu Originals",
   "m_14e0e75235b4d7": "Alla kanaler",
+  "m_14e1550fd79a4e": "Servera testfiler",
   "m_14e156790061c9": "Tom eller 0 = automatisk (standard {seconds}s).",
   "m_14e2e582e75dd4": "Mängd för nedladdningsgräns",
   "m_14e3400461a2ba": "Startar en katalogsynkronisering direkt och visar hur många titlar som har kontrollerats. Bara en synkronisering kan köras åt gången. En TMDB-nyckel krävs.",

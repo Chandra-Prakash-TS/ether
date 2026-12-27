@@ -445,97 +445,121 @@ func TestAReconnectWithoutPictures(t *testing.T) {
 	}
 }
 
-// What the channel sent long ago, and text with times of its own, don't move the
-// timeline at a reconnect: past half a wrap, 13 hours, an old time looks like
-// the future.
-func TestAReconnectForgetsOldTimes(t *testing.T) {
+// Where a new connection goes on is decided by the picture, and by the sound that
+// ran beside it once the picture has stopped. A stream that ended long ago
+// doesn't move the timeline (past half a wrap, 13 hours, its time looks like the
+// future), nor does one with a clock of its own, and each is heard afterwards.
+func TestAReconnectGoesOnWithTheChannelsOwnTime(t *testing.T) {
 	const hour = 3600 * int64(tsClockHz)
+	sound, private, subtitle := []byte{0x0f, 0xe1, 0x02, 0xf0, 0}, []byte{0x06, 0xe1, 0x02, 0xf0, 0}, []byte{0x06, 0xe1, 0x02, 0xf0, 2, 0x59, 0}
 	for _, tc := range []struct {
-		name    string
-		stream  []byte // the program's third stream
-		at      int64  // its time beside the channel's
-		picture bool   // the picture itself is that old, sound goes on alone
+		name   string
+		stream []byte // the program's third stream
+		at     int64  // its times beside the channel's
+		ended  bool   // it is sent at the beginning only
+		jump   int64  // of the sound's own times after the picture has stopped
+		beside bool   // it comes with the picture's own times and stops with it
 	}{
-		{name: "a sound that ended an hour ago", stream: []byte{0x0f, 0xe1, 0x02, 0xf0, 0}, at: -hour},
-		{name: "a sound that ended 14 hours ago", stream: []byte{0x0f, 0xe1, 0x02, 0xf0, 0}, at: -14 * hour},
-		{name: "a sound that ended 26 hours ago", stream: []byte{0x0f, 0xe1, 0x02, 0xf0, 0}, at: -26 * hour},
-		{name: "subtitles five seconds ahead", stream: []byte{0x06, 0xe1, 0x02, 0xf0, 2, 0x59, 0}, at: 5 * tsClockHz},
-		{name: "a picture that ended 14 hours ago", stream: []byte{0x0f, 0xe1, 0x02, 0xf0, 0}, at: -hour, picture: true},
+		{name: "a sound that ended an hour ago", stream: sound, at: -hour, ended: true},
+		{name: "a sound that ended 14 hours ago", stream: sound, at: -14 * hour, ended: true},
+		{name: "a sound that ended 26 hours ago", stream: sound, at: -26 * hour, ended: true},
+		{name: "a picture that ended 14 hours ago", stream: sound, ended: true, jump: 14 * hour},
+		{name: "subtitles five seconds ahead", stream: subtitle, at: 5 * tsClockHz},
+		{name: "private data that stops with the picture", stream: private, beside: true},
+		{name: "private data five seconds ahead", stream: private, at: 5 * tsClockHz},
+		{name: "private data an hour ahead", stream: private, at: hour},
+		{name: "a second sound five seconds ahead", stream: sound, at: 5 * tsClockHz},
+		{name: "a second sound an hour ahead", stream: sound, at: hour},
+		{name: "a second sound an hour behind", stream: sound, at: -hour},
+		{name: "a second sound six hours ahead", stream: sound, at: 6 * hour},
 	} {
-		for _, soundOnly := range []bool{false, true} {
-			t.Run(tc.name+map[bool]string{false: ", with pictures", true: ", sound alone"}[soundOnly], func(t *testing.T) {
-				psi := func(g *tsGen) []byte {
-					pmt := psiSection(2, append([]byte{0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0, 0x1b, 0xe1, 0, 0xf0, 0, 0x0f, 0xe1, 1, 0xf0, 0}, tc.stream...))
-					return append(without(g.psi(), 0x1000), g.pkt(0x1000, true, nil, pmt)...)
-				}
-				third := func(g *tsGen, dts int64) []byte {
-					dts = (dts%tsWrap + tsWrap) % tsWrap
-					return g.pkt(0x102, true, nil, append(pesHeader(0xbd, dts, dts), 1, 2, 3))
-				}
-				g := &tsGen{cc: map[int]byte{}, dts: 90000, gop: 1 << 30, frame: 1}
+		for variant := range 8 {
+			stopped, soundOnly, first := variant&1 != 0, variant&2 != 0, variant&4 != 0
+			if (tc.jump != 0 || tc.beside) && !stopped {
+				continue
+			}
+			name := tc.name
+			if stopped {
+				name += ", the picture had stopped"
+			}
+			if soundOnly {
+				name += ", sound alone afterwards"
+			}
+			if first {
+				name += ", sent first"
+			}
+			t.Run(name, func(t *testing.T) {
 				c := newClockedFeed()
-				c.feed(psi(g), 0)
-				g.frame = 0
-				key := func(g *tsGen) []byte { // next, with this program
-					b := g.next()
-					return append(psi(g), without(without(b, 0), 0x1000)...)
+				offset := tc.at
+				send := func(g *tsGen, i int, picture, third bool) {
+					var b []byte
+					at := ((g.dts+offset)%tsWrap + tsWrap) % tsWrap
+					if picture {
+						b = without(without(g.next(), 0), 0x1000)
+					} else {
+						b = g.sound(1)
+					}
+					if third {
+						other := g.pkt(0x102, true, nil, append(pesHeader(0xbd, at, at), 1, 2, 3))
+						if first {
+							b = append(other, b...)
+						} else {
+							b = append(b, other...)
+						}
+					}
+					if i%25 == 0 {
+						pmt := psiSection(2, append([]byte{0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0, 0x1b, 0xe1, 0, 0xf0, 0, 0x0f, 0xe1, 1, 0xf0, 0}, tc.stream...))
+						b = append(append(without(g.psi(), 0x1000), g.pkt(0x1000, true, nil, pmt)...), b...)
+					}
+					c.feed(b, 40*time.Millisecond)
 				}
-				c.feed(append(key(g), third(g, g.dts+tc.at)...), 40*time.Millisecond)
-				for range 50 {
-					c.feed(g.next(), 40*time.Millisecond)
+				g := &tsGen{cc: map[int]byte{}, dts: 2 * hour, gop: 25}
+				if tc.beside {
+					g.audioLead = 9000
 				}
-				if tc.picture {
-					g.dts += 14 * hour
+				for i := range 350 {
+					send(g, i, true, !tc.ended || i < 25)
 				}
-				for range 50 {
-					c.feed(g.sound(1), 40*time.Millisecond)
+				if stopped {
+					alone := 300
+					if tc.beside {
+						alone, g.dts = 75, g.dts+g.audioLead
+					}
+					g.dts += tc.jump
+					for i := range alone {
+						send(g, i, false, !tc.ended && !tc.beside)
+					}
 				}
-				if tc.at > 0 {
-					c.feed(third(g, g.dts+tc.at), 0)
-				}
-				last := int64(-1)
+				last := map[int]int64{}
 				for _, p := range scanOut(t, c.out) {
-					if p.pid == 0x101 && p.hasTS {
-						last = p.dts
+					if p.hasTS {
+						last[p.pid] = p.dts
 					}
 				}
 				c.s.reconnect(false)
 				was := len(c.out)
 				n := &tsGen{cc: map[int]byte{}, dts: 7 * hour, gop: 25}
-				for i := range 100 {
-					var b []byte
-					switch {
-					case i%25 == 0 && soundOnly:
-						b = append(psi(n), n.sound(1)...)
-					case i%25 == 0:
-						b = key(n)
-					case soundOnly:
-						b = n.sound(1)
-					default:
-						b = n.next()
-					}
-					if i > 50 && tc.at < 0 {
-						b = append(b, third(n, n.dts)...)
-					}
-					c.feed(b, 40*time.Millisecond)
+				if tc.ended {
+					offset = 0 // it is back, and beside the others
 				}
-				heard, again := false, 0
+				for i := range 150 {
+					send(n, i, !soundOnly, true)
+				}
+				heard := map[int]int{}
 				for _, p := range scanOut(t, c.out[was:]) {
-					if p.pid == 0x101 && p.hasTS && !heard {
-						heard = true
-						if gap := (p.dts - last + tsWrap) % tsWrap; gap > 3*3600 {
-							t.Errorf("the sound goes on %.1f s after the store's last", float64(gap)/tsClockHz)
-						}
+					if !p.hasTS {
+						continue
 					}
-					if p.pid == 0x102 && p.hasTS {
-						again++
+					if heard[p.pid]++; heard[p.pid] > 1 {
+						continue
+					}
+					gap := (p.dts - last[p.pid] + tsWrap) % tsWrap
+					if p.pid == 0x101 && (gap == 0 || gap > 5*3600) || p.pid == 0x100 && !stopped && gap != 3600 {
+						t.Errorf("%#x goes on %.2f s after the last it had", p.pid, float64((gap+tsWrap/2)%tsWrap-tsWrap/2)/tsClockHz)
 					}
 				}
-				if !heard {
-					t.Error("no sound after the reconnect")
-				}
-				if tc.at < 0 && again < 40 {
-					t.Errorf("the stream that came back was heard %d times", again)
+				if heard[0x101] < 100 || heard[0x102] < 100 || !soundOnly && heard[0x100] < 140 {
+					t.Errorf("packets with a time after the reconnect: %v", heard)
 				}
 			})
 		}

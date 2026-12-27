@@ -52,9 +52,9 @@ const (
 	// tsNoPicture is how long a new connection may go on without the start of a
 	// picture before it is entered with its sound.
 	tsNoPicture = time.Second
-	// tsNearby is how far a time may be from the newest sound or picture and
-	// still say something about the stream. Half a wrap away, past is future.
-	tsNearby     = 10 * tsClockHz
+	// tsEnded is how long a stream is silent while others arrive before a
+	// reconnect forgets its times. Half a wrap away, past is future.
+	tsEnded      = 10 * time.Second
 	tsSeekLimit  = 24 << 20      // give up waiting for a keyframe after this much
 	tsPCRMaxStep = 2 * tsClockHz // a larger PCR step is a discontinuity, not playtime
 	// tsSameClock is how close two connections' clocks must be to count as
@@ -100,7 +100,7 @@ type tsSplicer struct {
 	pmtPID, pcrPID, videoPID int
 	videoType                byte
 	pesPIDs                  map[int]bool
-	textPIDs                 map[int]bool // of those, neither sound nor picture
+	soundPIDs                map[int]bool // of those, by their type
 	pat, pmt                 [][]byte     // latest PAT/PMT section packets
 	patSection, pmtSection   tsSection
 	pmtSig                   string // version and streams of the current PMT
@@ -115,21 +115,22 @@ type tsSplicer struct {
 	// a starving reader gets the first keyframe at once instead.
 	dedupe    bool
 	seekBytes int
-	noPicture time.Duration // how long the new connection has started none
-	named     bool          // it has sent something of the program it names
-	waitKey   bool          // entered with the sound: the picture joins at a keyframe
-	tsOff     int64         // added to PCR/PTS/DTS in this epoch (mod 2^33)
-	ccOff     map[int]byte  // per-PID continuity adjustment in this epoch
-	lastCC    map[int]byte  // last continuity counter committed per PID
-	guard     map[int]int64 // per-PID floor a PES must reach after a splice
-	dropPES   map[int]bool  // dropping the rest of a PES that failed the guard
-	lastDTS   map[int]int64 // last committed PES DTS (or PTS) per PID, output timeline
-	lastStep  map[int]int64 // last positive DTS step per PID
-	newest    int64         // DTS of the last committed sound or picture, output timeline; -1 none
-	behind    int64         // where the timeline goes on after a reconnect, from sound and picture; -1 none
-	maxPTS    int64         // highest committed video PTS, output timeline; -1 none
-	rebasePTS bool          // first video PTS committed after a splice starts a new high-water mark
-	frameDur  int64         // estimated video frame duration, 90 kHz
+	noPicture time.Duration     // how long the new connection has started none
+	named     bool              // it has sent something of the program it names
+	waitKey   bool              // entered with the sound: the picture joins at a keyframe
+	tsOff     int64             // added to PCR/PTS/DTS in this epoch (mod 2^33)
+	ccOff     map[int]byte      // per-PID continuity adjustment in this epoch
+	lastCC    map[int]byte      // last continuity counter committed per PID
+	guard     map[int]int64     // per-PID floor a PES must reach after a splice
+	dropPES   map[int]bool      // dropping the rest of a PES that failed the guard
+	lastDTS   map[int]int64     // last committed PES DTS (or PTS) per PID, output timeline
+	lastStep  map[int]int64     // last positive DTS step per PID
+	heard     map[int]time.Time // when the last PES with a time came, per PID
+	clockPID  int               // the sound that ran beside the last picture, by its times
+	behind    int64             // where that sound goes on after a reconnect, output timeline; -1 none
+	maxPTS    int64             // highest committed video PTS, output timeline; -1 none
+	rebasePTS bool              // first video PTS committed after a splice starts a new high-water mark
+	frameDur  int64             // estimated video frame duration, 90 kHz
 	// The last committed video PES as the provider sent it: its original
 	// DTS and a fingerprint of its first packet, to recognise a re-sent copy.
 	lastOrig     int64
@@ -161,7 +162,7 @@ type tsSplicer struct {
 func newTSSplicer() *tsSplicer {
 	return &tsSplicer{pmtPID: tsNoPID, pcrPID: tsNoPID, videoPID: tsNoPID, pesPIDs: map[int]bool{},
 		ccOff: map[int]byte{}, lastCC: map[int]byte{}, guard: map[int]int64{}, dropPES: map[int]bool{},
-		lastDTS: map[int]int64{}, lastStep: map[int]int64{}, newest: -1, behind: -1, maxPTS: -1, lastPCR: -1, lastPAT: -1, frameDur: 3600,
+		lastDTS: map[int]int64{}, lastStep: map[int]int64{}, heard: map[int]time.Time{}, clockPID: tsNoPID, behind: -1, maxPTS: -1, lastPCR: -1, lastPAT: -1, frameDur: 3600,
 		inputCC: map[int]byte{}, lastKey: -1, prevVideo: tsNoPID}
 }
 
@@ -208,30 +209,47 @@ func (s *tsSplicer) reconnect(dedupe bool) {
 	s.lastKey = -1
 }
 
-// forgetOld drops the times that are far from the store's newest, and notes where
-// the timeline goes on. Text has times of its own.
+// forgetOld drops the times of streams that have ended, and notes where the sound
+// goes on. That is the one that ran beside the picture: another may have a clock
+// of its own, and never decides.
 func (s *tsSplicer) forgetOld() {
+	ended := func(p int) bool { return s.fedAt.Sub(s.heard[p]) > tsEnded }
+	ref := s.clockPID
+	if _, ok := s.lastDTS[ref]; !ok || ended(ref) {
+		for p := range s.soundPIDs {
+			if _, ok := s.lastDTS[p]; ok && !ended(p) && s.heard[p].After(s.heard[ref]) {
+				ref = p
+			}
+		}
+	}
 	s.behind = -1
-	if s.newest < 0 {
-		return
+	last, ok := s.lastDTS[ref]
+	if ok {
+		s.behind = (last + s.stepOf(ref)) % tsWrap
 	}
-	far := func(v int64) bool {
-		d := (v - s.newest + tsWrap) % tsWrap
-		return min(d, tsWrap-d) > tsNearby
-	}
-	for p, last := range s.lastDTS {
-		if far(last) {
-			delete(s.lastDTS, p)
-			delete(s.lastStep, p)
-			continue
-		}
-		if end := (last + s.stepOf(p)) % tsWrap; !s.textPIDs[p] && (s.behind < 0 || (end-s.behind+tsWrap)%tsWrap < tsWrap/2) {
-			s.behind = end
-		}
-	}
-	if s.haveOrig && far((s.lastOrig+s.lastVideoOff)%tsWrap) {
+	if ok && s.haveOrig && ended(s.lastVideo) && s.heard[ref].After(s.heard[s.lastVideo]) {
 		s.haveOrig, s.maxPTS = false, -1
 	}
+	for p := range s.lastDTS {
+		if ended(p) && p != ref && (p != s.lastVideo || !s.haveOrig) {
+			delete(s.lastDTS, p)
+			delete(s.lastStep, p)
+		}
+	}
+}
+
+// besidePicture is the sound whose times are the nearest to a picture's.
+func (s *tsSplicer) besidePicture(at int64) int {
+	best, nearest := s.clockPID, tsWrap
+	for p := range s.soundPIDs {
+		if last, ok := s.lastDTS[p]; ok {
+			d := (last - at + tsWrap) % tsWrap
+			if d = min(d, tsWrap-d); d < nearest {
+				best, nearest = p, d
+			}
+		}
+	}
+	return best
 }
 
 // arrive tells when the bytes of the next feed came.
@@ -429,7 +447,7 @@ func (s *tsSplicer) packet(in []byte, queue func([]byte, bool)) {
 		s.seeking, s.tsOff = false, 0
 		// Raw timestamps may start a different timeline. A later splice can
 		// only anchor against timestamps committed from here on.
-		s.maxPTS, s.haveOrig, s.newest, s.behind = -1, false, -1, -1
+		s.maxPTS, s.haveOrig, s.clockPID, s.behind = -1, false, tsNoPID, -1
 		clear(s.lastDTS)
 		clear(s.lastStep)
 		clear(s.guard)
@@ -507,6 +525,9 @@ func (s *tsSplicer) seek(pkt []byte, pl, id int, pusi, key bool, queue func([]by
 		}
 	}
 	sound := s.pat != nil && s.pmt != nil && id != s.videoPID && s.noPicture >= tsNoPicture && startsMedia(pkt, pl)
+	if sound && id != s.clockPID && (s.soundPIDs[s.clockPID] || len(s.soundPIDs) > 0 && !s.soundPIDs[id]) {
+		sound = s.noPicture >= 2*tsNoPicture // rather the sound it goes on behind
+	}
 	if !ready && !sound || !s.pesPIDs[id] {
 		return false
 	}
@@ -643,7 +664,7 @@ func (s *tsSplicer) parsePMT(b []byte) bool {
 		return false
 	}
 	video, vtype := tsNoPID, byte(0)
-	pes, text := map[int]bool{}, map[int]bool{}
+	pes, sound := map[int]bool{}, map[int]bool{}
 	for i := start; i < len(b); {
 		if len(b)-i < 5 {
 			return false
@@ -656,8 +677,8 @@ func (s *tsSplicer) parsePMT(b []byte) bool {
 			return false
 		}
 		pes[ep] = true
-		if tsTextType(st, b[i+5:next]) {
-			text[ep] = true
+		if tsSoundType(st, b[i+5:next]) {
+			sound[ep] = true
 		}
 		if video == tsNoPID && tsVideoType(st) {
 			video, vtype = ep, st
@@ -665,7 +686,7 @@ func (s *tsSplicer) parsePMT(b []byte) bool {
 		i = next
 	}
 	s.pcrPID = int(b[8]&0x1f)<<8 | int(b[9])
-	s.pesPIDs, s.textPIDs = pes, text
+	s.pesPIDs, s.soundPIDs = pes, sound
 	s.videoPID, s.videoType = video, vtype
 	// A changed program (codec, PIDs, version) starts a new format.
 	if sig := string(b[5:6]) + string(b[start:]); sig != s.pmtSig {
@@ -689,18 +710,22 @@ func tsDescriptors(b []byte) bool {
 	return true
 }
 
-// tsTextType reports a stream that is neither sound nor picture: private data
-// with a teletext or subtitle descriptor, sections, metadata, splice points,
-// Blu-ray subtitles.
-func tsTextType(t byte, descriptors []byte) bool {
+// tsSoundType reports sound: by its type, or private data that a descriptor
+// marks as AC-3, E-AC-3, DTS, AAC or Opus.
+func tsSoundType(t byte, descriptors []byte) bool {
 	switch t {
-	case 0x05, 0x15, 0x86, 0x90, 0x92:
+	case 0x03, 0x04, 0x0f, 0x11, 0x1c, 0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x87, 0x8a, 0xc1, 0xc2:
 		return true
 	case 0x06:
 		for d := descriptors; len(d) >= 2; d = d[2+int(d[1]):] {
 			switch d[0] {
-			case 0x45, 0x46, 0x56, 0x59:
+			case 0x6a, 0x7a, 0x7b, 0x7c, 0x7f:
 				return true
+			case 0x05: // registration
+				switch string(d[2 : 2+int(d[1])]) {
+				case "AC-3", "EAC3", "Opus", "DTS1", "DTS2", "DTS3":
+					return true
+				}
 			}
 		}
 	}
@@ -960,10 +985,12 @@ func (s *tsSplicer) observe(pkt []byte, video bool) {
 		}
 	}
 	s.lastDTS[id] = v
-	if video || !s.textPIDs[id] {
-		s.newest = v
+	s.heard[id] = s.fedAt
+	if s.soundPIDs[id] && !s.soundPIDs[s.clockPID] {
+		s.clockPID = id // the first, or the program doesn't name the other any more
 	}
 	if video {
+		s.clockPID = s.besidePicture(v)
 		p := readTS(pkt[pts:])
 		if s.rebasePTS || !s.haveOrig || id != s.lastVideo || (p-s.maxPTS+tsWrap)%tsWrap < tsWrap/2 {
 			s.maxPTS = p

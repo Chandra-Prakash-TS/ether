@@ -207,7 +207,7 @@ func TestLiveTVFailsOverToServerAndBackWithOneOwner(t *testing.T) {
 	}
 	server.cluster = &stubMembership{Cluster: server.cluster, nodes: nodes}
 	worker.cluster = &stubMembership{Cluster: worker.cluster, nodes: nodes}
-	serverPlacer, workerPlacer := &liveTVPlacer{a: server}, &liveTVPlacer{a: worker}
+	serverPlacer, workerPlacer := newLiveTVPlacer(server), newLiveTVPlacer(worker)
 	t.Cleanup(serverPlacer.release)
 	t.Cleanup(workerPlacer.release)
 
@@ -292,7 +292,7 @@ func TestDrainingLiveTVNodeHandsOverOnceIdle(t *testing.T) {
 	}
 	server.cluster = &stubMembership{Cluster: server.cluster, nodes: nodes}
 	worker.cluster = &stubMembership{Cluster: worker.cluster, nodes: nodes}
-	serverPlacer, workerPlacer := &liveTVPlacer{a: server}, &liveTVPlacer{a: worker}
+	serverPlacer, workerPlacer := newLiveTVPlacer(server), newLiveTVPlacer(worker)
 	t.Cleanup(serverPlacer.release)
 	t.Cleanup(workerPlacer.release)
 

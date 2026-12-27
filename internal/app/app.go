@@ -485,6 +485,7 @@ type App struct {
 	// node is not a live placement candidate. liveTVLockWait: Live TV is
 	// wanted here but another node still holds the placement lock.
 	liveTVStandIn      atomic.Bool
+	liveTVAlone        atomic.Bool // no other live node could serve Live TV, as last seen
 	liveTVLockWait     atomic.Bool
 	liveTVActivityAt   atomic.Int64
 	liveTVRequests     atomic.Pointer[lifecycle.Group]

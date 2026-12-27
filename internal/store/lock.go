@@ -83,7 +83,6 @@ const (
 	lockForWork lockUse = iota
 	lockForPerson
 	lockForHome
-	lockForWorker // the node's worker lease has a pool of its own
 )
 
 // Nothing asks for a second place for work while it holds one: three that did could wait
@@ -176,11 +175,70 @@ func SessionLocked(ctx context.Context, db *sql.DB, keys []string) (held bool, e
 // TryWorkerSessionLock reserves the node's long-lived worker lease without
 // using a slot reserved for short-lived session locks. It uses the same
 // PostgreSQL advisory lock namespace as the other session lock methods.
-func TryWorkerSessionLock(ctx context.Context, db *sql.DB, key string, shared bool) (func(), bool, error) {
+func TryWorkerSessionLock(ctx context.Context, db *sql.DB, key string, shared bool) (*WorkerLock, bool, error) {
+	if db == nil || DialectOf(db) != Postgres {
+		return &WorkerLock{}, true, nil
+	}
 	if pools, ok := postgresWorkers.Load(db); ok {
 		db = pools.(postgresWorkPools).workerLock
 	}
-	return sessionLock(ctx, db, key, shared, lockForWorker)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	take, release := `SELECT pg_try_advisory_lock(CAST(? AS BIGINT))`, `SELECT pg_advisory_unlock(CAST(? AS BIGINT))`
+	if shared {
+		take, release = `SELECT pg_try_advisory_lock_shared(CAST(? AS BIGINT))`, `SELECT pg_advisory_unlock_shared(CAST(? AS BIGINT))`
+	}
+	l := &WorkerLock{conn: conn, release: release, id: lockHash(key), ctx: context.WithoutCancel(ctx)}
+	var acquired bool
+	if err := conn.QueryRowContext(ctx, take, l.id).Scan(&acquired); err != nil {
+		l.drop() // the server may have taken it all the same
+		return nil, false, err
+	}
+	if !acquired {
+		_ = conn.Close()
+		return nil, false, nil
+	}
+	return l, true, nil
+}
+
+// WorkerLock is a worker lease that is held. PostgreSQL ends it together with
+// the session it was taken in, and doesn't tell: a holder asks with Held.
+type WorkerLock struct {
+	conn    *sql.Conn // nil on SQLite, where there is one node
+	release string
+	id      int64
+	ctx     context.Context // for the accounting of the release
+}
+
+// Held reports whether PostgreSQL still has the session of the lock.
+func (l *WorkerLock) Held(ctx context.Context) bool {
+	if l.conn == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return l.conn.PingContext(ctx) == nil
+}
+
+func (l *WorkerLock) Release() {
+	if l.conn == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(l.ctx, 5*time.Second)
+	defer cancel()
+	if _, err := l.conn.ExecContext(ctx, l.release, l.id); err != nil {
+		l.drop()
+		return
+	}
+	_ = l.conn.Close()
+}
+
+// drop ends the session, and with it the lock.
+func (l *WorkerLock) drop() {
+	_ = l.conn.Raw(func(any) error { return driver.ErrBadConn })
+	_ = l.conn.Close()
 }
 
 // LockConn is a connection to hold a lock on that work behind the scenes takes by itself,

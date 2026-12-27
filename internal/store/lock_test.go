@@ -160,7 +160,7 @@ func TestPostgresWorkerLeaseLeavesShortLockPoolAvailable(t *testing.T) {
 	if err != nil || !acquired {
 		t.Fatalf("worker lease: acquired=%v, err=%v", acquired, err)
 	}
-	t.Cleanup(long)
+	t.Cleanup(long.Release)
 	var short []func()
 	for i := range lockPlacesWork {
 		u, acquired, err := TrySessionLock(ctx, db, schema+":short:"+strconv.Itoa(i))

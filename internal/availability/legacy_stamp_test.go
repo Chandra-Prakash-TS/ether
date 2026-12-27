@@ -122,8 +122,8 @@ VALUES(?,1,'s','g','{}','','','usenet',1,1,?,'verified')`, id, policy)
 			do(`UPDATE availability_home_policy_aliases SET previous_policy='0.4.2'`)
 			current := s.discoverySnapshot().policy
 			// One that is broken off goes on after the next start.
-			if n, err := s.carryPiece(ctx, stamp, current, false); err != nil || n != stampPiece {
-				t.Fatalf("a piece of %d, %v", n, err)
+			if _, n, more, err := s.carryPiece(ctx, stamp, current, copyKey{}, false); err != nil || n != stampPiece || !more {
+				t.Fatalf("a piece of %d, more: %v, %v", n, more, err)
 			}
 			s = start()
 			carry(s)

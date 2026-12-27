@@ -2,6 +2,8 @@ package availability
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strings"
 	"time"
 
@@ -45,21 +47,20 @@ func (s *Service) carryStamps(ctx context.Context) (bool, error) {
 ON CONFLICT(current_policy) DO UPDATE SET previous_policy=excluded.previous_policy`, current, previous); err != nil {
 		return false, err
 	}
-	for wait := false; ; {
-		started := time.Now()
-		n, err := s.carryPiece(ctx, previous, current, wait)
-		if err != nil {
-			return false, err
-		}
-		if n == 0 {
-			if wait {
-				break
+	// The second walk waits for what a play held during the first.
+	for _, wait := range []bool{false, true} {
+		for after, more := (copyKey{}), true; more; {
+			started := time.Now()
+			var n int64
+			if after, n, more, err = s.carryPiece(ctx, previous, current, after, wait); err != nil {
+				return false, err
 			}
-			wait = true // what a play held just now
-			continue
-		}
-		if err := restAfter(ctx, started); err != nil {
-			return false, err
+			if n == 0 {
+				continue
+			}
+			if err := restAfter(ctx, started); err != nil {
+				return false, err
+			}
 		}
 	}
 	// What the filters read holds for hours only. It is written anew from the copies.
@@ -97,20 +98,53 @@ func (s *Service) checkInput(ctx context.Context) (discoverySnapshot, bool, erro
 	return s.discoverySnapshot(), true, nil
 }
 
-// carryPiece leaves out what is locked unless it may wait for it.
-func (s *Service) carryPiece(ctx context.Context, previous, current string, wait bool) (int64, error) {
-	free := ""
+// copyKey is where a walk through the saved copies stands, by their key.
+type copyKey struct {
+	id     string
+	title  int64
+	source string
+}
+
+// carryPiece gives the next copies after a key their stamp: up to which key, how many had
+// the previous one, and whether there are more behind them. It goes by the key, since no
+// index leads from a stamp to its copies: to look for them from the beginning read all that
+// were done before, with the writer held. It leaves out what is locked unless it may wait.
+func (s *Service) carryPiece(ctx context.Context, previous, current string, after copyKey, wait bool) (copyKey, int64, bool, error) {
+	// SQLite chooses by statistics that can be of another day, and then reads the whole
+	// table for a piece.
+	byKey := ""
+	if store.DialectOf(s.db) == store.SQLite {
+		byKey = " INDEXED BY sqlite_autoindex_availability_releases_1"
+	}
+	from := ` FROM availability_releases` + byKey + ` WHERE (id,rating_key,source_id)>(?,?,?)`
+	var next copyKey
+	var held bool
+	err := s.db.QueryRowContext(ctx, `SELECT id,rating_key,source_id`+from+` ORDER BY id,rating_key,source_id LIMIT 1 OFFSET ?`,
+		after.id, after.title, after.source, stampPiece-1).Scan(&next.id, &next.title, &next.source)
+	more, piece, args := err == nil, from, []any{after.id, after.title, after.source}
+	if more {
+		piece += ` AND (id,rating_key,source_id)<=(?,?,?)`
+		args = append(args, next.id, next.title, next.source)
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return after, 0, false, err
+	}
+	piece += ` AND policy=?`
+	args = append(args, previous)
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1`+piece+`)`, args...).Scan(&held); err != nil || !held {
+		return next, 0, more, err
+	}
 	if store.DialectOf(s.db) == store.Postgres {
-		if free = " FOR UPDATE"; !wait {
-			free += " SKIP LOCKED"
+		if piece += " FOR UPDATE"; !wait {
+			piece += " SKIP LOCKED"
 		}
 	}
-	res, err := s.db.ExecContext(ctx, `WITH piece AS MATERIALIZED (SELECT id,rating_key,source_id FROM availability_releases WHERE policy=? LIMIT ?`+free+`)
-UPDATE availability_releases SET policy=? WHERE (id,rating_key,source_id) IN (SELECT id,rating_key,source_id FROM piece)`, previous, stampPiece, current)
+	res, err := s.db.ExecContext(ctx, `WITH piece AS MATERIALIZED (SELECT id,rating_key,source_id`+piece+`)
+UPDATE availability_releases SET policy=? WHERE (id,rating_key,source_id) IN (SELECT id,rating_key,source_id FROM piece)`, append(args, current)...)
 	if err != nil {
-		return 0, err
+		return after, 0, false, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	return next, n, more, err
 }
 
 // restAfter leaves the database to others for as long as the piece took.

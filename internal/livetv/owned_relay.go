@@ -692,8 +692,8 @@ func (p *relayProducer) copyFits(parts []*ownedSegment) bool {
 	h, _ := p.s.inputHealth(p.sess.Load())
 	if target, fits := p.tl.fitRelayCut(longest, max(relayCopyCadence(h, longest), hlsCopyTarget(h, cut))); !fits {
 		p.log.Info("owned relay copy cut is longer than the playlist target", "duration", longest, "target", target)
-		if p.tl.leavesStill.Load() && convertible {
-			p.overlong = true
+		if p.tl.leavesStill.Load() {
+			p.overlong = convertible
 			return false
 		}
 		return longest <= relayCopyTargetLimit
@@ -900,10 +900,12 @@ func (p *relayProducer) run(ctx context.Context) {
 		skewSlack := time.Duration(droppedSkewed) * max(cut, 2*time.Second)
 		starveLimit := producerHangs
 		hedgeDelay := max(cut, 2*time.Second) + time.Second + skewSlack
-		if started && !p.tl.leavesStill.Load() {
+		appleLimit := lastDur + time.Second
+		if cold {
+			appleLimit = max(relayStartWait, 2*cut+2*time.Second)
+		}
+		if started {
 			// Its viewers have a picture, or had one.
-		} else if started && !cold {
-			starveLimit = lastDur + time.Second
 		} else if cold {
 			starveLimit = max(relayStartWait, 2*cut+2*time.Second) + skewSlack
 			if copyMode && healthy {
@@ -950,7 +952,7 @@ func (p *relayProducer) run(ctx context.Context) {
 				p.wantSteady(ctx, "format")
 			}
 		case started && p.tl.leavesStill.Load() && copyMode && !p.copyFirst && !escalated && !h.silent() &&
-			(p.overlong || starvedFor > starveLimit):
+			(p.overlong || starvedFor > appleLimit):
 			// This player does not wait for a late keyframe.
 			p.overlong = false
 			p.escalate(ctx, "the player leaves a playlist that stands still")

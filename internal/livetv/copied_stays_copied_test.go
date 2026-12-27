@@ -53,7 +53,17 @@ func (c *scriptedCopy) ServePlaylist(w http.ResponseWriter, _ *http.Request) {
 }
 
 // brokenEncoder starts producers that never bring a picture.
-type brokenEncoder struct{ decisionTranscoder }
+type brokenEncoder struct {
+	decisionTranscoder
+	copyOnly bool // converting is not allowed
+}
+
+func (e *brokenEncoder) Decide(info core.MediaInfo, caps core.ClientCaps, o core.DecideOptions) core.Decision {
+	if e.copyOnly {
+		o.DirectStream = true
+	}
+	return e.decisionTranscoder.Decide(info, caps, o)
+}
 
 func (*brokenEncoder) StartHLS(context.Context, core.HLSRequest) (core.HLSSession, error) {
 	return &scriptedCopy{ext: "ts"}, nil
@@ -200,24 +210,27 @@ func TestAppleLeavesAPlaylistThatStandsStill(t *testing.T) {
 		caps      core.ClientCaps
 		cuts      []float64
 		mp4       bool
+		only      string        // why it may not be converted
 		converted time.Duration // after the last cut that fits; 0 never
 		aired     int
 	}{
-		{"iPhone, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, 3 * time.Second, 5},
-		{"Safari, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "web", NativeBrowserLiveHLS: true}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, 3 * time.Second, 5},
-		{"iPhone, MP4, a cut of 2.56 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 2.56, 2, 2}, true, 2560 * time.Millisecond, 5},
-		{"iPhone, MP4, a cut of 2.4 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 2.4, 2, 2}, true, 0, 8},
-		{"Apple TV, a cut of 2.6 s", core.ClientCaps{Product: "Plex for Apple TV", Platform: "tvOS"}, []float64{2, 2, 2, 2, 2, 2.6, 2, 2}, false, 2600 * time.Millisecond, 5},
-		{"iPhone, a keyframe every 1.92 s for 15 minutes", core.ClientCaps{Product: "Vela", Platform: "ios"}, short, false, 0, len(short)},
-		{"Android, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "android"}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, 0, 8},
+		{"iPhone, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, "", 3 * time.Second, 5},
+		{"Safari, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "web", NativeBrowserLiveHLS: true}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, "", 3 * time.Second, 5},
+		{"iPhone, MP4, a cut of 2.56 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 2.56, 2, 2}, true, "", 2560 * time.Millisecond, 5},
+		{"iPhone, MP4, a cut of 2.4 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 2.4, 2, 2}, true, "", 0, 8},
+		{"Apple TV, a cut of 2.6 s", core.ClientCaps{Product: "Plex for Apple TV", Platform: "tvOS"}, []float64{2, 2, 2, 2, 2, 2.6, 2, 2}, false, "", 2600 * time.Millisecond, 5},
+		{"iPhone, a keyframe every 1.92 s for 15 minutes", core.ClientCaps{Product: "Vela", Platform: "ios"}, short, false, "", 0, len(short)},
+		{"iPhone, Copy first, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, "copy first", 0, 7},
+		{"iPhone, converting not allowed, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "ios"}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, "no encoder", 0, 7},
+		{"Android, a gap of 5 s", core.ClientCaps{Product: "Vela", Platform: "android"}, []float64{2, 2, 2, 2, 2, 5, 2, 2}, false, "", 0, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				s := &Service{ctx: ctx, o: Options{Logger: slog.New(slog.DiscardHandler), Now: time.Now}}
-				s.setTranscoder(&brokenEncoder{})
-				ss := &session{ctx: ctx, ready: true, caps: tc.caps, info: SessionInfo{ID: "apple", Channel: Channel{ID: directChannelPrefix + "1", Kind: "iptv"}}}
+				s.setTranscoder(&brokenEncoder{copyOnly: tc.only == "no encoder"})
+				ss := &session{ctx: ctx, ready: true, copyFirst: tc.only == "copy first", caps: tc.caps, info: SessionInfo{ID: "apple", Channel: Channel{ID: directChannelPrefix + "1", Kind: "iptv"}}}
 				g := &inputGrant{ctx: ctx, cancel: func() {}}
 				g.snap.Store(&healthSnap{h: UpstreamHealth{Kind: "ts", Connected: true, LiveSocket: true}})
 				s.inputRelay.health.Store(ss, g)
@@ -257,13 +270,13 @@ func TestAppleLeavesAPlaylistThatStandsStill(t *testing.T) {
 					}
 					time.Sleep(time.Duration(length*float64(time.Second)) + 300*time.Millisecond)
 				}
-				if got := escalated(); got != (tc.converted > 0) {
+				if got := escalated(); got != (tc.converted > 0 || tc.only == "no encoder") {
 					t.Errorf("converted %t", got)
 				}
 				p.tl.mu.Lock()
 				defer p.tl.mu.Unlock()
 				aired := int(p.tl.nextSeq) - p.tl.slateSegments + len(p.tl.pending)
-				if aired != tc.aired || (p.tl.slateRuns > 0) != (tc.converted > 0) {
+				if aired != tc.aired || (p.tl.slateRuns > 0) != (tc.converted > 0 || tc.only != "") {
 					t.Errorf("%d cuts aired, %d reconnect screens", aired, p.tl.slateRuns)
 				}
 				for _, seg := range slices.Concat(p.tl.history, p.tl.window) {

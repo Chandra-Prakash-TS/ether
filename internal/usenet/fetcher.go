@@ -262,7 +262,7 @@ func (f *Fetcher) Redial() {
 	f.dialGen++
 	cfgs := make([]config.UsenetProvider, len(f.pools))
 	for i, p := range f.pools {
-		cfgs[i] = p.cfg
+		cfgs[i] = p.saved
 	}
 	retired := f.replacePoolsLocked(cfgs)
 	f.mu.Unlock()
@@ -342,6 +342,7 @@ func (f *Fetcher) replacePoolsLocked(providers []config.UsenetProvider) []*pool 
 		if !usable(cfg) {
 			continue
 		}
+		saved := cfg
 		// One that is paid by the gigabyte is only for what the others lack.
 		// With no others it is an account like any other.
 		cfg.Metered = cfg.Metered && (others || cfg.Backfill)
@@ -361,6 +362,7 @@ func (f *Fetcher) replacePoolsLocked(providers []config.UsenetProvider) []*pool 
 			p.dialGen = f.dialGen
 			p.setShare(shareFor(f.share, p.size))
 		}
+		p.saved = saved
 		reused[p] = true
 		next = append(next, p)
 	}

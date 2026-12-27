@@ -45,8 +45,9 @@ type pool struct {
 	bodyPipelined        atomic.Int64
 	speculativeBodyUntil atomic.Int64
 	lastPlaybackTimeout  atomic.Int64
-	key                  string // unique per pool instance (provider id + generation)
-	cfg                  config.UsenetProvider
+	key                  string                // unique per pool instance (provider id + generation)
+	cfg                  config.UsenetProvider // what the pool works by
+	saved                config.UsenetProvider // as the owner saved it, guarded by Fetcher.mu
 	sockets              *socketBudget
 	socketOwner          socketOwner
 	dialGen              uint64 // fetcher dial generation; a bump drops warm connections

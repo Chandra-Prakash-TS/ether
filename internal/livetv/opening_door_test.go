@@ -440,17 +440,20 @@ func TestAPressWaitsUntilItsInputMayBeAsked(t *testing.T) {
 		rested  time.Duration // how long ago the input was opened last
 		away    bool          // the provider goes on refusing
 		people  int64
+		app     core.Protocol
 		inputs  []string
 		plays   string
 		first   int32 // openings of the first input
 		atLeast time.Duration
 	}{
-		{"soon", openingRest - 2700*time.Millisecond, false, 1, []string{"first"}, "first", 1, 2 * time.Second},
-		{"just opened", 0, false, 1, []string{"first"}, "first", 1, openingRest - time.Second},
-		{"two people", openingRest - 3*time.Second, false, 2, []string{"first"}, "first", 2, // a list is read by each
+		{"soon", openingRest - 2700*time.Millisecond, false, 1, "", []string{"first"}, "first", 1, 2 * time.Second},
+		{"a link app, soon", openingRest - 2700*time.Millisecond, false, 1, "xtream", []string{"first"}, "first", 1, 2 * time.Second},
+		{"a link app, later", openingRest - 9*time.Second, false, 1, "xtream", []string{"first"}, "", 0, 0},
+		{"just opened", 0, false, 1, "", []string{"first"}, "first", 1, openingRest - time.Second},
+		{"two people", openingRest - 3*time.Second, false, 2, "", []string{"first"}, "first", 2, // a list is read by each
 			2 * time.Second},
-		{"still away", openingRest - 3*time.Second, true, 3, []string{"first"}, "", 1, 2 * time.Second},
-		{"another input is well", 0, false, 1, []string{"first", "second"}, "second", 0, 0},
+		{"still away", openingRest - 3*time.Second, true, 3, "", []string{"first"}, "", 1, 2 * time.Second},
+		{"another input is well", 0, false, 1, "", []string{"first", "second"}, "second", 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -481,19 +484,47 @@ func TestAPressWaitsUntilItsInputMayBeAsked(t *testing.T) {
 			var pressed sync.WaitGroup
 			for user := range tc.people {
 				pressed.Go(func() {
-					info, err := s.Tune(t.Context(), &core.User{ID: user + 1}, c.ID, core.ClientCaps{})
+					info, err := s.Tune(t.Context(), &core.User{ID: user + 1}, c.ID, core.ClientCaps{Protocol: tc.app})
 					if info.ActiveSourceID != tc.plays || (err == nil) != (tc.plays != "") {
 						t.Errorf("plays %q, want %q: %v", info.ActiveSourceID, tc.plays, err)
 					}
 				})
 			}
 			pressed.Wait()
-			if took := time.Since(began); took < tc.atLeast {
+			if took := time.Since(began); took < tc.atLeast || tc.atLeast == 0 && took > 6*time.Second {
 				t.Errorf("asked after %v", took)
 			}
 			if n := first.Load(); n != tc.first {
 				t.Errorf("the input was opened %d times, want %d", n, tc.first)
 			}
 		})
+	}
+}
+
+// The wait ends 15 seconds after the press, also where one start hands over to
+// another, and a start that falls over does not hold the next one up.
+func TestAPressWaitsOnceAndLeavesNoMark(t *testing.T) {
+	s := testService(t, Options{})
+	early := func(in time.Duration) error {
+		return &earlyOpeningError{until: time.Now().Add(in), why: core.ErrNotAvailable}
+	}
+	ss := &session{info: SessionInfo{Channel: Channel{ID: "c"}}, tuneStartedAt: time.Now().Add(-13 * time.Second)}
+	starts := 0
+	err := s.startWhenOpen(t.Context(), ss, func() error { starts++; return early(5 * time.Second) })
+	if err == nil || starts != 1 {
+		t.Fatalf("started %d times: %v", starts, err)
+	}
+	starts = 0
+	func() {
+		defer func() { _ = recover() }()
+		_ = s.startWhenOpen(t.Context(), ss, func() error {
+			if starts++; starts == 2 {
+				panic("a start that falls over")
+			}
+			return early(0)
+		})
+	}()
+	if starts != 2 || len(s.inputRelay.door.waits) != 0 {
+		t.Fatalf("started %d times, %d marks left", starts, len(s.inputRelay.door.waits))
 	}
 }

@@ -333,20 +333,38 @@ func waitForOpening(ctx context.Context, err error) bool {
 // did not ask an input because it had asked a moment ago, the start waits until
 // it may and runs again. Of several starts of a channel one waits and asks, the
 // others join it.
-func (s *Service) startWhenOpen(ctx context.Context, channel string, start func() error) error {
-	until := time.Now().Add(openingRest)
+func (s *Service) startWhenOpen(ctx context.Context, ss *session, start func() error) error {
+	until := ss.tuneStartedAt.Add(openingRest)
+	if opensByLink(ss.caps) {
+		until = ss.tuneStartedAt.Add(linkWaits)
+	}
 	done := func() {}
 	for {
-		err := start()
-		done()
+		err := func() error {
+			defer done()
+			return start()
+		}()
 		at := askAgainAt(err)
 		if at.IsZero() || ctx.Err() != nil {
 			return err
 		}
-		if done = s.inputRelay.door.wait(ctx, channel, at, until); done == nil {
+		if done = s.inputRelay.door.wait(ctx, ss.info.Channel.ID, at, until); done == nil {
 			return err
 		}
 	}
+}
+
+// linkWaits is how long an app that opens a channel by its link is left without
+// an answer; many give up after eight seconds.
+const linkWaits = 6 * time.Second
+
+// opensByLink reports such an app: the start is one silent answer in its player.
+func opensByLink(caps core.ClientCaps) bool {
+	switch caps.Protocol {
+	case "m3u", "xtream", "stremio":
+		return true
+	}
+	return false
 }
 
 // askAgainAt is when the first of the inputs that were not asked may be; zero

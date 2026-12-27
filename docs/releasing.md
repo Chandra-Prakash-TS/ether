@@ -8,15 +8,16 @@ new work goes on in the betas.
 | Line | Branch | Versions |
 | --- | --- | --- |
 | Stable | `stable/0.4.2`, one branch per stable version | `v0.4.2`, and a hotfix only for a loss, a crash or a failed update |
-| Beta | `beta` | `v0.4.3-beta.1` and on, the next version |
+| Beta | `beta` | `v0.4.5-beta.1` and on, above every stable version that is planned |
 
 - **Every fix goes into `beta` first.** Take it over to the stable branch with
   `git cherry-pick -x` once it is proven. Stable gets no new features and no
   migrations: a server that goes back from a beta must be able to read its database.
-- **A hotfix takes the next free number, and the beta moves on past it.** A server on
-  the beta channel takes the higher version of both channels: a hotfix `v0.4.3` would
-  replace `v0.4.3-beta.1` and take its server back to the older line. So before a
-  hotfix `v0.4.3` is published, the beta goes out as `v0.4.4-beta.1` with the same fix.
+- **The beta takes a number above every stable release that is planned.** A server on
+  the beta channel takes the higher version of both channels: a stable `v0.4.4` would
+  replace `v0.4.4-beta.1` and take its server back to the older line. So before a
+  stable release with the beta's number is published from the stable line, the beta
+  goes out with a higher one and the same fix.
 - **Docker:** `latest` follows stable releases. `beta` moves only to a version higher
   than what both channels offer, so a hotfix leaves it alone.
 - A tag needs green push CI on its exact commit. Pushes to `main`, `beta` and
@@ -55,7 +56,7 @@ push CI is still pending for all new commits, the train tries again on its
 next scheduled run. The release workflow also requires green push CI for the
 tagged SHA.
 
-`release-notes/beta-version` sets the target version, `v0.4.3` now.
+`release-notes/beta-version` sets the target version, `v0.4.5` now.
 Each series starts at `-beta.1`. Once that version has a stable release, the train
 moves to the next patch number. The annotated tag points to the verified commit and
 carries the same notes as the separate notes commit on `beta`. The train

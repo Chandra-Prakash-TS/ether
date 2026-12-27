@@ -339,7 +339,8 @@ func keptOther() core.Release {
 // decision fixes it: the winner and a candidate turned away. An unchosen
 // candidate checked alongside the winner is marked attempted only when its
 // check reported before the winner settled, which is scheduling, so for it
-// only its id and reason count. The winner itself is still read from a
+// only its id and reason count. Nor does it count that the account refused it
+// by then, which also takes it off the alternates. The winner itself is still read from a
 // wall clock: a lead stalled more than a second past a ready backup loses
 // to it on either run.
 func keptSignature(s *Service, res *core.Resolution, err error) string {
@@ -347,14 +348,30 @@ func keptSignature(s *Service, res *core.Resolution, err error) string {
 	if err != nil {
 		fmt.Fprintf(&b, "err=%v ", err)
 	}
-	if res != nil {
-		fmt.Fprintf(&b, "release=%s detail=%q alternates=%d ", res.Release.ID, res.SelectionDetail, len(res.Alternates))
+	refused := func(tr Trace, c CandidateTrace) bool {
+		return c.ReleaseID != tr.Winner && c.Attempted && strings.HasSuffix(c.Reason, "authentication failed")
 	}
-	if traces := s.Traces(); len(traces) > 0 {
+	traces := s.Traces()
+	if res != nil {
+		alternates := len(res.Alternates)
+		if len(traces) > 0 {
+			for _, c := range traces[0].Candidates {
+				if refused(traces[0], c) {
+					alternates++
+				}
+			}
+		}
+		fmt.Fprintf(&b, "release=%s detail=%q alternates=%d ", res.Release.ID, res.SelectionDetail, alternates)
+	}
+	if len(traces) > 0 {
 		tr := traces[0]
 		fmt.Fprintf(&b, "winner=%s discovery=%v candidates=[", tr.Winner, tr.Discovery)
 		for _, c := range tr.Candidates {
 			attempted := fmt.Sprint(c.Attempted)
+			if refused(tr, c) {
+				c.Reason = ""
+				c.Rejected = false
+			}
 			if c.ReleaseID != tr.Winner && !c.Rejected && c.Reason == "" {
 				attempted = "-"
 			}

@@ -160,11 +160,18 @@ func TestTextBurnReadsOnlyTheStretchItEncodes(t *testing.T) {
 	if opening > 40 {
 		t.Errorf("the film started after %d requests to its source", opening)
 	}
-	for n := 1; n < 100; n++ {
+	// The player goes on until the stretch after the third one is read ahead, too. Whether
+	// that had begun at some earlier place is a matter of luck.
+	for n := 1; n < 130; n++ {
 		if r := get(t, s, n); r.Code != http.StatusOK {
 			t.Fatalf("segment %d: %d %s", n, r.Code, r.Body)
 		}
 	}
+	waitFor(t, "the fourth stretch", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.burn.scriptFor(s.segStart(165), info.Duration) != nil
+	})
 	scripts, starts := burnScripts(t, fr)
 	if len(scripts) != 3 || strings.Join(starts, " ") != "0 15 90" {
 		t.Fatalf("runs start at segments %v, want 0, 15 and 90", starts)
@@ -178,8 +185,8 @@ func TestTextBurnReadsOnlyTheStretchItEncodes(t *testing.T) {
 	if !strings.Contains(scripts[1], "00:00:57,000 --> 00:01:04,000\nline-0057") {
 		t.Errorf("the line over the join lost its time: %.200s", scripts[1])
 	}
-	if got, most := src.requests.Load(), int64(3*20+111); got > most {
-		t.Errorf("%d requests for 111 lines", got)
+	if got, most := src.requests.Load(), int64(4*20+161); got > most {
+		t.Errorf("%d requests for 161 lines", got)
 	}
 
 	// A jump back onto a join, and one into a stretch already read, ask for nothing.

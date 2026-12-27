@@ -624,7 +624,12 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		err = s.db.QueryRowContext(ctx, `SELECT viewer_id,grant_reference,request,expires FROM sessions_lazy_streams WHERE hash=? AND protocol=?`, hash, string(s.protocol)).Scan(&viewerID, &reference, &raw, &expires)
 	}
-	if err != nil || expires <= s.broker.deps.Now().UnixMilli() || s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil {
+	binding := hash
+	if lineup {
+		binding = hash + "/" + base64.RawURLEncoding.EncodeToString([]byte(channel))
+	}
+	over := err == nil && s.linkOver(expires)
+	if err != nil || over && !s.mayOutliveLink(binding) || s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil {
 		http.NotFound(w, r)
 		return
 	}
@@ -655,10 +660,8 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	req := stored.PlanRequest
 	req.Caps.StaticRead, _ = r.Context().Value(staticReadKey{}).(bool)
-	binding := hash
 	if lineup {
 		req.Channel = channel
-		binding = hash + "/" + base64.RawURLEncoding.EncodeToString([]byte(channel))
 	}
 	if stored.HLS != nil && (stored.HLS.Format != frontend.StreamHLS || stored.HLS.Position < 0 || stored.HLS.SegmentDuration < 0 || req.Channel != "") {
 		http.NotFound(w, r)
@@ -738,7 +741,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	fileHead := r.Method == http.MethodHead && req.Item != 0 && stored.HLS == nil
 	if r.Method == http.MethodHead {
-		if expires <= s.broker.deps.Now().UnixMilli() || s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil {
+		if s.linkOver(expires) && !s.mayOutliveLink(binding) || s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil {
 			http.NotFound(w, r)
 			return
 		}
@@ -902,6 +905,11 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if over && id == "" {
+		// Only a playback that already ran may go on under this link.
+		http.NotFound(w, r)
+		return
+	}
 	opened := false
 	reserved := false
 	defer func() {
@@ -1006,7 +1014,7 @@ func (s *lazyStreams) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return renewBinding(ctx, hash, binding, reference, viewerID, id)
 	}
-	if expires <= s.broker.deps.Now().UnixMilli() || s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil || renew(ctx) != nil {
+	if !s.statelessLinks && s.linkOver(expires) || s.grants.ValidateGrantReference(ctx, string(s.protocol), reference, viewerID) != nil || renew(ctx) != nil {
 		if opened {
 			if s.discardOpened(ctx, access, id) {
 				reserved = false // retry worker owns the reservation

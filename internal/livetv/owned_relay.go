@@ -1543,7 +1543,12 @@ func (p *relayProducer) recover(ctx context.Context, why string) {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := p.switchSource(ctx, ss, c, src, src.ID != cur.ID); err != nil {
+		err := p.switchSource(ctx, ss, c, src, src.ID != cur.ID)
+		if refusedInText(err) && src.ID != cur.ID {
+			// The place of the input that was just left is not free at once.
+			err = p.switchSource(ctx, ss, c, src, true)
+		}
+		if err != nil {
 			var tune *TuneError
 			if errors.As(err, &tune) && tune.early {
 				// It was not asked, which says nothing against it.

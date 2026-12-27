@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -388,5 +389,44 @@ func TestABackupHasItsOwnCount(t *testing.T) {
 	defer s.revokeInput(ss)
 	if _, _, err := s.sniffInput(t.Context(), ss, 7); err != nil || second.Load() != 1 {
 		t.Fatalf("the backup was opened %d times: %v", second.Load(), err)
+	}
+}
+
+// A login with one place gives it to the backup a moment after the input that
+// was silent has left it. Until then some say so in plain text.
+func TestABackupIsAskedAgainWhenThePlaceIsNotFreeYet(t *testing.T) {
+	var first, second atomic.Int32
+	var full atomic.Bool
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/two" {
+			first.Add(1)
+		} else if second.Add(1) != 1 && !full.Load() {
+			_, _ = w.Write(append([]byte{0x47, 0x1f, 0xff, 0x10}, make([]byte, tsPacket-4)...))
+			return
+		}
+		_, _ = w.Write([]byte("Too many connections"))
+	}))
+	defer up.Close()
+	s := testService(t, Options{HTTPClient: up.Client()})
+	one := StreamSource{ID: "one", URL: up.URL + "/one", Enabled: true}
+	two := StreamSource{ID: "two", URL: up.URL + "/two", Enabled: true, Priority: 1}
+	ss := &session{info: SessionInfo{ID: "s", Channel: Channel{ID: "c", Name: "News", Kind: "iptv", StreamSources: []StreamSource{one, two}}}, inputSource: one, inputURL: one.URL}
+	ss.ctx, ss.cancel = context.WithCancel(s.serviceContext())
+	defer ss.cancel()
+	p := &relayProducer{s: s, log: slog.New(slog.DiscardHandler)}
+	p.sess.Store(ss)
+	p.recover(t.Context(), "input failed")
+	if n := second.Load(); n != 2 {
+		t.Fatalf("the backup was asked %d times", n)
+	}
+
+	// One that goes on refusing is asked twice and then left alone.
+	full.Store(true)
+	s.inputRelay.door.inputs = nil
+	first.Store(0)
+	second.Store(0)
+	p.recover(t.Context(), "input failed")
+	if first.Load() != 1 || second.Load() != 2 {
+		t.Fatalf("the input was asked %d times, the backup %d times", first.Load(), second.Load())
 	}
 }

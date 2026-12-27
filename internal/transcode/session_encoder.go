@@ -672,7 +672,7 @@ func (s *Session) startRunLocked(seg int, bigProbe bool) error {
 }
 
 func (s *Session) startRunWithDemandLocked(ctx context.Context, seg int, bigProbe, demand bool) error {
-	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, false, true, nil, nil, nil)
+	return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, false, nil, nil, nil)
 }
 
 func (s *Session) drainFailedInputLocked() {
@@ -696,14 +696,14 @@ func (s *Session) resumeFailedInputLocked(drained <-chan struct{}) {
 
 func (s *Session) retryRunHardwareLocked(seg int, bigProbe bool, reason string) error {
 	s.traceCause = reason
-	err := s.startRunAttemptLocked(context.Background(), seg, bigProbe, false, true, false, nil, nil, nil)
+	err := s.startRunAttemptLocked(context.Background(), seg, bigProbe, false, true, nil, nil, nil)
 	if err == errStartSuperseded {
 		return nil
 	}
 	return err
 }
 
-func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand, hardwareRecovery, allowToneMapLift bool, busy map[hardwareRoute]bool, capacityBusy map[continuationAttempt]bool, warm *adjacentRungWarm) error {
+func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, demand, hardwareRecovery bool, busy map[hardwareRoute]bool, capacityBusy map[continuationAttempt]bool, warm *adjacentRungWarm) error {
 	runRequested := time.Now()
 	cause := "rendition warm"
 	if warm == nil {
@@ -934,7 +934,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			}
 		}
 	}
-	toneMapQualityLift := allowToneMapLift && !hardwareRecovery && s.refreshToneMapHeightLocked(hw, &rp, seg)
 	s.prepareRTXRunLocked(&rp, seg)
 	if (s.softSubtitleStream != nil || len(s.textSubtitleStreams) > 0) && enhancementSelected(rp.decision) {
 		// The native enhancement process cannot expose a second output from
@@ -995,7 +994,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		Protocol:             s.proto,
 		FastStart:            rp.fastStart || s.relayCutEncode,
 		Rate:                 rp.rate,
-		toneMapQualityLift:   toneMapQualityLift,
 	}
 	spec.tryUnmeasuredSoftware = s.tryUnmeasuredSoftware
 	if s.adaptiveHLS {
@@ -1109,9 +1107,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			var err error
 			hw, spec, err = s.m.reserveContinuation(ctx, hw, spec, capacityBusy, s.id, autoQuality, pinned, prepare)
 			if err != nil {
-				if toneMapQualityLift {
-					return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy, warm)
-				}
 				if s.adaptiveHLS && !demand {
 					return err
 				}
@@ -1152,16 +1147,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if err := graphFailure(spec); err != nil {
 			return err
 		}
-		// Launch admission counts a warm under the foreground's own owner,
-		// so it cannot see the foreground's tone mapping. Check the speed
-		// of the selected graph with the current encoder included.
-		if key, ok := vaapiToneKeyForState(hw, spec); ok &&
-			s.m.ladderToneSpeed(hw, spec, key, "") < ladderAdmissionSpeed {
-			return ErrVAAPIToneCapacity
-		}
-	}
-	if toneMapQualityLift && !measuredRealTimeToneMap(hw, spec) && !autoQualityChanged(spec.Decision.Reason) {
-		return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy, warm)
 	}
 	// Apply the guard after normal route selection so a compatible GPU can
 	// still recover the copy, including one on an alternate device. A busy
@@ -1558,22 +1543,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		// may make a previously valid bounded AAC seek unsuitable.
 		err = graphFailure(spec)
 	}
-	var finishTone func(Process)
-	if err == nil {
-		finishTone = s.m.admitVAAPIToneFor(runHW, &spec, s.id)
-		if spec.vaapiToneDecision != nil && spec.vaapiToneDecision.Route == "unavailable" {
-			if warm != nil {
-				err = ErrVAAPIToneCapacity
-			} else {
-				s.m.recordVAAPIToneFor(runHW, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
-				if spec.vaapiToneDecision.contended {
-					err = toneCapacityRefusal(spec, *spec.vaapiToneDecision)
-				} else {
-					err = graphFailure(spec)
-				}
-			}
-		}
-	}
 	if err == nil {
 		if !spec.ArchiveInput && needsCopyKeyframe(spec) {
 			probeCtx, cancelProbe := stopContext(stopping)
@@ -1682,9 +1651,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		r.textBurn = true
 		r.burnInput = trackConsumedInput(spec.Input, inputLease)
 	}
-	if finishTone != nil {
-		finishTone(proc)
-	}
 	if proc == nil && r.releaseArchiveInput != nil {
 		r.releaseArchiveInput()
 	}
@@ -1730,10 +1696,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			return err
 		}
 		if warm == nil && err != nil && spec.usesHardwarePipeline() && ctx.Err() == nil {
-			if toneMapQualityLift {
-				s.traceCause = "tone-map quality fallback"
-				return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, false, busy, capacityBusy, warm)
-			}
 			switch {
 			case errors.Is(err, errHardwareCoolingDown):
 				// The card rests after another stream's failure. That is no second one.
@@ -1745,7 +1707,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 					}
 					busy[routeFor(spec.Accel)] = true
 				}
-			case errors.Is(err, errHardwareCapacity), errors.Is(err, ErrVAAPIToneCapacity):
+			case errors.Is(err, errHardwareCapacity):
 				if spec.hardwareReservation != nil {
 					if capacityBusy == nil {
 						capacityBusy = make(map[continuationAttempt]bool)
@@ -1766,7 +1728,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 				return fmt.Errorf("transcode: start ffmpeg: %w", err)
 			}
 			s.traceCause = "hardware startup fallback"
-			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, allowToneMapLift, busy, capacityBusy, warm)
+			return s.startRunAttemptLocked(ctx, seg, bigProbe, demand, hardwareRecovery, busy, capacityBusy, warm)
 		}
 		if err != nil {
 			if warm == nil {
@@ -1800,17 +1762,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		s.log.Info(spec.Decision.Reason, "segment", seg, "height", spec.Decision.MaxHeight, "measuredSpeed", spec.qualityRejectedSpeed)
 	}
-	if s.wantTrack == 0 && s.container == ContainerMPEGTS && !s.staticTSQuality && !s.qualityPinned && s.decision.ToneMapCalibrationMaxHeight > 0 {
-		_, height := decisionOutputSize(s.info.Video(), spec.Decision)
-		if seg > 0 && s.toneMapRunHeight > 0 && height != s.toneMapRunHeight {
-			if s.liveDiscontinuities == nil {
-				s.liveDiscontinuities = make(map[int]bool)
-			}
-			s.liveDiscontinuities[seg] = true
-			s.playlist = nil
-		}
-		s.toneMapRunHeight = height
-	}
 	if r.rtx {
 		s.decision.Enhancement = spec.Decision.Enhancement
 		s.decision.Enhancement.State = "starting"
@@ -1825,7 +1776,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		logVAAPIHDRRun(s.log, spec, encoder, args)
 		s.gpuFailover.emit(s.m, s.id, preferredHW.hw, spec.Accel, encoder)
 	}
-	s.m.recordVAAPIToneFor(runHW, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
 	if s.adaptiveHLS {
 		s.adaptiveLastRequest = s.m.now()
 	}

@@ -59,7 +59,6 @@ type httpSession struct {
 	life *encoderLifetime
 	log  *slog.Logger
 
-	vaapiToneLogged     sync.Once
 	mu                  sync.Mutex
 	proc                Process
 	pipe                *io.PipeReader
@@ -750,13 +749,6 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		finishTone := s.m.admitVAAPIToneFor(hw, &spec, s.id)
-		if spec.vaapiToneDecision != nil && spec.vaapiToneDecision.Route == "unavailable" {
-			s.mu.Unlock()
-			s.m.recordVAAPIToneFor(hw, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
-			http.Error(w, "transcode failed", http.StatusServiceUnavailable)
-			return
-		}
 		pr, pw := io.Pipe()
 		stderr := newTailBuffer(40)
 		corruption := newDecodeCorruption()
@@ -794,9 +786,6 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		encoding := s.req.Info.Video() != nil && !s.req.Decision.VideoCopy
 		work, err := s.life.runWork(encoding)
 		if err != nil {
-			if finishTone != nil {
-				finishTone(nil)
-			}
 			s.mu.Unlock()
 			_ = pw.Close()
 			_ = pr.Close()
@@ -808,9 +797,6 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.log.Info("Using software decode while the UHD decoder is busy")
 			spec.SoftwareDecode = true
 			proc, err = start(spec)
-		}
-		if finishTone != nil {
-			finishTone(proc)
 		}
 		if err != nil {
 			busySoftware := errors.Is(err, errSoftwareEncoderBusy)
@@ -843,7 +829,6 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "transcode failed", http.StatusInternalServerError)
 			return
 		}
-		s.m.recordVAAPIToneFor(hw, spec.vaapiToneDecision, s.log, &s.vaapiToneLogged)
 		encoder := "copy"
 		if spec.Decision.EncodesVideo(spec.Info) {
 			encoder, _ = spec.videoEncoder()

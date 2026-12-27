@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -30,7 +29,6 @@ type hardwareState struct {
 	reason                  string
 	detectErr               string
 	feat                    features
-	vaapiSpeed              *vaapiSpeedCache
 	videoEncoderUnavailable bool
 	// pending marks the state of a deferred manager before its first
 	// detection: executables only, nothing probed.
@@ -199,14 +197,10 @@ func (st *hardwareState) closeExcept(keep ...*hardwareState) {
 			retained = append(retained, k.devices()...)
 		}
 	}
-	closeSpeed := st.vaapiSpeed != nil
 	decodeCache, closeDecode := st.feat.decode.(*decodeProbeCache)
 	for _, k := range retained {
 		if k == nil {
 			continue
-		}
-		if closeSpeed && k.vaapiSpeed == st.vaapiSpeed {
-			closeSpeed = false
 		}
 		if closeDecode {
 			if kDecode, ok := k.feat.decode.(*decodeProbeCache); ok && kDecode == decodeCache {
@@ -214,14 +208,9 @@ func (st *hardwareState) closeExcept(keep ...*hardwareState) {
 			}
 		}
 	}
-	var wg sync.WaitGroup
-	if closeSpeed {
-		wg.Go(st.vaapiSpeed.close)
-	}
 	if closeDecode {
-		wg.Go(decodeCache.close)
+		decodeCache.close()
 	}
-	wg.Wait()
 }
 
 func normalizeHWAccelMode(mode string) string {
@@ -244,7 +233,7 @@ func (f features) withoutHardwareFilters() features {
 	f.softwareToneMapOnly = true
 	f.decode, f.openCL, f.qsvToneMap, f.vaapiToneMap, f.vaapiVulkan = nil, nil, nil, nil, nil
 	f.hwaccels, f.drm = nil, nil
-	f.cudaP010ToneMap, f.scaleVTFormat, f.vppQSVTonemap, f.vaapiMeasured = false, false, false, false
+	f.cudaP010ToneMap, f.scaleVTFormat, f.vppQSVTonemap = false, false, false
 	return f
 }
 
@@ -456,7 +445,6 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 					}
 				}
 				if !matched {
-					m.prepareCurrentLiveSDR()
 				}
 			}
 			if matched {
@@ -475,7 +463,6 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 				if accepted {
 					m.refreshRTXAfterHardware(cfg, false)
 					m.markHardwareReady()
-					m.prepareCurrentLiveSDR()
 					m.syncHardwareHealth()
 					m.notifyChange()
 				}
@@ -612,7 +599,6 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 		}
 		m.refreshRTXAfterHardware(cfg, true)
 		m.markHardwareReady()
-		m.prepareCurrentLiveSDR()
 		m.syncHardwareHealth()
 		m.notifyChange()
 	}
@@ -706,10 +692,6 @@ func (m *Manager) probeObservedFormats(st *hardwareState) {
 		if c, ok := device.feat.decode.(*decodeProbeCache); ok {
 			c.checkObserved()
 		}
-		if device.vaapiSpeed != nil {
-			device.vaapiSpeed.checkObserved()
-			device.vaapiSpeed.checkUsual()
-		}
 	}
 }
 
@@ -721,14 +703,6 @@ func hasObservedHardwareFormats(st *hardwareState) bool {
 			pending := len(c.observed) != 0
 			c.mu.Unlock()
 			if pending {
-				return true
-			}
-		}
-		if c := device.vaapiSpeed; c != nil {
-			c.mu.Lock()
-			pending := len(c.observed) != 0
-			c.mu.Unlock()
-			if _, usual := c.nextUsual(); pending || usual {
 				return true
 			}
 		}
@@ -1086,11 +1060,6 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 			return quiet, finish
 		}
 	}
-	if (hw.Name == AccelQSV && feat.hasEncoder("libx265")) || feat.vaapiToneMap != nil {
-		// The card takes the HDR out wherever it can, however fast it or the
-		// processor would be (card_rule.go), so neither is measured.
-		st.feat.vaapiMeasured = false
-	}
 	if restored == nil {
 		m.loadHardwareMeasurements(ctx, st, decode)
 	}
@@ -1116,9 +1085,5 @@ func (m *Manager) loadHardwareMeasurements(ctx context.Context, st *hardwareStat
 	}
 	if err := m.liveDecodeSpeeds.load(ctx, st, decode); err != nil && ctx.Err() == nil {
 		m.log.Warn("Live video decoder speeds could not be loaded", "err", err)
-	}
-	if st.vaapiSpeed != nil {
-		st.vaapiSpeed.loadStored(ctx, decode)
-		st.vaapiSpeed.wantUsual()
 	}
 }

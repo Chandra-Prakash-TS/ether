@@ -799,30 +799,6 @@ func TestHardwareCachePreemptedToneProbeRetriesWithoutFailure(t *testing.T) {
 	})
 }
 
-func TestHardwareCacheSharedWorkerRelaysMeasurements(t *testing.T) {
-	parent := &Manager{}
-	parent.opts.hardwareCachePath = "managed"
-	private := &Manager{}
-	private.opts.hardwareSource = parent
-	hw := core.HWAccel{Name: AccelVAAPI, Device: "same-device"}
-	makeState := func(m *Manager) *hardwareState {
-		st := &hardwareState{hw: hw}
-		st.vaapiSpeed = newVAAPISpeedCacheFor(m, st)
-		t.Cleanup(st.vaapiSpeed.close)
-		m.state.Store(st)
-		return st
-	}
-	from, to := makeState(private), makeState(parent)
-	key := vaapiSpeedKey{vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: "h264_vaapi"}, input: 2160, output: 1080}
-	if _, done := from.vaapiSpeed.demand(key); done != nil || len(to.vaapiSpeed.observed) != 0 {
-		t.Fatal("a private playback measurement started work on demand")
-	}
-	relaySharedObservations(from, to)
-	if !to.vaapiSpeed.observed[key] || from.vaapiSpeed.observed[key] || to.vaapiSpeed.runs[key] != nil {
-		t.Fatal("the private worker did not pass the format to the parent's quiet scheduler")
-	}
-}
-
 // Using a card for the first time can create its device files. The detection
 // that did so runs once more and counts; graphics that keep changing end it.
 func TestHardwareDetectionRunsAgainAfterItsOwnChange(t *testing.T) {

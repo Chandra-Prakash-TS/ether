@@ -53,7 +53,6 @@ type options struct {
 	hardwareIdentity                  func() ([]string, error)
 	hardwareProbeIdle                 func() bool
 	channelCheckReady                 func() bool
-	firstSync                         func() bool
 	hardwareSource                    *Manager
 	memoryCache                       *ramcache.Cache
 	cpuLoad                           func() float64
@@ -187,10 +186,6 @@ func WithHardwareProbeIdle(idle func() bool) Option {
 func WithChannelCheckReady(ready func() bool) Option {
 	return func(o *options) { o.channelCheckReady = ready }
 }
-
-// WithFirstSync tells when a new server fetches its first catalogue. The HDR speed
-// is not measured beside that; the channel check, which channels need, is.
-func WithFirstSync(running func() bool) Option { return func(o *options) { o.firstSync = running } }
 
 // WithHardwareCapabilitySource lets a node-local executor use the server's
 // detection facts with its own sessions, capability caches and process worker.
@@ -370,7 +365,6 @@ type Manager struct {
 	hardwareKeys            atomic.Pointer[hardwareInputKeys]
 	hwRetestEpoch           atomic.Uint64
 	hardwareVerdictRevision atomic.Uint64
-	hardwareSpeedRevision   atomic.Uint64
 	hardwareSourceDone      chan struct{}
 	processorWork           atomic.Int32   // conversions that run on the processor
 	channels                *channelLedger // processor time of Live TV against on-demand work
@@ -450,9 +444,8 @@ type Manager struct {
 	// graphErr is the latest owner-visible reason a graph could not be built.
 	graphErr string
 
-	mu         sync.Mutex
-	cfg        config.Transcode
-	liveSDRCtx context.Context
+	mu  sync.Mutex
+	cfg config.Transcode
 	// throttleSeconds mirrors cfg.ThrottleSeconds for sessions, which read it
 	// under their own lock and must not take the manager's.
 	throttleSeconds atomic.Int64
@@ -1041,44 +1034,14 @@ func (m *Manager) decideFor(st *hardwareState, info core.MediaInfo, caps core.Cl
 	}
 	pol := m.policyFor(st)
 	d := Decide(info, caps, opts, pol)
-	sdrCodec := ""
 	if fallback, ok := m.vaapiHDRFallback(st, info, caps, opts, pol, d); ok {
-		d, sdrCodec = fallback, fallback.VideoCodec
+		d = fallback
 	} else if opts.BudgetedDolbyVisionEncode && d.EncodesVideo(info) && d.VideoCodec == "hevc" &&
 		!d.ToneMap && keepsHDR(info.Video()) && !hasBudgetedMain10Encoder(st, info, d) {
 		// Generic HEVC capability includes eight-bit hardware. Check the
 		// Main10 route with the bitrate control required by adaptive HLS.
 		caps.HDR10 = false
 		d = Decide(info, caps, opts, pol)
-	}
-	uncapped := d
-	capacityLimited, calibrationPending := false, false
-	for range 3 {
-		route := d
-		if caps.StartupAVC && d.VideoCodec == "h264" {
-			// The broker sets the negotiated level after choosing a height.
-			// Use the encoder that will actually run for the capacity check.
-			route.StartupAVC, route.H264Level = true, 1
-		}
-		capH, pending := toneMapHeightCap(st, info, route)
-		if capH <= 0 || (opts.ToneMapMaxHeight > 0 && opts.ToneMapMaxHeight <= capH) {
-			break
-		}
-		opts.ToneMapMaxHeight = capH
-		d = decide(info, caps, opts, pol, sdrCodec)
-		capacityLimited = capacityLimited || !pending
-		calibrationPending = calibrationPending || pending
-	}
-	switch {
-	case d.ToneMap && capacityLimited:
-		d.ReasonCode = ReasonEncoderToneMapCapacity
-		d.Reason = strings.Replace(d.Reason, clientToneMapLimitReason, "tone-map output limited by server encoder capacity", 1)
-	case d.ToneMap && calibrationPending:
-		d.ReasonCode = ReasonEncoderToneMapCalibrationPending
-		d.Reason = strings.Replace(d.Reason, clientToneMapLimitReason, "tone-map speed at higher quality has not been confirmed yet", 1)
-	}
-	if d.ToneMap && calibrationPending && uncapped.VideoCodec == d.VideoCodec && uncapped.MaxHeight > d.MaxHeight {
-		d.ToneMapCalibrationMaxHeight = uncapped.MaxHeight
 	}
 	return m.enhanceDecision(info, caps, opts, d, pol)
 }
@@ -1302,11 +1265,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 	if v != nil && v.DolbyVision && v.DolbyVisionProfile == 5 && !d.VideoCopy && !hw.feat.hasFilter("tonemapx") {
 		return nil, errors.New("transcode: DoVi (Profile 5) color space is not supported")
 	}
-	// A transient HDR to SDR capacity check is advisory until segmented
-	// VOD has tried other devices, sizes and the software encoder.
-	deferToneCapacity := !req.LiveInput && proto != core.ProtocolHTTP && !enhancementSelected(d)
-	if err := m.admitReplacementDecisionFor(hw, req.Info, d, hardwareSession); err != nil &&
-		!(deferToneCapacity && errors.Is(err, ErrVAAPIToneCapacity)) {
+	if err := m.admitDecisionFor(hw, req.Info, d); err != nil {
 		var graphErr *GraphError
 		if errors.As(err, &graphErr) {
 			m.noteGraphError(err)
@@ -1490,18 +1449,6 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 			fixedSlowBase = ladderCapReason != ""
 		} else {
 			d, ladderCapReason = capacity.capBase(d)
-			if d.ToneMapCalibrationMaxHeight > d.MaxHeight {
-				upper := d
-				upper.MaxHeight = d.ToneMapCalibrationMaxHeight
-				if reason := capacity.rejection(upper); reason != "" {
-					// A later calibration may qualify this size for a new
-					// session. Keep the current base at its admitted size.
-					d.ToneMapCalibrationMaxHeight = 0
-					if ladderCapReason == "" {
-						ladderCapReason = reason
-					}
-				}
-			}
 		}
 	}
 	var basePeak int
@@ -1581,17 +1528,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		for i := range rungs {
 			encoder, _ := (runSpec{Info: req.Info, Decision: rungs[i].decision, Accel: hw.hw, Features: hw.feat, AdaptiveHLS: true}).videoEncoder()
 			rung := &rungs[i]
-			if i == 0 && !req.QualityPinned && !d.StartupAVC && d.ToneMapCalibrationMaxHeight > d.MaxHeight &&
-				proto == core.ProtocolHLS && (d.Container == ContainerFMP4 || d.Container == ContainerMPEGTS && !req.StableTSOpening) {
-				width, height := rung.width, rung.height
-				target := d
-				target.MaxHeight = d.ToneMapCalibrationMaxHeight
-				rung.width, rung.height = decisionOutputSize(v, target)
-				setAdaptiveRungCodecs(req.Info, rung, v, encoder, true)
-				rung.width, rung.height = width, height
-			} else {
-				setAdaptiveRungCodecs(req.Info, rung, v, encoder, true)
-			}
+			setAdaptiveRungCodecs(req.Info, rung, v, encoder, true)
 		}
 		d = rungs[0].decision
 	} else if req.SDRFallbackRungID != "" && v != nil {

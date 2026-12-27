@@ -74,7 +74,6 @@ func autoQualityChanged(reason string) bool {
 func lowerEncodeDecision(spec runSpec, height int, reason string) core.Decision {
 	d := spec.Decision
 	d.MaxHeight = height
-	d.ToneMapCalibrationMaxHeight = 0
 	d.BitrateKbps = min(decisionTotalKbps(spec.Info, d), bitrateCeiling(height, d.VideoCodec)+decisionAudioKbps(spec.Info, d))
 	setContinuationQualityReason(&d, reason)
 	return d

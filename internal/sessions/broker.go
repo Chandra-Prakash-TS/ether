@@ -3347,10 +3347,6 @@ func queueClose[K comparable, V any](q *store.Outbox[K, V]) func(context.Context
 // request's admission rules (transcoding policy, delivery modes, and Vela's
 // HLS/HTTP output check).
 func (b *Broker) admitPlanDecision(ps *core.PlaySession, req *frontend.PlanRequest) (core.Decision, error) {
-	return b.admitPlanReplacement(ps, req, "")
-}
-
-func (b *Broker) admitPlanReplacement(ps *core.PlaySession, req *frontend.PlanRequest, replacing string) (core.Decision, error) {
 	dec, err := b.decideTracks(ps, req)
 	if err != nil {
 		return dec, err
@@ -3368,15 +3364,8 @@ func (b *Broker) admitPlanReplacement(ps *core.PlaySession, req *frontend.PlanRe
 		return core.Decision{}, &frontend.NoCompatiblePathError{RejectedPaths: []frontend.RejectedPlaybackPath{{Path: string(dec.Kind), Reasons: []string{"delivery mode not allowed by client"}}}}
 	}
 	if decisionEncodesVideo(dec, ps.Info) {
-		if err := b.admitPlannedEncoder(ps.Info, dec, replacing); err != nil {
-			// The segmented encoder can choose a smaller rendition or a
-			// different processor on the same source at delivery time.
-			opts := req.Intent.Options
-			segmented := opts.Protocol == core.ProtocolHLS || opts.Protocol == core.ProtocolDASH ||
-				opts.Protocol == "" && (req.Protocol == "vela" || req.Protocol == "plex")
-			if req.Channel != "" || !segmented || !errors.Is(err, transcode.ErrVAAPIToneCapacity) {
-				return core.Decision{}, capacityError(err)
-			}
+		if err := b.admitPlannedEncoder(ps.Info, dec); err != nil {
+			return core.Decision{}, capacityError(err)
 		}
 	}
 	if req.Protocol == "vela" && dec.Kind != core.DecisionDirectPlay {
@@ -3399,12 +3388,7 @@ func (b *Broker) admitPlanReplacement(ps *core.PlaySession, req *frontend.PlanRe
 	return dec, nil
 }
 
-func (b *Broker) admitPlannedEncoder(info core.MediaInfo, dec core.Decision, replacing string) error {
-	if admitter, ok := b.deps.Transcoder.(interface {
-		AdmitReplacementDecision(core.MediaInfo, core.Decision, string) error
-	}); ok && replacing != "" {
-		return admitter.AdmitReplacementDecision(info, dec, replacing)
-	}
+func (b *Broker) admitPlannedEncoder(info core.MediaInfo, dec core.Decision) error {
 	if admitter, ok := b.deps.Transcoder.(interface {
 		AdmitDecision(core.MediaInfo, core.Decision) error
 	}); ok {

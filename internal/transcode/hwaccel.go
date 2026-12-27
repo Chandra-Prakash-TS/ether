@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -40,7 +38,6 @@ type features struct {
 	decode              decodeCapabilities
 	qsvToneMap          qsvToneMapper
 	vaapiToneMap        func(vaapiToneKey) vaapiToneMethod
-	vaapiMeasured       bool
 	vaapiVulkan         *vaapiVulkanState
 	drm                 *drmGraphicsFacts
 	// A one-frame device probe confirms the installed CUDA filter accepts
@@ -408,7 +405,6 @@ type hwDetector struct {
 	background bool
 	// room is what a test takes of the card. Without it a test needs an empty one.
 	room        hardwareLoad
-	calibration *calibrationCommands
 	vaapiVulkan *vaapiVulkanState
 	// statDevice reports whether a VAAPI device node exists.
 	statDevice    func(string) bool
@@ -417,51 +413,19 @@ type hwDetector struct {
 }
 
 func (d hwDetector) testRun(ctx context.Context, args []string) error {
-	_, err := d.testRunTimed(ctx, args, nil, 20*time.Second)
-	return err
-}
-
-func (d hwDetector) testRunTimed(ctx context.Context, args []string, stdout io.Writer, limit time.Duration) (time.Duration, error) {
 	var stderr bytes.Buffer
-	cmd := Command{Path: d.ffmpeg, Args: args, Stdout: stdout, Stderr: d.vaapiVulkan.watch(args, &stderr), Background: d.background, hardwareProbe: true,
-		hardwareLoad: d.room, hardwareTry: d.room != hardwareLoad{}}
-	run := func(ctx context.Context) error { return d.runner.Run(ctx, cmd) }
-	if calibration := d.calibration; calibration != nil {
-		if calibration.deferred {
-			return 0, errCalibrationDeferred
-		}
-		cmd.hardwareLoad = calibration.load
-		cmd.hardwareDevice = calibration.device
-		cmd.hardwareTry = true
-		if runner, ok := d.runner.(hardwareRunner); ok {
-			res, err := runner.gate.acquire(ctx, cmd, runner.log)
-			if errors.Is(err, errHardwareCapacity) {
-				calibration.deferred = true
-				return 0, errCalibrationDeferred
-			}
-			if err != nil {
-				return 0, err
-			}
-			defer res.release()
-			run = func(ctx context.Context) error { return runner.runReserved(ctx, cmd, res) }
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, hardwareTestLimit(ctx, limit))
+	ctx, cancel := context.WithTimeout(ctx, hardwareTestLimit(ctx, 20*time.Second))
 	defer cancel()
-	start := time.Now()
-	err := run(ctx)
-	elapsed := time.Since(start)
-	if d.calibration != nil && ctx.Err() == context.DeadlineExceeded {
-		err = errors.Join(err, ctx.Err())
+	err := d.runner.Run(ctx, Command{Path: d.ffmpeg, Args: args, Stderr: d.vaapiVulkan.watch(args, &stderr), Background: d.background, hardwareProbe: true,
+		hardwareLoad: d.room, hardwareTry: d.room != hardwareLoad{}})
+	if err == nil {
+		return nil
 	}
-	if err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if len(msg) > 300 {
-			msg = msg[len(msg)-300:]
-		}
-		return elapsed, fmt.Errorf("%w: %s", err, msg)
+	msg := strings.TrimSpace(stderr.String())
+	if len(msg) > 300 {
+		msg = msg[len(msg)-300:]
 	}
-	return elapsed, nil
+	return fmt.Errorf("%w: %s", err, msg)
 }
 
 // probeVAAPIRCModes checks which rate-control modes (QVBR, VBR, CBR, CQP)

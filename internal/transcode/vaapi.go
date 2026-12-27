@@ -3,7 +3,6 @@ package transcode
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -150,6 +149,10 @@ func vaapiScale(w, h int, pixel string) string {
 	return fmt.Sprintf("scale_vaapi=w=%d:h=%d:format=%s", w, h, pixel)
 }
 
+func vaapiToneScaleDownload(w, h int) []string {
+	return []string{vaapiScale(w, h, "p010le"), "hwdownload", "format=p010le"}
+}
+
 // Main10 has no implicit rate-control default. Either preference can use
 // the other probe result when its own result is missing.
 func vaapiMain10RC(hw core.HWAccel, quality bool) string {
@@ -202,14 +205,8 @@ func (m *Manager) vaapiHDRFallback(st *hardwareState, info core.MediaInfo, caps 
 			if method == "" {
 				continue
 			}
-			spec.vaapiToneDecision = &VAAPIToneDecision{Route: "gpu", method: method}
 			plan := planVideo(spec, v)
 			if plan.err == nil && hardwareToneGraph(plan) {
-				if key, ok := vaapiToneKeyForState(device, spec); ok {
-					if measured, ok := device.vaapiSpeed.measured(key); ok && measured.chooseRoute(key.output, false, 0, 0, true).Route != "gpu" {
-						continue
-					}
-				}
 				return sdr, true
 			}
 		}
@@ -218,14 +215,6 @@ func (m *Manager) vaapiHDRFallback(st *hardwareState, info core.MediaInfo, caps 
 }
 
 func (s runSpec) vaapiToneMethod(v *core.StreamInfo, pic picturePlan) vaapiToneMethod {
-	if s.vaapiToneDecision != nil {
-		method := s.vaapiToneDecision.method
-		if (method.usesVulkan() && s.Features.vaapiVulkan.unavailable()) ||
-			(method == vaapiToneOpenCL && !s.Features.canOpenCLToneMap()) {
-			return ""
-		}
-		return method
-	}
 	if s.Features.vaapiToneMap == nil || s.Accel.NoGPUTonemap || s.Features.softwareToneMapOnly {
 		return ""
 	}
@@ -454,9 +443,6 @@ func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffpro
 		args = append(args, encode...)
 		args = append(args, "-y", out)
 		if err := d.testRun(ctx, args); err != nil {
-			if errors.Is(err, errCalibrationDeferred) {
-				return "", unfinishedTone + ": the card was in use"
-			}
 			inconclusive = inconclusive || ctx.Err() != nil || passingTrouble(err.Error())
 			d.log.Debug("VAAPI HDR probe failed", "device", hw.Device, "method", method, "err", err)
 			continue

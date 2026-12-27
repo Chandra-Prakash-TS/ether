@@ -224,7 +224,6 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 		}
 		spec := original
 		spec.Accel, spec.Features = st.hw, st.feat
-		spec.vaapiToneDecision = nil
 		if routeFor(original.Accel) != routeFor(st.hw) {
 			spec.QSVMode = ""
 		}
@@ -309,27 +308,6 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 		if alternate && spec.LiveInput && !spec.startupAVCHybrid() && softwareTone {
 			skip(st, "hardware tone mapping unavailable")
 			noteReason(core.SoftwareEncodeFormat)
-			continue
-		}
-		if err := m.checkVAAPIToneFor(st, spec, session); err != nil {
-			skip(st, err.Error())
-			if errors.Is(err, ErrVAAPIToneCapacity) {
-				noteReason(core.SoftwareEncodeBusy)
-			} else {
-				noteReason(core.SoftwareEncodeSpeed)
-			}
-			if rejected != nil {
-				var refusal *continuationRefusal
-				if errors.As(err, &refusal) {
-					rejected(refusal.PlaybackDeliveryDetail())
-				} else {
-					rejected(continuationPlan(spec, err.Error()))
-				}
-			}
-			if contended != nil && errors.Is(err, ErrVAAPIToneCapacity) {
-				available, full := m.runner.(hardwareRunner).gate.availability(cmd, nil)
-				*contended = *contended || available || full
-			}
 			continue
 		}
 		if guarded {

@@ -148,7 +148,6 @@ func TestSessionQSVRuntimeRetry(t *testing.T) {
 				}
 			})
 			req := transcodeRequest(t, "qsv-retry")
-			// Uncalibrated 4K HDR tone-mapping on QSV admits up to 720p.
 			req.Decision.MaxHeight = 720
 			req.LiveInput = strings.HasPrefix(tc.name, "live")
 			s := startSession(t, m, req)
@@ -321,70 +320,4 @@ func TestQSVSoftwareFilterRouteDownloadsFrames(t *testing.T) {
 			t.Fatalf("hwDownloadFormat(8-bit) = %q, want nv12", got)
 		}
 	})
-}
-
-func TestQSVCalibrationCPURouteDownloadsFrames(t *testing.T) {
-	for _, tc := range []struct {
-		goos, want, alternate string
-	}{
-		{"linux", "-qsv_device /dev/dri/renderD128 -hwaccel qsv -hwaccel_output_format qsv -filter_threads ", ""},
-		// The Windows D3D11 route downloads by itself; its software-decode
-		// alternative must not get a download either.
-		{"windows", "-hwaccel d3d11va -hwaccel_device dx -filter_threads ", "-hwaccel none -filter_threads "},
-	} {
-		t.Run(tc.goos, func(t *testing.T) {
-			probe := main10ProbeRunner(nil)
-			fr := newFakeRunner()
-			fr.runFunc = func(ctx context.Context, cmd Command) error {
-				if tc.goos == "windows" && argValue(cmd.Args, "-hwaccel") == "qsv" && argValue(cmd.Args, "-vf") != "" {
-					return errors.New("QSV surface cannot be downloaded")
-				}
-				return probe.Run(ctx, cmd)
-			}
-			hw := core.HWAccel{Name: AccelQSV, Encoders: []string{"h264_qsv"}}
-			if tc.goos == "linux" {
-				hw.Device = "/dev/dri/renderD128"
-			}
-			cache := newDecodeProbeCache(fr, "ffmpeg", "ffprobe", t.TempDir(), map[string]bool{"libx265": true})
-			t.Cleanup(cache.close)
-			cache.goos = tc.goos
-			cache.supports(hw, &main10DecodeSample)
-			waitDecodeProbe(cache, sourceDecodeKey(hw, &main10DecodeSample))
-			m := (&Manager{runner: fr, tempDir: t.TempDir()}).setTestState(hardwareState{
-				hw:     hw,
-				ffmpeg: "ffmpeg",
-				feat:   features{filters: map[string]bool{"tonemapx": true}, decode: cache},
-			})
-			key := vaapiSpeedKey{vaapiToneKey: vaapiToneKey{source: rangeHDR10, encoder: "h264_qsv"}, input: 2160, output: 480, fps: 24}
-			if _, err := newVAAPISpeedCache(m).benchmark(context.Background(), key, "", 1); err != nil {
-				t.Fatal(err)
-			}
-			const chain = "scale=854:480,format=yuv420p10le,tonemapx=tonemap=hable:desat=0:t=bt709:m=bt709:p=bt709:format=yuv420p,format=nv12 -an -c:v h264_qsv"
-			download := ""
-			if tc.goos == "linux" {
-				download = "hwdownload,format=p010le,"
-			}
-			var cpu, alternate bool
-			fr.mu.Lock()
-			defer fr.mu.Unlock()
-			for _, call := range fr.runCalls {
-				line := strings.Join(call, " ")
-				switch {
-				case strings.Contains(line, tc.want):
-					cpu = true
-					if !strings.Contains(line, "-vf "+download+chain) {
-						t.Errorf("CPU route chain: %s", line)
-					}
-				case tc.alternate != "" && strings.Contains(line, tc.alternate):
-					alternate = true
-					if !strings.Contains(line, "-vf "+chain) {
-						t.Errorf("software-decode chain: %s", line)
-					}
-				}
-			}
-			if !cpu || alternate != (tc.alternate != "") {
-				t.Fatalf("CPU route measured %v, alternate %v: %v", cpu, alternate, fr.runCalls)
-			}
-		})
-	}
 }

@@ -796,7 +796,7 @@ func (s *Session) CheckSwap(info core.MediaInfo) error {
 			return errCopyRecoveryHardware
 		}
 	}
-	return s.m.admitReplacementDecisionFor(hw, info, next, s.hardwareSessionID())
+	return s.m.admitDecisionFor(hw, info, next)
 }
 
 func copyRecoveryNeedsHardware(spec runSpec) bool {

@@ -101,10 +101,6 @@ func TestHardwareEncodeWeight(t *testing.T) {
 	if got := uhd.weight(integratedEncodeBudget); got != integratedEncodeBudget {
 		t.Errorf("4K Main10 costs %d units, want all %d", got, integratedEncodeBudget)
 	}
-	hd.speed = 1.8
-	if got := hd.weight(integratedEncodeBudget); got != integratedEncodeBudget {
-		t.Errorf("measured 1.8x real-time route costs %d units, want all %d", got, integratedEncodeBudget)
-	}
 	_, _, weight := hardwareCommand(Command{Args: []string{"-hwaccel", "vaapi", "-c:v", "copy"}})
 	if weight != 0 {
 		t.Errorf("copy with hardware decode charged %d units", weight)
@@ -176,8 +172,7 @@ func TestHardwareCapacitySharesRetiringPlaybackSlot(t *testing.T) {
 
 	replacement := opening
 	replacement.hardwareReservation = nil
-	replacement.hardwareLoad.width, replacement.hardwareLoad.height = 1920, 1080
-	replacement.hardwareLoad.speed = 1.5 // This route needs the full budget.
+	replacement.hardwareLoad.width, replacement.hardwareLoad.height, replacement.hardwareLoad.tenBit = 3840, 2160, true // the full budget
 	if available, _ := gate.availability(replacement, log); !available {
 		t.Fatal("outgoing rung blocked the replacement's route")
 	}

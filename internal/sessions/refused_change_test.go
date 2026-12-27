@@ -65,7 +65,7 @@ func TestRefusedChangeLeavesTheFilmRunning(t *testing.T) {
 				}
 				change.Format, change.LazyStart, change.Continuous = start.Format, true, start.Continuous
 
-				admitting.refuse = transcode.ErrVAAPIToneCapacity
+				admitting.refuse = transcode.ErrEncoderCapacity
 				_, err = b.StartStream(t.Context(), access, s.ID, change)
 				var capacity *frontend.TranscodeCapacityError
 				if !errors.As(err, &capacity) {

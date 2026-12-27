@@ -42,7 +42,7 @@ func TestCapabilityKeySurvivesHostReleaseAndBootChange(t *testing.T) {
 	}
 }
 
-func TestCapabilityUpgradeAdoptsNewestDecodeAndToneSpeedRows(t *testing.T) {
+func TestCapabilityUpgradeAdoptsNewestDecodeRows(t *testing.T) {
 	db := store.OpenTest(t)
 	ctx := t.Context()
 	if _, err := db.ExecContext(ctx, "DELETE FROM schema_migrations WHERE (component='transcode' AND version=6) OR component='"+capabilityKeysBackfill+"'"); err != nil {
@@ -52,7 +52,6 @@ func TestCapabilityUpgradeAdoptsNewestDecodeAndToneSpeedRows(t *testing.T) {
 	cache := decodeProbeCache{ctx: ctx, db: db, build: "ffmpeg-a", node: "encoder-a",
 		deviceIdentity: "0x8086:0x4680:i915:abc:Intel iHD 25.1"}
 	sourceKey := sourceDecodeKey(hw, &main10DecodeSample)
-	toneKey := decodeKey{operation: "tone-speed", variant: "v2", accel: hw.Name, device: hw.Device}
 	boot := "428a1c54-8189-43cb-aff3-84d05829072f"
 	// More than one migration batch. Release order deliberately disagrees
 	// with insertion order, as can happen when switching between local builds.
@@ -62,14 +61,6 @@ func TestCapabilityUpgradeAdoptsNewestDecodeAndToneSpeedRows(t *testing.T) {
 		decodeScope := legacyCapabilityKey(t, &cache, sourceKey, host, release, boot)
 		if _, err := db.ExecContext(ctx, `INSERT INTO transcode_decode_caps(build, source, supported, reason)
 			VALUES (?, ?, 1, ?)`, cache.build, decodeScope, host); err != nil {
-			t.Fatal(err)
-		}
-		toneScope := legacyCapabilityKey(t, &cache, toneKey, host, release, boot)
-		if _, err := db.ExecContext(ctx, `INSERT INTO transcode_tone_speed (
-			build, device_scope, source_range, encoder, ten_bit, full_range, input_height, output_height, fps,
-			gpu_method, cpu_factor, gpu_factor, software_decode, hardware_scale)
-			VALUES (?, ?, 'hdr10', 'hevc_vaapi', false, false, 2160, 1080, 0, 'vaapi', 1.3, ?, false, false)`,
-			cache.build, toneScope, float64(i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -85,14 +76,20 @@ func TestCapabilityUpgradeAdoptsNewestDecodeAndToneSpeedRows(t *testing.T) {
 		t.Fatal("a result of an earlier check is still believed")
 	}
 	var rows int
-	var gpu float64
-	if err := db.QueryRowContext(ctx, `SELECT count(*), max(gpu_factor) FROM transcode_tone_speed
-		WHERE device_scope=?`, versionFourKey(toneSpeedScope(&cache, hw, features{}))).Scan(&rows, &gpu); err != nil || rows != 1 || gpu != 129 {
-		t.Fatalf("latest tone-map measurement missing: rows=%d factor=%v err=%v", rows, gpu, err)
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM transcode_decode_caps").Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("duplicates remain, rows=%d err=%v", rows, err)
 	}
-	for _, table := range []string{"transcode_decode_caps", "transcode_tone_speed"} {
-		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&rows); err != nil || rows != 1 {
-			t.Fatalf("%s: duplicates remain, rows=%d err=%v", table, rows, err)
-		}
+}
+
+func TestCapabilityUpgradeEndsWhereAnEarlierVersionStopped(t *testing.T) {
+	db := store.OpenTest(t)
+	tx, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	step := capabilityKeysChunk("-rowid", "CAST(rowid AS TEXT)", "rowid=CAST(? AS BIGINT)", false)
+	if _, done, err := step(t.Context(), tx, `{"t":1,"r":5,"l":"7","k":0}`); err != nil || !done {
+		t.Fatalf("done %t, %v", done, err)
 	}
 }

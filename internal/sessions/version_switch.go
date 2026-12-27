@@ -166,7 +166,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	}
 	if !core.IsAutoVersionSelector(targetSelector) {
 		clearSDRViewport(&planReq.Intent.Options)
-		if _, err := b.checkReplacementVersionDelivery(planReq, offered, s.clientCap, sessionID); err != nil {
+		if _, err := b.checkVersionDelivery(planReq, offered, s.clientCap); err != nil {
 			return frontend.PlayPlan{}, err
 		}
 	}
@@ -341,7 +341,7 @@ func (b *Broker) SwitchVersion(ctx context.Context, a frontend.SessionAccess, se
 	sourceChosenAt := b.deps.Now()
 	b.clearRememberedSDRViewport(ctx, &planReq.Intent.Options, ps.Resolution, title, viewer.ID)
 	dec, originalChoice, err := b.admitWithClientCap(ps, &planReq, s.clientCap, func(source *core.PlaySession, req *frontend.PlanRequest) (core.Decision, error) {
-		return b.admitPlanReplacement(source, req, sessionID)
+		return b.admitPlanDecision(source, req)
 	})
 	decisionAt := b.deps.Now()
 	if err != nil {

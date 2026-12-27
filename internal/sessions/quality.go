@@ -329,16 +329,7 @@ func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brok
 	height := stricterLimit(stricterLimit(s.opts.MaxHeight, caps.MaxHeight), s.opts.EncodeMaxHeight)
 	height = stricterLimit(height, transcode.SDROutputHeightLimit(info.Video(), s.opts, adaptive && dec.ToneMap))
 	if adaptive && dec.ToneMap {
-		// A speed-based starting size belongs to the base encode. The
-		// other variants still have to fit the requested and decoder limits.
-		switch dec.ReasonCode {
-		case transcode.ReasonEncoderToneMapCapacity, transcode.ReasonEncoderToneMapCalibrationPending:
-			if s.opts.QualityPinned {
-				height = stricterLimit(height, dec.MaxHeight)
-			}
-		default:
-			height = stricterLimit(height, dec.MaxHeight)
-		}
+		height = stricterLimit(height, dec.MaxHeight)
 	}
 	support := transcode.QualitySupport{}
 	if provider, ok := b.deps.Transcoder.(interface {
@@ -378,21 +369,17 @@ func (b *Broker) qualityVariants(info core.MediaInfo, dec core.Decision, s *brok
 			continue
 		}
 		if decisionEncodesVideo(d, info) {
-			if err := b.admitPlannedEncoder(info, d, s.public.ID); err != nil {
+			if err := b.admitPlannedEncoder(info, d); err != nil {
 				reason := "encoder_unavailable"
 				if d.ToneMap {
 					reason = "encoder_tonemap_unavailable"
-				}
-				if errors.Is(err, transcode.ErrVAAPIToneCapacity) {
-					reason = transcode.ReasonEncoderBusy
 				}
 				var graph *transcode.GraphError
 				if errors.As(err, &graph) && graph.Code != "" {
 					reason = graph.Code
 				}
-				// A tone-map speed estimate or temporary load can change
-				// by the time the player requests the variant.
-				if !adaptive || (reason != transcode.ReasonEncoderToneMapCapacity && reason != transcode.ReasonEncoderBusy) {
+				// The load can change by the time the player requests the variant.
+				if !adaptive || reason != transcode.ReasonEncoderBusy {
 					limits = append(limits, core.QualityLimitation{Height: limitHeight, Reason: reason})
 					continue
 				}

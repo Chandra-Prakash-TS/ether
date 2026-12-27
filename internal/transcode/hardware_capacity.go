@@ -37,9 +37,6 @@ type hardwareLoad struct {
 	width, height int
 	tenBit        bool
 	amdUHDDecode  bool
-	// Speed is an isolated, measured real-time multiple for this route. It
-	// can tighten the ceiling but cannot prove higher concurrent throughput.
-	speed float64
 }
 
 func (s runSpec) hardwareLoad() hardwareLoad {
@@ -54,12 +51,6 @@ func (s runSpec) hardwareLoad() hardwareLoad {
 	}
 	load := hardwareLoad{width: w, height: h, tenBit: pic.tenBit}
 	load.amdUHDDecode = !s.SoftwareDecode && s.Decision.EncodesVideo(s.Info) && s.Features.amdVAAPIUHDHEVC(s.Accel, v)
-	// CPU tone-map speed represents the entire hybrid pipeline and can
-	// be limited by software decode or filters. Its CPU admission is
-	// tracked separately. Charge its VAAPI encode by output pixels.
-	if tone := s.vaapiToneDecision; tone != nil && tone.Route == "gpu" {
-		load.speed = tone.GPU
-	}
 	return load
 }
 
@@ -71,9 +62,6 @@ func (l hardwareLoad) weight(budget int) int {
 	units := 2 * pixels / (1920 * 1080)
 	if l.tenBit {
 		units *= 2
-	}
-	if l.speed > 0 {
-		units = max(units, float64(budget)/max(1, math.Floor(l.speed)))
 	}
 	return int(min(float64(budget), max(1, math.Ceil(units))))
 }
@@ -817,8 +805,11 @@ func (p *hardwareProcess) hardwareTimedOut() {
 	}
 }
 
+// highCPULoad is where the processor has no room left for another conversion, in percent.
+const highCPULoad = 75
+
 func (m *Manager) hasHardwareFallbackCPU() bool {
-	return m.opts.cpuLoad != nil && m.opts.cpuLoad() < vaapiHighCPU
+	return m.opts.cpuLoad != nil && m.opts.cpuLoad() < highCPULoad
 }
 
 // The existing bounded QSV rate-control and software-decode retries handle

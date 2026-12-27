@@ -950,7 +950,8 @@ func TestVAAPIDirectVulkanHDR10Args(t *testing.T) {
 	s.Start, s.StartSeg, s.Protocol = 0, 0, core.ProtocolHLS
 	s.Accel = core.HWAccel{Name: AccelVAAPI, Device: DefaultVAAPIDevice, Encoders: []string{"h264_vaapi"}}
 	s.Features.filters["tonemapx"] = true
-	s.vaapiToneDecision = &VAAPIToneDecision{Route: "gpu", method: vaapiToneVulkanVPP}
+	method := vaapiToneVulkanVPP
+	s.Features.vaapiToneMap = func(vaapiToneKey) vaapiToneMethod { return method }
 	s.SoftwareDecode = true
 	before := buildArgs(s)
 	mustNotContain(t, before, "-hwaccel ", "hwmap=")
@@ -958,7 +959,7 @@ func TestVAAPIDirectVulkanHDR10Args(t *testing.T) {
 		"libplacebo=w=1280:h=720:format=nv12:tonemapping=hable:color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,format=nv12,hwupload=derive_device=vaapi",
 		"-c:v h264_vaapi")
 
-	s.vaapiToneDecision.method = vaapiToneVulkanDirect
+	method = vaapiToneVulkanDirect
 	s.SoftwareDecode = false
 	after := buildArgs(s)
 	t.Logf("before argv = %q\nafter argv = %q", before, after)
@@ -978,7 +979,7 @@ func TestVAAPIDirectVulkanHDR10Args(t *testing.T) {
 		t.Fatalf("software decode retry must use the copied Vulkan graph, got %s", retry)
 	}
 
-	s.vaapiToneDecision = &VAAPIToneDecision{Route: "cpu"}
+	method = ""
 	cpu := buildArgs(s)
 	mustContain(t, cpu, "tonemapx=", "-c:v h264_vaapi")
 	mustNotContain(t, cpu, "libplacebo=", "hwmap=", "-hwaccel ")

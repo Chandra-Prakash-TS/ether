@@ -1636,10 +1636,6 @@ type Decision struct {
 	// cannot encode the original HDR output.
 	VAAPISDRFallback bool `json:"vaapiSDRFallback,omitempty"`
 
-	// ToneMapCalibrationMaxHeight preserves the negotiated height ceiling
-	// when an unmeasured route temporarily forces a smaller opening.
-	ToneMapCalibrationMaxHeight int `json:"-"`
-
 	// StripDolbyVision copies the compatible HDR10 base layer while
 	// removing Dolby Vision RPU/configuration data; it never re-encodes.
 	StripDolbyVision bool `json:"stripDolbyVision,omitempty"`

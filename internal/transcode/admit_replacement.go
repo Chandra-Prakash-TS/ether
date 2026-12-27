@@ -2,7 +2,6 @@ package transcode
 
 import (
 	"context"
-	"errors"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
@@ -20,7 +19,7 @@ func (m *Manager) AdmitReplacement(ctx context.Context, req core.HLSRequest) err
 		return nil
 	}
 	hw := m.hardware()
-	if err := m.admitReplacementDecisionFor(hw, req.Info, d, req.SessionID); err != nil && (proto == core.ProtocolHTTP || !errors.Is(err, ErrVAAPIToneCapacity)) {
+	if err := m.admitDecisionFor(hw, req.Info, d); err != nil {
 		return err
 	}
 	if proto == core.ProtocolHTTP {

@@ -254,6 +254,7 @@ func (f *fakeRunner) Start(cmd Command) (Process, error) {
 		kill:    make(chan struct{}),
 		resumed: make(chan struct{}),
 		args:    cmd.Args,
+		stderr:  cmd.Stderr,
 		noPause: f.noPause,
 		gate:    f.segGate,
 		last:    -1, // nothing written yet
@@ -333,6 +334,7 @@ func (f *fakeRunner) lastProc() *fakeProc {
 // written to .tmp, renamed, then listed in the run playlist.
 type fakeProc struct {
 	args      []string
+	stderr    io.Writer
 	done      chan struct{}
 	kill      chan struct{}
 	killOnce  sync.Once

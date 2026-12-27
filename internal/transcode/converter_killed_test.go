@@ -2,11 +2,13 @@ package transcode
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -93,24 +95,109 @@ func exitedWith(t *testing.T, code string) error {
 }
 
 func TestOnlyAConverterThatSaysNothingIsStartedAgain(t *testing.T) {
+	const amdgpu = "amdgpu: os_same_file_description couldn't determine if two DRM fds reference the same file description.\nIf they do, bad things may happen!"
 	ended := exitedWith(t, "1")
 	for _, c := range []struct {
 		produced int
 		said     string
+		levels   bool
 		err      error
 		want     bool
 	}{
-		{12, "", ended, true},
-		{0, "", ended, false}, // it never made a piece: that can be the film or the card
-		{12, "[h264_qsv @ 0x1] Error during encoding: device failed (-17)", ended, false},
-		{12, "", errors.New("it could not be started"), false},
-		{12, "", nil, false},
+		{12, "", true, ended, true},
+		{12, "", false, ended, true},
+		{0, "", true, ended, false}, // it never made a piece: that can be the film or the card
+		{12, "[h264_qsv @ 0x1] [error] Error during encoding: device failed (-17)", true, ended, false},
+		{12, "[h264_qsv @ 0x1] Error during encoding: device failed (-17)", false, ended, false},
+		{12, amdgpu, true, ended, true},
+		{0, amdgpu, true, ended, false},
+		{12, amdgpu, false, ended, false}, // nobody can tell whose words these are
+		{12, "[mpegts @ 0x1] [warning] Timestamps are unset in a packet for stream 0", true, ended, true},
+		{12, amdgpu + "\n[out#0/hls @ 0x1] [error] Error writing trailer", true, ended, false},
+		{12, "radv: VK_ERROR_DEVICE_LOST", true, ended, false}, // the card is gone: not on it again
+		{12, "", true, errors.New("it could not be started"), false},
+		{12, "", true, nil, false},
 	} {
-		r := &run{produced: c.produced, stderr: newTailBuffer(4)}
-		r.stderr.add(c.said)
-		if got := r.endedWithoutAWord(c.err); got != c.want {
-			t.Errorf("%d pieces, %q, %v: %v", c.produced, c.said, c.err, got)
+		r := &run{produced: c.produced, stderr: newTailBuffer(4), levels: c.levels}
+		for _, line := range strings.Split(c.said, "\n") {
+			r.heard(line)
 		}
+		if got := r.endedWithoutAWord(c.err); got != c.want {
+			t.Errorf("%d pieces, %q, marked %v, %v: %v", c.produced, c.said, c.levels, c.err, got)
+		}
+	}
+}
+
+// What a converter wrote is kept as it always was, without the levels: logs, reports and
+// everything that looks for a fault in it read it that way.
+func TestLevelsStayOutOfWhatIsKept(t *testing.T) {
+	for wrote, kept := range map[string]string{
+		"[error] Error opening input file":                                         "Error opening input file",
+		"[h264 @ 0x55d0c8] [error] Reference 2 >= 2":                               "[h264 @ 0x55d0c8] Reference 2 >= 2",
+		"[vist#0:0/h264 @ 000001D2F0] [dec:h264 @ 0x5] [warning] corrupt picture":  "[vist#0:0/h264 @ 000001D2F0] [dec:h264 @ 0x5] corrupt picture",
+		"    Last message repeated 3 times":                                        "    Last message repeated 3 times",
+		"x265 [error]: no memory":                                                  "x265 [error]: no memory",
+		"Svt[info]: ready":                                                         "Svt[info]: ready",
+		"[in#0 @ 0x1] Opening 'A Film [error] of 1999.mkv'":                        "[in#0 @ 0x1] Opening 'A Film [error] of 1999.mkv'",
+		"[in#0 @ 0x1] [warning] 'A Film [error] of 1999.mkv' has no index at all.": "[in#0 @ 0x1] 'A Film [error] of 1999.mkv' has no index at all.",
+	} {
+		if got := withoutLevel(wrote); got != kept {
+			t.Errorf("%q is kept as %q", wrote, got)
+		}
+	}
+}
+
+// Without the marks nobody can tell whose words they are.
+func TestOnlyMarkedLinesCountAsMarked(t *testing.T) {
+	for level, want := range map[string]bool{"warning": true, "error": false, "level+error": false} {
+		args := []string{"-nostdin", "-loglevel", level, "-i", "film.mkv"}
+		if got, marked := withLevels(args); marked != want || args[2] != level || !marked && got[2] != level {
+			t.Errorf("%s: %v, marked %v", level, got, marked)
+		}
+	}
+}
+
+// A driver prints a line at every start and a warning is no reason. A converter that falls
+// over then goes on at once on the same card. One that gives its reason goes its own way.
+func TestWhatADriverPrintsIsNoReason(t *testing.T) {
+	for name, tc := range map[string]struct {
+		said string
+		same bool
+	}{
+		"a driver":        {"amdgpu: os_same_file_description couldn't determine\nIf they do, bad things may happen!\n", true},
+		"a warning":       {"[mpegts @ 0x55d0] [warning] Timestamps are unset\n", true},
+		"ffmpeg's reason": {"[h264_vaapi @ 0x55d0] [error] Encode failed: device failed\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fr := newFakeRunner()
+			fr.segGate = make(chan struct{}, 10)
+			m := newTestManager(t, fr, config.Transcode{HWAccel: "auto"}, WithBuffering(time.Hour, 0, 0))
+			s := startSession(t, m, transcodeRequest(t, "driver"))
+			fr.segGate <- struct{}{}
+			if code := get(t, s, 0).Code; code != http.StatusOK {
+				t.Fatalf("the first segment: %d", code)
+			}
+			s.mu.Lock()
+			first := s.cur
+			s.mu.Unlock()
+			p, card := fr.lastProc(), argValue(fr.lastStart(), "-c:v")
+			if card == "libx264" {
+				t.Fatal("the film isn't on the card")
+			}
+			_, _ = io.WriteString(p.stderr, tc.said)
+			p.fate = exitedWith(t, "1")
+			p.Stop()
+			waitFor(t, "a new converter", func() bool { return fr.startCount() > 1 })
+			s.mu.Lock()
+			killed := len(s.killedAt)
+			s.mu.Unlock()
+			if now := argValue(fr.lastStart(), "-c:v"); (now == card) != tc.same || (killed == 1) != tc.same {
+				t.Errorf("it had %s, then %s, and counts %d kills", card, now, killed)
+			}
+			if kept := first.stderr.String(); kept == "" || ffmpegError.MatchString(kept) || strings.Contains(kept, "[warning]") {
+				t.Errorf("kept is %q", kept)
+			}
+		})
 	}
 }
 

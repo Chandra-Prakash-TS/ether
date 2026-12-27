@@ -34,7 +34,7 @@ func TestDecodeCheckGoesByFFmpegsOwnWords(t *testing.T) {
 		"one picture":                   {said: amdgpu, progress: "frame=1\nprogress=end\n", no: "made 1 of 2 pictures"},
 		"no picture":                    {progress: "progress=end\n", no: "made 0 of 2 pictures"},
 		"an error code":                 {said: amdgpu, progress: both, err: errors.New("exit status 1"), no: "bad things may happen"},
-		"no decoder": {said: amdgpu + "[hevc @ 0x55d0] [error] No support for codec hevc profile 2.\n", err: errors.New("exit status 1"),
+		"no decoder": {said: strings.Repeat(amdgpu, 5) + "[hevc @ 0x55d0] [error] No support for codec hevc profile 2.\n", err: errors.New("exit status 1"),
 			no: "No support for codec", refused: true},
 	} {
 		t.Run(name, func(t *testing.T) {

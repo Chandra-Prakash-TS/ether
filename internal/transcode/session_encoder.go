@@ -1391,8 +1391,8 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		if strings.Contains(strings.ToLower(l), "resize: ngx-vsr ") {
 			r.rtxConfirmed.Store(true)
 		}
+		l = r.heard(l)
 		corruption.observe(l)
-		r.stderr.add(l)
 		runLog.Debug("ffmpeg", "line", l)
 	}}
 	encoding := s.decision.EncodesVideo(s.info) || rp.mode != ModeCopy || s.wantTrack != 0
@@ -1638,7 +1638,9 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		start := func() (Process, error) {
 			curSpec := spec
 			initCheck := hardwareInitCheckFor(args)
-			return startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: args, Dir: runDir, Stdout: stdout,
+			var marked []string
+			marked, r.levels = withLevels(args)
+			return startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: marked, Dir: runDir, Stdout: stdout,
 				hardwareOwner: curSpec.hardwareOwner, hardwareReservation: curSpec.hardwareReservation, hardwareLoad: curSpec.hardwareLoad(), hardwareDevice: curSpec.Accel.Device, hardwareTry: true, hardwareWait: &hardwareWait,
 				hardwareRejectedParameters: func() bool {
 					stderr.Flush()

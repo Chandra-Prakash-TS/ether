@@ -543,6 +543,8 @@ type run struct {
 	hasPausedLead      bool
 	err                error
 	stderr             *tailBuffer
+	levels             bool        // ffmpeg marks its own lines with their level
+	gaveReason         atomic.Bool // it wrote an error of its own
 	started            time.Time
 	traceBufferAt      time.Time // rate limit optional playback buffer telemetry
 	mode               SegMode   // plan mode this run produces

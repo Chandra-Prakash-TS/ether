@@ -25,10 +25,15 @@ func killedFromOutside(err error) bool {
 
 // endedWithoutAWord reports a converter that made pieces and then ended with an error it
 // says nothing about. ffmpeg always says why it gives up, so this one was killed or fell
-// over. Windows has no signals: there a killed one only leaves an exit code.
+// over. Windows has no signals: there a killed one only leaves an exit code. A warning is
+// no reason, and what a driver prints is none either, unless it says that the card is gone.
 func (r *run) endedWithoutAWord(err error) bool {
 	var exit *exec.ExitError
-	return r.produced > 0 && errors.As(err, &exit) && strings.TrimSpace(r.stderr.String()) == ""
+	if r.produced == 0 || !errors.As(err, &exit) {
+		return false
+	}
+	said := strings.TrimSpace(r.stderr.String())
+	return said == "" || r.levels && !r.gaveReason.Load() && !(hardwareInitCheck{device: true}).failed(said)
 }
 
 // dividedByZero reports a converter that crashed so. ffmpeg's DASH writer does on Intel and

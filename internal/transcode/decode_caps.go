@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -915,7 +914,7 @@ func (c *decodeProbeCache) probe(ctx context.Context, k decodeKey) (bool, string
 	run := func(args []string) bool {
 		var progress, stderr bytes.Buffer
 		err := c.runner.Run(ctx, Command{Path: c.ffmpeg, Args: append([]string{"-hide_banner", "-nostdin", "-loglevel", "level+error", "-progress", "pipe:1", "-xerror", "-abort_on", "empty_output", "-threads", "1", "-filter_threads", "1"}, args...), Stdout: &progress, Stderr: &stderr, Background: true, hardwareProbe: true})
-		detail = strings.TrimSpace(stderr.String())
+		detail = ffmpegFirst(stderr.String())
 		refused = refused && ctx.Err() == nil && (!hasHardwareDecode(args) || cardRefusedFormat(err, detail) && ffmpegError.MatchString(detail))
 		if len(detail) > 500 {
 			detail = textclip.Bytes(detail, 500)
@@ -1170,17 +1169,12 @@ func unsupportedHardwareDecode(stderr string) bool {
 	return false
 }
 
-// ffmpegError is the mark that FFmpeg puts on its own errors at -loglevel level+error.
-var ffmpegError = regexp.MustCompile(`\[(error|fatal|panic)\] `)
-
 // probeFault tells what is wrong with a check that ended without an error code: FFmpeg
 // itself wrote an error, or didn't make both pictures. Drivers and libraries write to
 // the same stderr, on some cards at every start, and that decides nothing.
 func probeFault(progress, stderr string) string {
-	for line := range strings.Lines(stderr) {
-		if ffmpegError.MatchString(line) {
-			return textclip.Bytes(strings.TrimSpace(line), 500)
-		}
+	if ffmpegError.MatchString(stderr) {
+		return textclip.Bytes(ffmpegFirst(stderr), 500)
 	}
 	pictures := "0"
 	for line := range strings.Lines(progress) {

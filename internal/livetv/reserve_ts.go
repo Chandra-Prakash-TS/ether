@@ -70,7 +70,8 @@ type tsMark struct {
 	off, entry int64
 	clock      int64
 	key        bool
-	format     int // program format generation (bumped on every PMT change)
+	anew       bool // the picture's time does not follow from the one before
+	format     int  // program format generation (bumped on every PMT change)
 }
 
 type tsHeld struct {
@@ -126,6 +127,7 @@ type tsSplicer struct {
 	lastDTS   map[int]int64     // last committed PES DTS (or PTS) per PID, output timeline
 	lastStep  map[int]int64     // last positive DTS step per PID
 	heard     map[int]time.Time // when the last PES with a time came, per PID
+	soundRun  int64             // how long the sound has run since the last picture
 	clockPID  int               // the sound that ran beside the last picture, by its times
 	behind    int64             // where that sound goes on after a reconnect, output timeline; -1 none
 	maxPTS    int64             // highest committed video PTS, output timeline; -1 none
@@ -296,14 +298,14 @@ func (s *tsSplicer) feed(p []byte, out []byte, at int64) ([]byte, []tsMark) {
 		for _, h := range s.held {
 			pkt := h.pkt
 			s.continuity(pkt)
-			s.observe(pkt, h.video)
+			anew := s.observe(pkt, h.video)
 			off := at + int64(len(out)-base)
 			if pid(pkt) == 0 && pkt[1]&0x40 != 0 {
 				s.lastPAT = off
 			}
 			out = append(out, pkt...)
-			if s.haveClock && (h.key || !s.marked || s.clock-s.lastMark >= tsMarkEvery) {
-				m := tsMark{off: off, entry: off, clock: s.clock, key: h.key, format: h.format}
+			if s.haveClock && (h.key || anew || !s.marked || s.clock-s.lastMark >= tsMarkEvery) {
+				m := tsMark{off: off, entry: off, clock: s.clock, key: h.key, anew: anew, format: h.format}
 				if h.key {
 					if s.lastKey >= 0 {
 						if gap := time.Duration(s.clock-s.lastKey) * time.Second / tsClockHz; gap > 0 && gap <= time.Minute {
@@ -953,8 +955,10 @@ func (s *tsSplicer) continuity(pkt []byte) {
 	s.lastCC[id] = cc
 }
 
-// observe updates the clock and timestamp history from a committed packet.
-func (s *tsSplicer) observe(pkt []byte, video bool) {
+// observe updates the clock and timestamp history from a committed packet. It reports
+// a picture that was away while the sound went on, and whose time then steps back or
+// by more than nine seconds. A decoder closes a step back or over ten seconds.
+func (s *tsSplicer) observe(pkt []byte, video bool) (anew bool) {
 	id := pid(pkt)
 	if id == s.pcrPID || s.pcrPID == tsNoPID {
 		if at := pcrAt(pkt); at >= 0 {
@@ -969,7 +973,7 @@ func (s *tsSplicer) observe(pkt []byte, video bool) {
 		}
 	}
 	if pkt[1]&0x40 == 0 || (!video && !s.pesPIDs[id]) {
-		return
+		return false
 	}
 	pl := payloadAt(pkt)
 	pts, dts := pesTimes(pkt, pl)
@@ -977,15 +981,20 @@ func (s *tsSplicer) observe(pkt []byte, video bool) {
 		dts = pts
 	}
 	if pts < 0 {
-		return
+		return false
 	}
 	v := readTS(pkt[dts:])
 	if prev, ok := s.lastDTS[id]; ok {
 		if d := (v - prev + tsWrap) % tsWrap; d > 0 && d <= tsClockHz {
 			s.lastStep[id] = d
+			if id == s.clockPID && s.soundPIDs[id] {
+				s.soundRun += d
+			}
 			if video && s.haveOrig && id == s.lastVideo && d >= 900 && d <= 9000 {
 				s.frameDur = d
 			}
+		} else {
+			anew = video && s.soundRun > tsClockHz/2 && d > 9*tsClockHz && d < tsWrap-tsClockHz/2
 		}
 	}
 	s.lastDTS[id] = v
@@ -994,6 +1003,7 @@ func (s *tsSplicer) observe(pkt []byte, video bool) {
 		s.clockPID = id // the first, or the program doesn't name the other any more
 	}
 	if video {
+		s.soundRun = 0
 		s.clockPID = s.besidePicture(v)
 		p := readTS(pkt[pts:])
 		if s.rebasePTS || !s.haveOrig || id != s.lastVideo || (p-s.maxPTS+tsWrap)%tsWrap < tsWrap/2 {
@@ -1012,6 +1022,7 @@ func (s *tsSplicer) observe(pkt []byte, video bool) {
 			}
 		}
 	}
+	return anew
 }
 
 // inspect counts provider damage for the source history: transport-error

@@ -856,10 +856,18 @@ func (t *upstreamTap) joinOffsetLocked() int64 {
 // "live" is the live edge; "keyframe" is a recent keyframe behind the head so
 // HTTP live readers start cleanly without skipping forward; "format" is the
 // first keyframe of the current program format (after the latest PMT change),
-// so a decoder reopened for a codec change reads the new format's backlog at once.
+// so a decoder reopened for a codec change reads the new format's backlog at once;
+// "back" is the first keyframe after the grant's last reader was stopped because the
+// picture's time began anew.
 func (t *upstreamTap) joinLocked(g *inputGrant, join string) int64 {
 	if join == "format" && t.ts != nil {
 		if off, ok := t.formatEntryLocked(); ok {
+			return off
+		}
+		join = "live"
+	}
+	if join == "back" && t.ts != nil && g != nil {
+		if off, ok := t.anewEntryLocked(g.anewAt.Load()); ok && g.anew.Load() > 0 {
 			return off
 		}
 		join = "live"
@@ -968,6 +976,31 @@ func (t *upstreamTap) formatEntryLocked() (int64, bool) {
 		}
 	}
 	return off, ok
+}
+
+// anewLocked is where a reader comes to a picture whose time began anew.
+func (t *upstreamTap) anewLocked(start, off int64) (int64, bool) {
+	i := sort.Search(len(t.marks), func(i int) bool { return t.marks[i].off >= off })
+	for ; i < len(t.marks); i++ {
+		if m := t.marks[i]; m.anew && m.entry > start {
+			return m.off, true
+		}
+	}
+	return 0, false
+}
+
+// anewEntryLocked is the entry of the first keyframe from that place on, or the place
+// itself where none can be told.
+func (t *upstreamTap) anewEntryLocked(at int64) (int64, bool) {
+	if at < t.ringStartLocked() {
+		return 0, false
+	}
+	for i := sort.Search(len(t.marks), func(i int) bool { return t.marks[i].off >= at }); i < len(t.marks); i++ {
+		if t.marks[i].key {
+			return t.marks[i].entry, true
+		}
+	}
+	return at, !t.ts.findsKeys()
 }
 
 // keyBeforeLocked is the entry of the last keyframe at or before off whose
@@ -1094,8 +1127,26 @@ func (t *upstreamTap) readAs(ctx context.Context, rd *tapReader, off int64, p []
 		}
 	}
 	end := t.written
+	if g != nil && g.paired.Load() && t.ts != nil {
+		if at, ok := t.anewLocked(rd.start, off); ok && off < at {
+			end = at
+		} else if ok {
+			// Sound ran on without the picture, whose time then began anew. ffmpeg
+			// closes that step in the picture alone. Another decoder takes both
+			// from the first full picture on. ffmpeg would come back at an end, so
+			// this reader gets nothing more, and is closed with its decoder.
+			for told := false; ctx.Err() == nil && !t.closed; t.cond.Wait() {
+				if _, ok := t.anewEntryLocked(at); ok && !told {
+					told = true
+					g.anewAt.Store(at)
+					g.anew.Add(1)
+				}
+			}
+			return 0, off, io.EOF
+		}
+	}
 	if rd != nil && rd.pace != nil && t.ts != nil && len(t.marks) > 0 {
-		end = t.paceLocked(rd, off)
+		end = min(end, t.paceLocked(rd, off))
 		if end <= off {
 			return 0, off, nil
 		}
@@ -1105,6 +1156,10 @@ func (t *upstreamTap) readAs(ctx context.Context, rd *tapReader, off int64, p []
 	copy(p, t.ring[at:at+n])
 	if rd != nil {
 		rd.off = off + int64(n)
+		if g != nil && g.steady && t.ts != nil {
+			g.pictures.Add(t.picturesLocked(off, rd.off))
+			g.fullOnes.Add(t.fullPicturesLocked(off, rd.off))
+		}
 		if t.finite {
 			t.cond.Broadcast()
 		}
@@ -2339,6 +2394,35 @@ func (t *upstreamTap) resizeLocked(n int) {
 		off += c
 	}
 	t.ring = next
+}
+
+// picturesLocked counts the packets from one offset to another that start a
+// picture. The ring holds whole packets from offset 0 on.
+func (t *upstreamTap) picturesLocked(from, to int64) (n int64) {
+	var pkt [tsPacket]byte
+	for at := (from + tsPacket - 1) / tsPacket * tsPacket; at < to; at += tsPacket {
+		i := int(at % int64(len(t.ring)))
+		if t.ring[(i+1)%len(t.ring)]&0x40 == 0 {
+			continue
+		}
+		c := copy(pkt[:], t.ring[i:])
+		copy(pkt[c:], t.ring)
+		if pl := payloadAt(pkt[:]); startsMedia(pkt[:], pl) && pkt[pl+3]&0xf0 == 0xe0 {
+			n++
+		}
+	}
+	return n
+}
+
+// fullPicturesLocked counts the full pictures among them.
+func (t *upstreamTap) fullPicturesLocked(from, to int64) (n int64) {
+	i := sort.Search(len(t.marks), func(i int) bool { return t.marks[i].off >= from })
+	for ; i < len(t.marks) && t.marks[i].off < to; i++ {
+		if t.marks[i].key {
+			n++
+		}
+	}
+	return n
 }
 
 // readerDepthLocked is a reader's whole reserve: media in the tap ahead of

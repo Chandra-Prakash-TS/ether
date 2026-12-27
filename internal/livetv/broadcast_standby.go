@@ -119,6 +119,8 @@ func (d *standbyDecoder) StarvingErrors() (time.Duration, bool) {
 	return 0, false
 }
 
+func (d *standbyDecoder) PictureAway() time.Duration { return pictureAway(d.sb.decoder) }
+
 func (d *standbyDecoder) RetrySlowLiveVideo() (bool, bool) {
 	source, ok := d.sb.decoder.(slowLiveVideoRetrier)
 	if !ok {
@@ -389,7 +391,7 @@ func (p *providerBroadcastPlanner) openStandby(ctx context.Context, primary Stre
 		input, err := p.s.relayInputLive(link.ss)
 		var decoder transcode.Decoder
 		if err == nil {
-			decoder, err = p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, Channel: link.ss.info.Channel.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode, LiveInputKey: link.decodeInputKey()})
+			decoder, err = p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, Channel: link.ss.info.Channel.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode, LiveInputKey: link.decodeInputKey(), PicturesIn: p.s.picturesIn(link.ss)})
 		}
 		if err != nil {
 			link.close(p.s)

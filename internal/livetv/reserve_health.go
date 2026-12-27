@@ -3,6 +3,8 @@ package livetv
 import (
 	"sync/atomic"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
 // UpstreamHealth is the state of one session's provider input: what Steady's
@@ -241,6 +243,25 @@ func (s *Service) relayInputFormat(ss *session) (string, error) {
 
 // relayJoinQuery is the relay URL query naming a reader's join point.
 const relayJoinQuery = "join"
+
+// picturesIn counts the pictures that a session's readers were given, and the full
+// ones among them. Only the tap of a transport stream knows them.
+// The readers' input stops where the picture's time began anew while it was away.
+func (s *Service) picturesIn(ss *session) func() (transcode.PictureCount, bool) {
+	if g := s.sessionGrant(ss); g != nil {
+		g.paired.Store(true)
+	}
+	return func() (transcode.PictureCount, bool) {
+		g := s.sessionGrant(ss)
+		if g == nil {
+			return transcode.PictureCount{}, false
+		}
+		g.mu.Lock()
+		t := g.tap
+		g.mu.Unlock()
+		return transcode.PictureCount{All: g.pictures.Load(), Full: g.fullOnes.Load(), Anew: g.anew.Load()}, t != nil && t.ts != nil
+	}
+}
 
 func (s *Service) sessionGrant(ss *session) *inputGrant {
 	if ss == nil {

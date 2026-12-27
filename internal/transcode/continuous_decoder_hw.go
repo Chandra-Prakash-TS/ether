@@ -539,6 +539,8 @@ func (d *liveHardwareDecoder) StarvingErrors() (time.Duration, bool) {
 	return d.current.Load().StarvingErrors()
 }
 
+func (d *liveHardwareDecoder) PictureAway() time.Duration { return d.current.Load().PictureAway() }
+
 func (d *liveHardwareDecoder) Diagnostics() string {
 	return d.current.Load().Diagnostics()
 }

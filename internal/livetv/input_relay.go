@@ -128,6 +128,11 @@ type inputGrant struct {
 	paced       atomic.Bool  // initial provider tune-gap slot booked once per grant
 	reported    atomic.Bool  // the grant's session has been counted in history
 	handOver    atomic.Int64 // how far its reader runs ahead when it copies whole pieces (time.Duration); see relayProducer.handOver
+	pictures    atomic.Int64 // starts of pictures its readers were given; see picturesIn
+	fullOnes    atomic.Int64 // and of full pictures
+	anew        atomic.Int64 // how often they were stopped because the picture's time began anew
+	anewAt      atomic.Int64 // and where, the last time
+	paired      atomic.Bool  // its readers decode, and pair picture with sound; see picturesIn
 	service     *Service
 	direct      *directStreamState // shared reuse/re-resolve state for direct live streams
 

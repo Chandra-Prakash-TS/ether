@@ -3,6 +3,7 @@ package transcode
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
@@ -80,7 +81,11 @@ type DecoderRequest struct {
 	// LiveInputKey identifies the same channel input across grants and URL
 	// renewals. It scopes speed decisions when the probe lacks scan type.
 	LiveInputKey string
-	Loop         bool // repeat a local cached master seamlessly; incompatible with Live and URLs
+	// PicturesIn counts the starts of pictures the input has been given so far, false
+	// if nobody counts them. A picture that stays away while none goes in is the
+	// provider's.
+	PicturesIn func() (PictureCount, bool)
+	Loop       bool // repeat a local cached master seamlessly; incompatible with Live and URLs
 	// AudioIndex is the input's audio track to decode, counted among its
 	// audio streams (0 = first). Callers pick it by language.
 	AudioIndex int
@@ -92,6 +97,14 @@ type DecoderRequest struct {
 // The caller splices a replacement decoder into its existing output timeline.
 // PMT version bumps and unrelated elementary streams alone are not changes.
 var ErrInputChanged = errors.New("transcode: live input changed its streams")
+
+// ErrPictureBack is the ErrInputChanged of an input that sent sound without a
+// picture for a while and sends pictures again.
+var ErrPictureBack = fmt.Errorf("%w: the picture was away", ErrInputChanged)
+
+// PictureCount is what an input has been given: pictures and the full ones among
+// them; and how often it was stopped because its picture's time began anew.
+type PictureCount struct{ All, Full, Anew int64 }
 
 // Decoder yields frames already in Format, one per call, paced by the caller.
 // Next blocks until a frame is ready; it returns io.EOF at end of input, and

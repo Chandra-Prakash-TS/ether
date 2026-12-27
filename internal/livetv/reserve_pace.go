@@ -9,11 +9,11 @@ import (
 )
 
 const (
-	// steadyReserveTempo is the imperceptible playout rate (~3.5% slower than
-	// real time) used on Balanced and Rock solid while the stability reserve
-	// is below its target. Video frame cadence stretches to match WSOLA
-	// pitch-preserved audio so A/V sync never drifts.
-	steadyReserveTempo      = 0.965
+	// steadyReserveTempo is the playout rate while the reserve is below its
+	// target: a channel runs at its own speed. It used to run 3.5% slower to
+	// fill the reserve, with its sound stretched, and music came out wavy for
+	// minutes. Fitting in a piece of sound works for one voice, not for a chord.
+	steadyReserveTempo      = 1.0
 	steadyReserveHysteresis = 500 * time.Millisecond
 )
 
@@ -31,10 +31,9 @@ type pacedVideo struct {
 	emitted   bool
 }
 
-// reservePacer stretches decoded RawFrames inside one continuous broadcast
-// output when a channel's stability reserve is below its preset target, and
-// returns smoothly to 1.0x once the target is reached. It never runs faster
-// than 1.0x.
+// reservePacer hands decoded RawFrames on as they are at 1.0x, which is the only
+// rate in use (steadyReserveTempo). Below it, it would stretch picture and sound.
+// It never runs faster than 1.0x.
 type reservePacer struct {
 	format     transcode.RawFormat
 	input      *broadcastInput

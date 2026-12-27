@@ -13,12 +13,9 @@ import (
 // over. It is server-wide (config.LiveTV.Stability) with a per-channel
 // override (Channel.Stability).
 //
-// Ether never delays a tune to build a reserve. An HLS backlog or a faster-
-// than-real-time burst accrues immediately; when Balanced or Rock solid is
-// still below its target (at tune-in on a 1x MPEG-TS stream, or after a
-// stall drains the reserve), Steady plays out imperceptibly slower (~3.5%,
-// with pitch-preserved WSOLA audio) until the target is reached, then
-// returns to 1.0x. Fastest always plays at 1.0x.
+// Ether never delays a tune to build a reserve, and never plays slower for it.
+// What the provider hands over faster than real time (an HLS backlog, a burst)
+// is the reserve. One that sends only at real time gives none.
 const (
 	stabilityFastest   = config.LiveTVStabilityFastest
 	stabilityBalanced  = config.LiveTVStabilityBalanced

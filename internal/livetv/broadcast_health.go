@@ -185,8 +185,8 @@ func (d *providerBroadcastDecoder) observeDecodeRate(now time.Time, decodedAhead
 			return
 		}
 		decoded := time.Duration(pairs-d.decodeWindowPairs) * d.frame
-		// Allow ordinary scheduling jitter and the reserve pacer's 0.965x
-		// rate. A decoder sustaining 0.9x falls below this threshold.
+		// Allow ordinary scheduling jitter. A decoder sustaining 0.9x falls
+		// below this threshold.
 		switch {
 		case decoded >= elapsed*94/100:
 			if trial, ok := d.currentDecoder().(interface{ ConfirmLiveVideoRate() }); ok && d.decodeEpoch.Load() == epoch {

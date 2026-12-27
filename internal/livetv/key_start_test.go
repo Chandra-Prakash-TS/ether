@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -227,6 +228,12 @@ func (p *pacedInputs) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if path == "/gone.ts" || path == "/late.ts" {
 		status = http.StatusNotFound
+	}
+	if path == "/refused.ts" {
+		return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
+	}
+	if path == "/full.ts" {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/plain"}}, Body: io.NopCloser(strings.NewReader("Too many connections")), Request: r}, nil
 	}
 	if status != http.StatusOK {
 		return &http.Response{StatusCode: status, Header: http.Header{}, Body: http.NoBody, Request: r}, nil
@@ -458,6 +465,145 @@ func TestAnInputThatGaveWayGetsOneTurnMore(t *testing.T) {
 				}
 				if all != tc.openings {
 					t.Fatalf("openings: %v, want %d", inputs.openings, tc.openings)
+				}
+			})
+		})
+	}
+}
+
+// One input sends, but without a keyframe Ether can see, and the other answers in text
+// that its account is full. The one that sends is played, whatever their order, and
+// nobody waits until the full one has been asked five times.
+func TestAnInputThatSendsGoesBeforeOneThatRefusesInText(t *testing.T) {
+	for name, tc := range map[string]struct {
+		shared bool
+		inputs []string
+		full   int // openings of the full one
+	}{
+		"own output":                        {inputs: []string{"none", "full"}, full: 1},
+		"own output, the full one first":    {inputs: []string{"full", "none"}, full: 2},
+		"shared output":                     {shared: true, inputs: []string{"none", "full"}, full: 1},
+		"shared output, the full one first": {shared: true, inputs: []string{"full", "none"}, full: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, err := store.OpenPath(context.Background(), filepath.Join(t.TempDir(), "ether.db")) // a bubble cannot own a PostgreSQL connection
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			synctest.Test(t, func(t *testing.T) {
+				inputs := &pacedInputs{opened: map[string]time.Time{}, ended: map[string]time.Time{}}
+				o := Options{DB: db, HTTPClient: &http.Client{Transport: inputs}, Transcoder: &startingTranscoder{}, Now: time.Now}
+				if tc.shared {
+					o.Transcoder = probedAdmission{probed: make(chan struct{}, 9)}
+				}
+				s := testService(t, o)
+				defer func() {
+					s.Close()
+					time.Sleep(time.Minute)
+				}()
+				s.inputRelay.host = "127.0.0.1:1"
+				s.inputRelay.grants = map[[sha256.Size]byte]*inputGrant{}
+				s.inputRelay.bySess = map[*session]*inputGrant{}
+				c, err := s.SaveChannel(context.Background(), Channel{Name: name, Number: "1", Kind: "iptv", Enabled: true, PlaybackMode: PlaybackCopyFirst, StreamSources: namedInputs("http://p.invalid/%s.ts", tc.inputs)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				began := time.Now()
+				if tc.shared {
+					admitted, code, _, err := s.admitSteady(context.Background(), c)
+					if err != nil || code != "" || admitted == nil || admitted.link == nil {
+						t.Errorf("does not start: %v %s", err, code)
+					} else {
+						defer admitted.link.close(s)
+					}
+				} else if _, err := s.Tune(context.Background(), &core.User{ID: 1, IsOwner: true}, c.ID, core.ClientCaps{ClientID: "x", VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}}); err != nil {
+					t.Errorf("does not start: %v", err)
+				}
+				took := time.Since(began)
+				inputs.mu.Lock()
+				defer inputs.mu.Unlock()
+				t.Logf("after %s, openings %v", took, inputs.openings)
+				if inputs.openings["/none.ts"] > 2 || inputs.openings["/full.ts"] > tc.full {
+					t.Errorf("openings: %v", inputs.openings)
+				}
+			})
+		})
+	}
+}
+
+// An input that failed a moment ago is asked when the others bring nothing. When its
+// account is full just then, its place is waited for like that of any other. And the
+// input that sent gets its one turn more also where the provider allows one connection.
+func TestTheLastInputsWaitForAPlaceToo(t *testing.T) {
+	for name, tc := range map[string]struct {
+		inputs []string
+		rests  string        // the input that failed a moment ago
+		full   time.Duration // how long its account stays full
+		one    bool          // all inputs on one login with one connection
+		plays  string
+	}{
+		"the resting one is well":         {inputs: []string{"refused", "good"}, rests: "good", plays: "good"},
+		"the resting one is full for 2 s": {inputs: []string{"refused", "good"}, rests: "good", full: 2 * time.Second, plays: "good"},
+		"one connection for both":         {inputs: []string{"none", "gone"}, one: true, plays: "none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, err := store.OpenPath(context.Background(), filepath.Join(t.TempDir(), "ether.db")) // a bubble cannot own a PostgreSQL connection
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			synctest.Test(t, func(t *testing.T) {
+				inputs := &pacedInputs{opened: map[string]time.Time{}, ended: map[string]time.Time{}}
+				s := testService(t, Options{DB: db, HTTPClient: &http.Client{Transport: inputs}, Transcoder: &startingTranscoder{}, Now: time.Now})
+				defer func() {
+					s.Close()
+					time.Sleep(time.Minute)
+				}()
+				s.inputRelay.host = "127.0.0.1:1"
+				s.inputRelay.grants = map[[sha256.Size]byte]*inputGrant{}
+				s.inputRelay.bySess = map[*session]*inputGrant{}
+				sources := namedInputs("http://p.invalid/%s.ts", tc.inputs)
+				for i := range sources {
+					login := sources[i].ID
+					if tc.one {
+						login = "one"
+					}
+					sources[i].AuthSourceID = login
+					if _, err := s.ImportSource(context.Background(), Source{ID: login, Name: login, Playlist: "#EXTM3U\n#EXTINF:-1,News\n" + sources[i].URL + "\n"}); err != nil {
+						t.Fatal(err)
+					}
+					entry, err := s.sourceEntry(context.Background(), login)
+					if err != nil {
+						t.Fatal(err)
+					}
+					entry.limit, entry.slotWait = 1, 10*time.Second
+					s.setSourceEntry(login, entry)
+				}
+				c, err := s.SaveChannel(context.Background(), Channel{Name: name, Number: "1", Kind: "iptv", Enabled: true, OwnerStreamSources: true, PlaybackMode: PlaybackCopyFirst, StreamSources: sources})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, src := range c.StreamSources {
+					if src.ID == tc.rests {
+						s.recordSourceHealth(c.ID, src, providerResponseError(http.StatusServiceUnavailable), false)
+					}
+				}
+				if tc.full > 0 {
+					release, err := s.holdProviderInput(tc.rests, "another channel", 1)
+					if err != nil {
+						t.Fatal(err)
+					}
+					time.AfterFunc(tc.full, release)
+				}
+				began := time.Now()
+				info, err := s.Tune(context.Background(), &core.User{ID: 1, IsOwner: true}, c.ID, core.ClientCaps{ClientID: "x", VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}})
+				took := time.Since(began)
+				inputs.mu.Lock()
+				defer inputs.mu.Unlock()
+				t.Logf("plays %q after %s, openings %v, %v", info.ActiveSourceID, took, inputs.openings, err)
+				if err != nil || info.ActiveSourceID != tc.plays {
+					t.Errorf("plays %q, want %q: %v", info.ActiveSourceID, tc.plays, err)
 				}
 			})
 		})

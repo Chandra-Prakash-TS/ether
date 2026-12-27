@@ -1125,8 +1125,9 @@ func (s *Service) startIPTV(ctx context.Context, ss *session, relaySeed *steadyL
 				candidates = append(candidates, turn)
 				failures = slices.DeleteFunc(failures, func(f TuneInputFailure) bool { return f.Input == turn.ID })
 				remaining = iptvProbeBudget
-			case len(resting) > 0 && remaining > openingGap:
+			case len(resting) > 0 && remaining > openingGap && ctx.Err() == nil:
 				candidates, resting = append(candidates, resting...), nil
+				primaryCount = len(candidates) // a full one of them is waited for, too
 			}
 		}
 		if index >= len(candidates) {

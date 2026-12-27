@@ -113,11 +113,10 @@ func (m *Manager) startContinuousCommand(ctx context.Context, cmd Command, drain
 	}}
 	cmd.Stderr = stderrLines
 	rejected := cmd.hardwareRejectedParameters
-	if rejected != nil {
-		cmd.hardwareRejectedParameters = func() bool {
-			stderrLines.Flush()
-			return rejected()
-		}
+	cmd.hardwareRejectedParameters = func() bool {
+		stderrLines.Flush()
+		// One that was killed on Windows says nothing and looks like any other failure.
+		return strings.TrimSpace(stderr.String()) == "" || rejected != nil && rejected()
 	}
 	cmd.channelWork, cmd.measuring = true, ctx.Value(measuringKey{}) != nil
 	cmd.Background = cmd.Background || besideViewers(ctx)

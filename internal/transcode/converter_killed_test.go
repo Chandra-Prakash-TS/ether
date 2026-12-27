@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
@@ -151,27 +152,37 @@ func cardsAside(m *Manager) int {
 
 // A channel's converter has its own way back. A kill leaves its card alone, too.
 func TestAKilledChannelLeavesTheCardAlone(t *testing.T) {
-	killed := diedOf(t, "KILL", false)
-	fr := newFakeRunner()
-	m := newTestManager(t, fr, config.Transcode{HWAccel: "auto"}, WithBuffering(time.Hour, 0, 0))
-	req := transcodeRequest(t, "channel")
-	req.LiveInput, req.Info.Duration = true, 0
-	s := startSession(t, m, req)
-	if code := get(t, s, 0).Code; code != http.StatusOK {
-		t.Fatalf("the first segment: %d", code)
-	}
-	card := argValue(fr.lastStart(), "-c:v")
-	if card == "libx264" {
-		t.Fatal("the channel isn't on the card")
-	}
-	fr.mu.Lock()
-	p := fr.procs[len(fr.procs)-1]
-	fr.mu.Unlock()
-	p.fate = killed
-	p.Stop()
-	waitFor(t, "a new converter for the channel", func() bool { return fr.startCount() > 1 })
-	if now, aside := argValue(fr.lastStart(), "-c:v"), cardsAside(m); now != card || aside != 0 {
-		t.Errorf("the card was changed: %s, then %s, %d set aside", card, now, aside)
+	for name, tc := range map[string]struct {
+		fate  error
+		stays bool
+	}{
+		"killed": {fate: diedOf(t, "KILL", false), stays: true},
+		// Only the channel itself leaves the card: nobody knows what ended it.
+		"killed on Windows": {fate: errors.New("exit status 1")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fr := newFakeRunner()
+			m := newTestManager(t, fr, config.Transcode{HWAccel: "auto"}, WithBuffering(time.Hour, 0, 0))
+			req := transcodeRequest(t, "channel")
+			req.LiveInput, req.Info.Duration = true, 0
+			s := startSession(t, m, req)
+			if code := get(t, s, 0).Code; code != http.StatusOK {
+				t.Fatalf("the first segment: %d", code)
+			}
+			card := argValue(fr.lastStart(), "-c:v")
+			if card == "libx264" {
+				t.Fatal("the channel isn't on the card")
+			}
+			fr.mu.Lock()
+			p := fr.procs[len(fr.procs)-1]
+			fr.mu.Unlock()
+			p.fate = tc.fate
+			p.Stop()
+			waitFor(t, "a new converter for the channel", func() bool { return fr.startCount() > 1 })
+			if now, aside := argValue(fr.lastStart(), "-c:v"), cardsAside(m); (now == card) != tc.stays || aside != 0 {
+				t.Errorf("the channel had %s, then %s; %d cards rest or are set aside", card, now, aside)
+			}
+		})
 	}
 }
 

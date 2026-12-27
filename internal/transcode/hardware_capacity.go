@@ -731,7 +731,11 @@ func (m *Manager) hasHardwareFallbackCPU() bool {
 // run should skip pausing the GPU gate. Parameter/decode retries and
 // non-encoder/source failures (e.g. upstream network resets) retry on hardware
 // immediately without cooling down the device or dropping the node from the pool.
+// One that was killed on Windows says nothing: only its own stream leaves the card.
 func skipHardwareCooldown(s runSpec, stderr string) bool {
+	if strings.TrimSpace(stderr) == "" {
+		return true
+	}
 	if (hardwareInitCheck{device: true}).failed(stderr) {
 		return false
 	}

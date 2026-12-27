@@ -15,10 +15,10 @@ import (
 )
 
 // cardsManager has two cards, as after a detection whose result is stored.
-func cardsManager(t *testing.T) (m *Manager, first, second core.HWAccel) {
+func cardsManager(t *testing.T, opts ...Option) (m *Manager, first, second core.HWAccel) {
 	t.Helper()
 	dir := t.TempDir()
-	m = newDeferredManagerIn(t, newFakeRunner(), dir, WithHardwareCapabilityCache(CapabilityCachePath(dir, "hardware.json")), testHardwareIdentity("GPU:driver1"))
+	m = newDeferredManagerIn(t, newFakeRunner(), dir, append(opts, WithHardwareCapabilityCache(CapabilityCachePath(dir, "hardware.json")), testHardwareIdentity("GPU:driver1"))...)
 	first = core.HWAccel{Name: AccelNVENC, Device: "0", Encoders: []string{"h264_nvenc"}}
 	second = core.HWAccel{Name: AccelNVENC, Device: "1", Encoders: []string{"h264_nvenc"}}
 	other := &hardwareState{ffmpeg: "ffmpeg", hw: second}
@@ -111,7 +111,7 @@ func TestTheWayBackNeedsNoEmptyCard(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				m, card, _ := cardsManager(t)
+				m, card, _ := cardsManager(t, WithHardwareProbeIdle(func() bool { return false })) // somebody watches all the time
 				fr := m.runner.(hardwareRunner).Runner.(*fakeRunner)
 				res, err := m.hwGate.acquire(t.Context(), Command{Args: []string{"-c:v", "h264_nvenc", "-gpu", card.Device}, hardwareLoad: tc.running}, m.log)
 				if err != nil {

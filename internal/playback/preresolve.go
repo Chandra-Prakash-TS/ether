@@ -974,6 +974,7 @@ func (m *Manager) CopySilent(user *core.User, key core.RatingKey, caps core.Clie
 type silentWarmKey struct{}
 
 func (e *warmEntry) noteSilent(m *Manager, res *core.Resolution) {
+	e.arrival.gaveUp.Store(true)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if e.silent == nil {

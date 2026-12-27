@@ -55,6 +55,7 @@ type startupArrival struct {
 	began  atomic.Int64 // when the copy that is being opened was chosen, 0 before
 	quiet  atomic.Int64 // the same for the first of the copies that sent nothing in a row
 	read   atomic.Bool  // that copy has been read; what is left does not depend on it
+	gaveUp atomic.Bool  // one of the copies since quiet was given up, for it sent nothing
 	files  core.LocalFileWatch
 }
 
@@ -88,8 +89,9 @@ func (a *startupArrival) nothingRead(now time.Time) bool {
 func (a *startupArrival) chose(now time.Time) {
 	a.read.Store(false)
 	a.began.Store(now.UnixNano())
-	if quiet := a.quiet.Load(); quiet == 0 || max(a.last.Load(), a.opened.Load()) > quiet {
+	if quiet := a.quiet.Load(); quiet == 0 || a.last.Load() > quiet || a.opened.Load() > quiet && !a.gaveUp.Load() {
 		a.quiet.Store(now.UnixNano())
+		a.gaveUp.Store(false)
 	}
 }
 
@@ -108,7 +110,10 @@ func (a *startupArrival) whileComing(ctx context.Context, from *atomic.Int64) (w
 	go func() {
 		tick := time.NewTicker(100 * time.Millisecond)
 		defer tick.Stop()
-		for !a.silent(from, time.Now(), startupCandidateIdle) {
+		// Who waits for the copies in a row does not wait for the next one after the first
+		// was given up, though that one may just have been opened.
+		given := func() bool { return from == &a.quiet && a.gaveUp.Load() && a.nothingRead(time.Now()) }
+		for !a.silent(from, time.Now(), startupCandidateIdle) && !given() {
 			select {
 			case <-ctx.Done():
 				return

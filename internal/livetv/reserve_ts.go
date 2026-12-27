@@ -719,8 +719,12 @@ func tsSoundType(t byte, descriptors []byte) bool {
 	case 0x06:
 		for d := descriptors; len(d) >= 2; d = d[2+int(d[1]):] {
 			switch d[0] {
-			case 0x6a, 0x7a, 0x7b, 0x7c, 0x7f:
+			case 0x6a, 0x7a, 0x7b, 0x7c:
 				return true
+			case 0x7f: // DVB's extension: DTS-HD, DTS Neural, AC-4, DTS-UHD, but TTML text too
+				if d[1] > 0 && (d[2] == 0x0e || d[2] == 0x0f || d[2] == 0x15 || d[2] == 0x21) {
+					return true
+				}
 			case 0x05: // registration
 				switch string(d[2 : 2+int(d[1])]) {
 				case "AC-3", "EAC3", "Opus", "DTS1", "DTS2", "DTS3":

@@ -451,6 +451,7 @@ func TestAReconnectWithoutPictures(t *testing.T) {
 // future), nor does one with a clock of its own, and each is heard afterwards.
 func TestAReconnectGoesOnWithTheChannelsOwnTime(t *testing.T) {
 	const hour = 3600 * int64(tsClockHz)
+	ttml := []byte{0x06, 0xe1, 0x02, 0xf0, 3, 0x7f, 1, 0x20}
 	sound, private, subtitle := []byte{0x0f, 0xe1, 0x02, 0xf0, 0}, []byte{0x06, 0xe1, 0x02, 0xf0, 0}, []byte{0x06, 0xe1, 0x02, 0xf0, 2, 0x59, 0}
 	for _, tc := range []struct {
 		name   string
@@ -466,6 +467,7 @@ func TestAReconnectGoesOnWithTheChannelsOwnTime(t *testing.T) {
 		{name: "a picture that ended 14 hours ago", stream: sound, ended: true, jump: 14 * hour},
 		{name: "subtitles five seconds ahead", stream: subtitle, at: 5 * tsClockHz},
 		{name: "private data that stops with the picture", stream: private, beside: true},
+		{name: "text that stops with the picture", stream: ttml, beside: true},
 		{name: "private data five seconds ahead", stream: private, at: 5 * tsClockHz},
 		{name: "private data an hour ahead", stream: private, at: hour},
 		{name: "a second sound five seconds ahead", stream: sound, at: 5 * tsClockHz},

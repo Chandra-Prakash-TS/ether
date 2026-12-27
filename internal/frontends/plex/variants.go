@@ -1124,10 +1124,6 @@ func partKeepsAdmittedRelease(download, pluginMusic bool) bool {
 	return !download || pluginMusic
 }
 
-// pickedVersionWait is what the copies of a picked version may take before the
-// nearest other version plays. A test shortens it.
-var pickedVersionWait = 10 * time.Second
-
 func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, allowSlotDiscovery, allowVersionCopy bool) (*frontend.PlaySession, error) {
 	if isReleaseChoice(selector) {
 		allowFallback := allowSlotDiscovery && (allowVersionCopy || frontend.PrerollPreparation(ctx))
@@ -1239,9 +1235,14 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		playCtx = frontend.WithExplicitPlay(ctx)
 	}
 	givesWay := allowVersionCopy && issued && !s.isExpKindKey(key)
+	var ready []frontend.ReleaseVariant
+	var pressed *frontend.PickedPress
 	if givesWay {
+		ready = s.readyInstead(ik, selector)
+		pressed = s.pickedPresses.began(pressKey{ik, selector}, 0, time.Now())
+		defer s.pickedPresses.end(pressKey{ik, selector})
 		var cancel context.CancelFunc
-		playCtx, cancel = context.WithTimeout(playCtx, pickedVersionWait)
+		playCtx, cancel = s.withPickedPatience(playCtx, pr, key, caps, pressed, len(ready) > 0)
 		defer cancel()
 	}
 	openCtx := playCtx
@@ -1259,14 +1260,14 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		// slot while preserving the Media and Part IDs the client selected.
 		ps, err = frontend.RetryVersionCopy(playCtx, offer, "", err, open)
 	}
-	if err == nil || !givesWay || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) && !frontend.VersionGivesWay(err) {
+	if err == nil || !givesWay || ctx.Err() != nil || playCtx.Err() == nil && !frontend.VersionGivesWay(err) {
 		return ps, err
 	}
 	t, titleErr := s.metadataTitle(ctx, pr, key)
 	if titleErr != nil || t == nil {
 		return nil, err
 	}
-	return s.playNearestVersion(ctx, pr, t, caps, selector, err)
+	return s.playNearestVersion(ctx, pr, t, caps, selector, pressed, ready, err)
 }
 
 // admittedMedia is the Media id a prepared request plays: the Part it

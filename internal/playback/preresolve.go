@@ -65,7 +65,8 @@ type warmEntry struct {
 	// held is closed when that wait begins. Nobody waits for the tracks then:
 	// they can't come before the viewer has stayed and an indexer has answered.
 	held          chan struct{}
-	plexTap       bool // guarded by Manager.mu
+	plexTap       bool           // guarded by Manager.mu
+	arrival       startupArrival // of the copy a queue or page opened first
 	headers       plexHeaderProbe
 	tapHeaders    *plexTapHeaders
 	missingUsenet *missingUsenetChecks
@@ -898,6 +899,30 @@ func (m *Manager) HasActivePrepare(user *core.User, key core.RatingKey, caps cor
 	return false
 }
 
+// SourceArriving reports whether the copy a Play of this title opens still gets
+// somewhere, and whether it waits for the disk of an own file, which may sleep.
+func (m *Manager) SourceArriving(user *core.User, key core.RatingKey, caps core.ClientCaps) (arriving, disk bool) {
+	if user == nil || caps.ClientID == "" {
+		return false, false
+	}
+	now, surface := time.Now(), m.playbackSurface(string(caps.Protocol))
+	look := func(id identity, a *startupArrival) {
+		if a != nil && id.userID == user.ID && id.clientID == caps.ClientID && id.key == key && id.surface == surface {
+			arriving = arriving || a.coming(now)
+			disk = disk || a.files.Pending()
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k, f := range m.flights {
+		look(k.id, f.arrival)
+	}
+	for id, e := range m.warm {
+		look(id, &e.arrival)
+	}
+	return arriving, disk
+}
+
 // waitActivePrepare joins a foreground Prepare until it publishes the probed
 // session. Once either path has a source, use the remaining probe budget.
 func (m *Manager) waitActivePrepare(ctx context.Context, pf *flight, searchDeadline, deadline time.Time, id identity, user *core.User, key core.RatingKey, caps core.ClientCaps) error {
@@ -1500,6 +1525,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 		}
 		e.setCancel(cancel)
 		ctx = context.WithValue(ctx, warmOpenOwnerKey{}, e)
+		ctx = core.WithSourceProgress(e.arrival.watch(ctx), &core.SourceProgress{Received: e.arrival.note})
 		if caps.Protocol == "plex" {
 			ctx = context.WithValue(ctx, plexHeaderProbeKey{}, &e.headers)
 		}

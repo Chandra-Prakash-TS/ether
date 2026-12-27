@@ -1400,6 +1400,10 @@ func (m *Manager) selectInitialSource(ctx context.Context, s *session, profile c
 			if cooled := cooldown.Failure(); cooled != nil && openFailuresSettled {
 				return nil, cooled
 			}
+			if errors.Is(err, core.ErrPlaybackSourceTimeout) && shouldRememberTransientOpenFailure(err, false) {
+				// Auto may come next in the same press and must not meet it again.
+				m.noteTransientAttemptFailure(s.ident.key, s.title, res, err)
+			}
 			if errors.Is(err, frontend.ErrTrackSourceUnavailable) || errors.Is(err, core.ErrDownloadQueued) ||
 				errors.Is(err, core.ErrPreparing) || errors.Is(err, core.ErrDownloadLimit) || errors.Is(err, core.ErrDownloadRefused) ||
 				errors.Is(err, core.ErrReleaseIdentity) || errors.Is(err, core.ErrLocalRootOffline) {

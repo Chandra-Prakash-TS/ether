@@ -515,6 +515,10 @@ var (
 	ErrClientConversionRefused        = errors.New("client requested playback without conversion")
 )
 
+// ErrSourceResting is an account that takes a short rest after failures. It says
+// nothing about the copy that was asked for.
+var ErrSourceResting = fmt.Errorf("%w", ErrSourceUnavailable)
+
 // ChannelSourceLimitError means that every copy of a title that is left is
 // above the bitrate limit of the channel's request. It comes with
 // ErrNotAvailable.
@@ -542,13 +546,13 @@ var ErrKindCandidatesRejected = fmt.Errorf("releases found but rejected: %w", Er
 
 const ReasonNotMediaFile = "Not a media file"
 
+// ReasonOtherTitle blocks a release for what it is, not for how it reads.
+const ReasonOtherTitle = "release names the other title"
+
 // ErrNotMediaFile identifies a release rejected for executable content.
 var ErrNotMediaFile = notMediaFileError{}
 
 type notMediaFileError struct{}
-// ReasonOtherTitle blocks a release for what it is, not for how it reads.
-const ReasonOtherTitle = "release names the other title"
-
 
 func (notMediaFileError) Error() string { return ReasonNotMediaFile }
 func (notMediaFileError) Unwrap() error { return ErrReleaseRejected }

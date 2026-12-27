@@ -933,6 +933,9 @@ func runGrantedFileIO[T any](ctx context.Context, cleanup func(T), fn func() (T,
 	if ctx != nil && core.LocalStartupIOAllowed(ctx) {
 		return core.RunLocalStartupIO(ctx, nil, cleanup, fn)
 	}
+	if ctx != nil {
+		defer core.WatchLocalFile(ctx)()
+	}
 	return runFSWithContext(ctx, cleanup, fn)
 }
 

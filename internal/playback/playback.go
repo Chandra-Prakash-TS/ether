@@ -72,8 +72,11 @@ type Deps struct {
 	ReadMatroskaTracks func(context.Context, io.ReaderAt, int64) []core.StreamInfo
 	Resolver           core.Resolver
 	Engine             core.Engine
-	Transcoder         core.Transcoder
-	Catalog            core.Catalog
+	// WaitSourceRest waits for an account that rests after failures and reports
+	// whether one is ready again. False means none rests, or not before ctx ends.
+	WaitSourceRest func(context.Context) bool
+	Transcoder     core.Transcoder
+	Catalog        core.Catalog
 	// Cache, when set, receives pins for live and in-progress releases.
 	Cache core.SegmentCache
 	// State, when set, tells which titles are in progress (cache protection).
@@ -522,6 +525,7 @@ type flight struct {
 	addonPlay *core.OnDemandPlay
 	done      chan struct{}
 	sourced   chan struct{} // closed when Prepare starts opening a resolved release
+	arrival   *startupArrival
 	headers   plexHeaderProbe
 	cancel    context.CancelFunc
 	waiters   int
@@ -1624,6 +1628,7 @@ func (m *Manager) prepareOwnedWithin(ctx context.Context, wait time.Duration, us
 		wctx, cancel := m.startupContext(parent, caps, !detail && !unattended && !preroll)
 		wctx, play := core.WithExplicitPlayLatch(wctx)
 		f = &flight{addonPlay: &core.OnDemandPlay{}, sources: newSourceLifetime(user.ID, string(caps.Protocol), caps.ClientID), done: make(chan struct{}), sourced: make(chan struct{}), cancel: cancel, play: play, preroll: preroll}
+		f.arrival, _ = wctx.Value(startupArrivalKey{}).(*startupArrival)
 		m.flights[fk] = f
 		u := *user
 		m.startFlight(wctx, f, fk, &u, caps)
@@ -2133,13 +2138,19 @@ func (m *Manager) prepare(ctx context.Context, id identity, user *core.User, cap
 			log.DebugContext(ctx, "Vela Play source preparation ready to resolve",
 				"prepare_to_resolve_ms", openStart.Sub(prepareAt).Milliseconds())
 		}
-		g, err = m.selectInitial(allowStagedHealth(ctx, s), s, profile, admit)
-		if m.takeSilentCopies(ctx, s, err) || m.pressAgain(ctx, s, openStart, err) {
+		g, err = m.selectInitial(m.allowStagedHealth(ctx, s), s, profile, admit)
+		for _, again := range []func() bool{
+			func() bool { return m.takeSilentCopies(ctx, s, err) || m.pressAgain(ctx, s, openStart, err) },
+			func() bool { return err != nil && m.waitSourceRest(ctx, s, openStart, err) },
+		} {
+			if !again() {
+				continue
+			}
 			if releaseClaim != nil {
-				releaseClaim() // of a copy admitted in the first round, if any
+				releaseClaim() // of a copy admitted in the round before, if any
 			}
 			releaseClaim = func() {}
-			g, err = m.selectInitial(allowStagedHealth(ctx, s), s, profile, admit)
+			g, err = m.selectInitial(m.allowStagedHealth(ctx, s), s, profile, admit)
 		}
 	}
 	if os.Getenv("ETHER_TRACE_PLAYBACK") != "" {

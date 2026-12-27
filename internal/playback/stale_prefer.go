@@ -284,7 +284,7 @@ func (m *Manager) noteStaleReleaseDetails(key core.RatingKey, release string, co
 }
 
 func shouldRememberTransientOpenFailure(err error, fromResume bool) bool {
-	if err == nil || permanentSourceFailure(err) || errors.Is(err, core.ErrPlaybackSourceArriving) {
+	if err == nil || permanentSourceFailure(err) || errors.Is(err, core.ErrPlaybackSourceArriving) || errors.Is(err, core.ErrSourceResting) {
 		return false
 	}
 	if errors.Is(err, core.ErrPlaybackSourceTimeout) || errors.Is(err, context.DeadlineExceeded) {

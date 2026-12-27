@@ -67,6 +67,7 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 		},
 		ReadMatroskaTracks:        transcode.ReadMatroskaTracks,
 		Resolver:                  a.resolver,
+		WaitSourceRest:            a.fetcher.WaitRest,
 		Engine:                    playbackEngine(a),
 		Transcoder:                tc,
 		Catalog:                   a.catalog,

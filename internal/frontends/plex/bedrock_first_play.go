@@ -154,6 +154,8 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	}
 	caps := s.clientCapsForKey(pr, t.Key)
 	var release string
+	var pressed *frontend.PickedPress // of a picked version
+	var silent time.Duration          // when it has had its time here if it delivers nothing
 	if play != nil {
 		selector := s.resolveVariantSelection(ctx, pr, play)
 		if isReleaseChoice(selector) || (play.mediaIndex > 0 && selector == "" && play.requestedPart == 0) {
@@ -167,6 +169,11 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 			}
 			if offer.Release.ID == release {
 				ctx = frontend.WithExactReleaseChoice(ctx, offer.Release)
+			}
+			ik := s.playIdentityFor(pr, t.Key)
+			pressed, silent = s.pickedPresses.began(pressKey{ik, selector}, itemID, time.Now()), pickedSilentWait
+			if len(s.readyInstead(ik, selector)) > 0 {
+				silent -= pickedDecisionWait
 			}
 		}
 		caps = play.sourceSelectionCaps()
@@ -191,6 +198,11 @@ func (s *Server) probePlayIntent(ctx context.Context, pr *Request, t *frontend.T
 	defer cancel()
 	if probeCtx.Err() != nil {
 		return true
+	}
+	if pressed != nil {
+		var end context.CancelFunc
+		probeCtx, end = s.limitPress(probeCtx, pr, t.Key, caps, pressed, silent, 0)
+		defer end()
 	}
 	var autoProbe func(context.Context) error
 	if !exact || release != "" {

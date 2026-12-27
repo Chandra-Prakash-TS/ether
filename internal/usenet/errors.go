@@ -43,7 +43,7 @@ var (
 	ErrNoProviders = fmt.Errorf("usenet: no usable providers: %w", core.ErrSourceUnavailable)
 	// ErrProviderBackoff means a provider is temporarily skipped after
 	// repeated connection failures.
-	ErrProviderBackoff = fmt.Errorf("usenet: provider backing off after connection failures: %w", core.ErrSourceUnavailable)
+	ErrProviderBackoff = fmt.Errorf("usenet: provider backing off after connection failures: %w", core.ErrSourceResting)
 	// ErrProviderDisabled means a provider is disabled after an
 	// authentication failure, until a background login probe succeeds or
 	// its settings change.

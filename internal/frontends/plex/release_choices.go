@@ -626,26 +626,33 @@ func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key fron
 	if err != nil {
 		return nil, err
 	}
-	ps, err := s.openReleaseChoice(ctx, pr, t, caps, selector, nil)
-	if err == nil || !allowFallback || !strings.HasPrefix(selector, releaseChoicePrefix) || ctx.Err() != nil {
+	if !allowFallback || !strings.HasPrefix(selector, releaseChoicePrefix) {
+		return s.openReleaseChoice(ctx, pr, t, caps, selector, nil, releaseChoiceWait)
+	}
+	ik := s.playIdentityFor(pr, key)
+	ready := s.readyInstead(ik, selector)
+	pressed := s.pickedPresses.began(pressKey{ik, selector}, 0, time.Now())
+	defer s.pickedPresses.end(pressKey{ik, selector})
+	pickCtx, cancel := s.withPickedPatience(ctx, pr, key, caps, pressed, len(ready) > 0)
+	defer cancel()
+	ps, err := s.openReleaseChoice(pickCtx, pr, t, caps, selector, nil, 0)
+	if err == nil || ctx.Err() != nil || pickCtx.Err() == nil && !frontend.VersionGivesWay(err) {
 		return ps, err
 	}
-	if !frontend.VersionGivesWay(err) {
-		return nil, err
-	}
-	return s.playNearestVersion(ctx, pr, t, caps, selector, err)
+	return s.playNearestVersion(ctx, pr, t, caps, selector, pressed, ready, err)
 }
 
 // playNearestVersion plays another version when no copy of the one behind selector
 // opened: one press of Play ends in an error only when nothing plays at all. The app
-// may have chosen that version itself, from the facts in the list.
-func (s *Server) playNearestVersion(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string, err error) (*frontend.PlaySession, error) {
+// may have chosen that version itself, from the facts in the list. ready are the other
+// versions that are known to be at hand.
+func (s *Server) playNearestVersion(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string, pressed *frontend.PickedPress, ready []frontend.ReleaseVariant, err error) (*frontend.PlaySession, error) {
 	// Keep the chosen Media and Part IDs. Auto can consume the tap's
 	// prepared source and the admission binds those IDs to that release.
 	if !frontend.IsPlaybackProbe(ctx) {
 		ctx = frontend.WithExplicitPlay(ctx)
 	}
-	if ps := s.openCopyInstead(ctx, pr, t, caps, selector, err); ps != nil {
+	if ps := s.openCopyInstead(ctx, pr, t, caps, selector, pressed, ready, err); ps != nil {
 		return ps, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -665,11 +672,35 @@ var copyInsteadWait = 6 * time.Second
 
 // openCopyInstead opens another copy when the picked release failed with err.
 // It returns nil when none opens in time, whatever the reason: Auto comes next
-// and says what the viewer has to know.
-func (s *Server) openCopyInstead(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string, err error) *frontend.PlaySession {
+// and says what the viewer has to know. While a copy is known to be ready, others are
+// tried only within the time the picked one had.
+func (s *Server) openCopyInstead(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string, pressed *frontend.PickedPress, ready []frontend.ReleaseVariant, err error) *frontend.PlaySession {
 	ctx, cancel := context.WithTimeout(ctx, copyInsteadWait)
 	defer cancel()
+	atHand := make(map[string]bool)
+	for _, row := range ready {
+		atHand[row.Release.ID] = true
+	}
 	dead := make(map[string]bool)
+	try := func(id string, languages []string) *frontend.PlaySession {
+		wait := releaseChoiceWait
+		if len(ready) > 0 && !atHand[id] {
+			if wait = min(wait, pickedSilentWait-pressed.Took(time.Now())); wait <= 0 {
+				return nil
+			}
+		}
+		ps, other := s.openReleaseChoice(ctx, pr, t, caps, releaseChoicePrefix+id, languages, wait)
+		if other == nil {
+			s.log.Info("plex: listed release unavailable, playing another copy", "key", t.Key, "selector", selector, "copy", id, "err", err)
+			return ps
+		}
+		dead[id] = true
+		if errors.Is(other, errCopyLanguage) {
+			s.log.Info("plex: copy has no audio in the wanted languages", "key", t.Key, "copy", id, "languages", languages)
+			dead[id] = false
+		}
+		return nil
+	}
 	open := func(copies copiesInstead) *frontend.PlaySession {
 		for _, tier := range []struct {
 			ids []string
@@ -683,15 +714,11 @@ func (s *Server) openCopyInstead(ctx context.Context, pr *Request, t *frontend.T
 				if dead[id] {
 					continue
 				}
-				ps, other := s.openReleaseChoice(ctx, pr, t, caps, releaseChoicePrefix+id, copies.languages)
-				if other == nil {
-					s.log.Info("plex: listed release unavailable, playing another copy", "key", t.Key, "selector", selector, "copy", id, "err", err)
+				if ps := try(id, copies.languages); ps != nil {
 					return ps
 				}
-				if errors.Is(other, errCopyLanguage) {
-					s.log.Info("plex: copy has no audio in the wanted languages", "key", t.Key, "copy", id, "languages", copies.languages)
-				} else {
-					failed, dead[id] = failed+1, true
+				if dead[id] {
+					failed++
 				}
 			}
 		}
@@ -703,10 +730,30 @@ func (s *Server) openCopyInstead(ctx context.Context, pr *Request, t *frontend.T
 	}
 	// No copy speaks the viewer's language: the one the title was made in is
 	// better than Auto's file, which this device may not play at all.
-	if t.Language == "" || len(copies.languages) == 0 || slices.Contains(copies.languages, t.Language) || ctx.Err() != nil {
-		return nil
+	if t.Language != "" && len(copies.languages) > 0 && !slices.Contains(copies.languages, t.Language) && ctx.Err() == nil {
+		if ps := open(s.copiesInsteadOf(ctx, pr, t, caps, selector, t.Language)); ps != nil {
+			return ps
+		}
 	}
-	return open(s.copiesInsteadOf(ctx, pr, t, caps, selector, t.Language))
+	// Auto looks for the best copy again and can meet the next broken one. What lies
+	// ready goes first, Auto's own before the others.
+	failed := 0
+	for _, row := range ready {
+		if _, tried := dead[row.Release.ID]; tried || failed == maxCopiesInstead || ctx.Err() != nil {
+			continue
+		}
+		languages := copies.languages
+		if row.Auto {
+			languages = nil
+		} else if !speaksOneOf(row.Info, languages) {
+			continue
+		}
+		if ps := try(row.Release.ID, languages); ps != nil {
+			return ps
+		}
+		failed++
+	}
+	return nil
 }
 
 // copiesInstead are the known copies to try when the picked release cannot be
@@ -809,7 +856,7 @@ func speaksOneOf(info frontend.MediaInfo, languages []string) bool {
 
 // openReleaseChoice opens the listed release behind selector. With languages it
 // refuses a file that has audio in none of them.
-func (s *Server) openReleaseChoice(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string, languages []string) (*frontend.PlaySession, error) {
+func (s *Server) openReleaseChoice(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string, languages []string, wait time.Duration) (*frontend.PlaySession, error) {
 	key := t.Key
 	source, ok := s.svc().variants.(frontend.ReleaseChoiceSource)
 	if !ok {
@@ -873,7 +920,7 @@ func (s *Server) openReleaseChoice(ctx context.Context, pr *Request, t *frontend
 	ctx = frontend.WithSourceCheck(ctx, check)
 	// Payload fetches, archive validation and provider queues can all
 	// outlast the app's wait. Keep preparing the exact release for a retry.
-	ps, err := s.plexSources().Prepare(ctx, pr.User, key, caps, release.ID, true, releaseChoiceWait)
+	ps, err := s.plexSources().Prepare(ctx, pr.User, key, caps, release.ID, true, wait)
 	if err != nil {
 		if code, _, _ := frontend.PlaybackPending(err); code != "" {
 			return nil, &releaseChoicePreparing{err: err}

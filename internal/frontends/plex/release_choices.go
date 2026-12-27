@@ -630,9 +630,16 @@ func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key fron
 	if err == nil || !allowFallback || !strings.HasPrefix(selector, releaseChoicePrefix) || ctx.Err() != nil {
 		return ps, err
 	}
-	if !versionSourceUnavailable(err) && !errors.Is(err, frontend.ErrNoSources) && !errors.Is(err, frontend.ErrSourceUnavailable) {
+	if !frontend.VersionGivesWay(err) {
 		return nil, err
 	}
+	return s.playNearestVersion(ctx, pr, t, caps, selector, err)
+}
+
+// playNearestVersion plays another version when no copy of the one behind selector
+// opened: one press of Play ends in an error only when nothing plays at all. The app
+// may have chosen that version itself, from the facts in the list.
+func (s *Server) playNearestVersion(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string, err error) (*frontend.PlaySession, error) {
 	// Keep the chosen Media and Part IDs. Auto can consume the tap's
 	// prepared source and the admission binds those IDs to that release.
 	if !frontend.IsPlaybackProbe(ctx) {
@@ -644,8 +651,8 @@ func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key fron
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	s.log.Info("plex: listed release unavailable, playing auto version", "key", key, "selector", selector, "err", err)
-	return s.prepareForRelease(ctx, pr.User, key, caps, "", false)
+	s.log.Info("plex: listed release unavailable, playing auto version", "key", t.Key, "selector", selector, "err", err)
+	return s.prepareForRelease(ctx, pr.User, t.Key, caps, "", false)
 }
 
 // maxCopiesInstead is how many other copies of the picked resolution may fail to
@@ -703,8 +710,10 @@ func (s *Server) openCopyInstead(ctx context.Context, pr *Request, t *frontend.T
 }
 
 // copiesInstead are the known copies to try when the picked release cannot be
-// opened, best first: others of its resolution, then those of the next lower
-// one. Who picks 1080p often cannot play the 4K file that Auto takes.
+// opened, best first: others of its resolution, those of the same cut before the
+// rest, then those of the next lower one. Who picks 1080p often cannot play the 4K
+// file that Auto takes. Where Auto's file is no larger than the picked one, Auto
+// comes right after the same cut.
 type copiesInstead struct {
 	same, lower []string
 	languages   []string // the audio a copy needs one of
@@ -716,13 +725,19 @@ func (s *Server) copiesInsteadOf(ctx context.Context, pr *Request, t *frontend.T
 	if !ok {
 		return copiesInstead{}
 	}
-	id, picked := strings.TrimPrefix(selector, releaseChoicePrefix), 0
+	id, picked, cut := strings.TrimPrefix(selector, releaseChoicePrefix), 0, ""
 	var pickedInfo frontend.MediaInfo
+	auto := 0 // the resolution of Auto's file, 0 when it is not known
+	if rows := s.playIDs.issued(s.playIdentityFor(pr, t.Key), s.now()); len(rows) > 0 && rows[0].Auto && !placeholderSlot(rows[0]) {
+		auto = rows[0].Release.Info.ResolutionTier()
+	}
 	named := false // the picked release's own name tells its languages
 	if offer, issued := s.issuedVersion(s.playIdentityFor(pr, t.Key), selector); issued {
 		picked, pickedInfo, named = offer.Release.Info.ResolutionTier(), offer.Info, len(offer.Release.Info.Languages) > 0
+		id, cut = offer.Release.ID, quality.MenuEdition(offer.Release)
 	} else if release, found := source.LookupReleaseChoice(ctx, t.Key, id); found {
 		picked, named = release.Info.ResolutionTier(), len(release.Info.Languages) > 0
+		cut = quality.MenuEdition(release)
 	}
 	choices, err := source.ReleaseChoices(frontend.WithLocalResponse(ctx), frontend.ResolveRequest{Title: t, Client: caps, User: pr.User}, false)
 	if picked == 0 || err != nil {
@@ -746,6 +761,9 @@ func (s *Server) copiesInsteadOf(ctx context.Context, pr *Request, t *frontend.T
 	if also != "" {
 		out.languages = append(out.languages, also)
 	}
+	sameCut := func(v frontend.ReleaseVariant) bool { return quality.MenuEdition(v.Release) == cut }
+	choices = append(slices.DeleteFunc(slices.Clone(choices), func(v frontend.ReleaseVariant) bool { return !sameCut(v) }),
+		slices.DeleteFunc(slices.Clone(choices), sameCut)...)
 	lower := 0
 	for _, choice := range choices {
 		height := choice.Release.Info.ResolutionTier()
@@ -753,8 +771,11 @@ func (s *Server) copiesInsteadOf(ctx context.Context, pr *Request, t *frontend.T
 			continue
 		}
 		switch {
+		case height == picked && auto == picked && !sameCut(choice):
+			// Auto's file is as good as any of these.
 		case height == picked:
 			out.same = append(out.same, choice.Release.ID)
+		case height < picked && auto > 0 && auto <= picked:
 		case height < picked && height > lower:
 			lower, out.lower = height, []string{choice.Release.ID}
 		case height == lower && lower > 0:

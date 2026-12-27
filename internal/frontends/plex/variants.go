@@ -94,7 +94,6 @@ func (s *Server) unboundPartSelector(ctx context.Context, pr *Request, key front
 	if pr.User == nil || !isUnboundVariantPart(id) {
 		return ""
 	}
-	now := s.now()
 	ik := s.playIdentityFor(pr, key)
 	match := func(versions []frontend.ReleaseVariant) string {
 		for _, v := range versions {
@@ -105,7 +104,7 @@ func (s *Server) unboundPartSelector(ctx context.Context, pr *Request, key front
 		}
 		return ""
 	}
-	selector := match(s.playIDs.pinned(ik, s.trackRestarts.pending(ik, now), now).variants)
+	selector := match(s.playIDs.issued(ik, s.now()))
 	if selector != "" {
 		return selector
 	}
@@ -1055,8 +1054,7 @@ func (s *Server) preparePlayback(ctx context.Context, pr *Request, p *playReques
 // A file's release that keys a configured row's Part (versionPartIdentity)
 // finds that row, so the Part opens as the row's slot.
 func (s *Server) issuedVersion(ik playIdentityKey, selector string) (frontend.ReleaseVariant, bool) {
-	now := s.now()
-	versions := s.playIDs.pinned(ik, s.trackRestarts.pending(ik, now), now).variants
+	versions := s.playIDs.issued(ik, s.now())
 	for _, v := range versions {
 		if versionIdentity(v) == selector {
 			return v, true
@@ -1125,6 +1123,10 @@ func partAllowsFallback(download, pluginMusic, fromStart bool) bool {
 func partKeepsAdmittedRelease(download, pluginMusic bool) bool {
 	return !download || pluginMusic
 }
+
+// pickedVersionWait is what the copies of a picked version may take before the
+// nearest other version plays. A test shortens it.
+var pickedVersionWait = 10 * time.Second
 
 func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key frontend.RatingKey, caps frontend.ClientCaps, selector string, allowSlotDiscovery, allowVersionCopy bool) (*frontend.PlaySession, error) {
 	if isReleaseChoice(selector) {
@@ -1236,6 +1238,12 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 	if !frontend.IsPlaybackProbe(ctx) {
 		playCtx = frontend.WithExplicitPlay(ctx)
 	}
+	givesWay := allowVersionCopy && issued && !s.isExpKindKey(key)
+	if givesWay {
+		var cancel context.CancelFunc
+		playCtx, cancel = context.WithTimeout(playCtx, pickedVersionWait)
+		defer cancel()
+	}
 	openCtx := playCtx
 	if issued && offer.Release.ID == release {
 		openCtx = frontend.WithExactReleaseChoice(openCtx, offer.Release)
@@ -1245,13 +1253,20 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		fellBack(release, err)
 		return s.prepareForRelease(ctx, pr.User, key, caps, "", false)
 	}
-	if err != nil && allowVersionCopy && slot && issued && release != selector && !s.isExpKindKey(key) {
+	if err != nil && givesWay && slot && release != selector {
 		// Plex clients can send a quality slot for the main Play action.
 		// Open its listed copy first, then try another copy within that
 		// slot while preserving the Media and Part IDs the client selected.
-		return frontend.RetryVersionCopy(playCtx, offer, "", err, open)
+		ps, err = frontend.RetryVersionCopy(playCtx, offer, "", err, open)
 	}
-	return ps, err
+	if err == nil || !givesWay || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) && !frontend.VersionGivesWay(err) {
+		return ps, err
+	}
+	t, titleErr := s.metadataTitle(ctx, pr, key)
+	if titleErr != nil || t == nil {
+		return nil, err
+	}
+	return s.playNearestVersion(ctx, pr, t, caps, selector, err)
 }
 
 // admittedMedia is the Media id a prepared request plays: the Part it

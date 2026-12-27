@@ -389,6 +389,10 @@ func VersionSlotLanguage(selector string) string {
 
 var WithVersionOffer = core.WithVersionOffer
 var RetryVersionCopy = core.RetryVersionCopy
+
+// VersionGivesWay reports a picked version that another one may replace (core.VersionGivesWay).
+func VersionGivesWay(err error) bool { return core.VersionGivesWay(err) }
+
 var WithExactReleaseChoice = core.WithExactReleaseChoice
 var WithSourceCheck = core.WithSourceCheck
 var WithVersionVariantOffer = core.WithVersionVariantOffer

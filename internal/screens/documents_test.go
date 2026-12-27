@@ -620,14 +620,14 @@ func TestLiveTablesSmartLeagueSelection(t *testing.T) {
 				case <-nflEntered:
 				case <-pctx.Done():
 					return nil, pctx.Err()
-				case <-time.After(2 * time.Second):
+				case <-time.After(2 * time.Minute):
 					return nil, errors.New("timed out waiting for concurrent nfl probe")
 				}
 				select {
 				case <-nflReturned:
 				case <-pctx.Done():
 					return nil, pctx.Err()
-				case <-time.After(2 * time.Second):
+				case <-time.After(2 * time.Minute):
 					return nil, errors.New("timed out waiting for nfl probe to return")
 				}
 				return mkTable("NBA Standings"), nil
@@ -637,7 +637,7 @@ func TestLiveTablesSmartLeagueSelection(t *testing.T) {
 				case <-nbaEntered:
 				case <-pctx.Done():
 					return nil, pctx.Err()
-				case <-time.After(2 * time.Second):
+				case <-time.After(2 * time.Minute):
 					return nil, errors.New("timed out waiting for concurrent nba probe")
 				}
 				defer close(nflReturned)

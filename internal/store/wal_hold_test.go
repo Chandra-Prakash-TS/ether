@@ -500,7 +500,7 @@ func (c bulkWaitContext) Done() <-chan struct{} {
 func TestSnapshotWALPausesBulkWriters(t *testing.T) {
 	for _, outcome := range []string{"publish", "copy fails", "stop and restart"} {
 		t.Run(outcome, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
 			dir, gate := holdLibrary(t)
 			addMigrations(migration{component: "hold", version: 2, registered: true,

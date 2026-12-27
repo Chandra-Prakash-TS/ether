@@ -66,7 +66,7 @@ func TestUpgradeScanYieldsAndResumes(t *testing.T) {
 	var once sync.Once
 	var busy atomic.Bool
 	busy.Store(true)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {

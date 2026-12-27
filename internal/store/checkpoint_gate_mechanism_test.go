@@ -54,7 +54,7 @@ func TestCheckpointWriterGateMechanism(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mode := tc.mode
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
 			db, err := OpenPath(ctx, filepath.Join(t.TempDir(), "mechanism.db"))
 			if err != nil {

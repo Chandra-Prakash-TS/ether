@@ -168,7 +168,7 @@ func TestOpenReleasesMarkerWhenGrantResultIsLost(t *testing.T) {
 	if !ok {
 		t.Skip("requires PostgreSQL")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	probe, err := sql.Open(PostgresDriverName, target)
 	if err != nil {

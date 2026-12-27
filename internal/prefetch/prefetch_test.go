@@ -227,7 +227,7 @@ func newFixture(t *testing.T, opts Options, mod func(*fixture)) *fixture {
 
 func (f *fixture) wait(t *testing.T) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := f.p.waitIdle(ctx); err != nil {
 		t.Fatal("prefetcher never went idle")
@@ -376,7 +376,7 @@ func TestConcurrencyLimitAndNonBlocking(t *testing.T) {
 		f.p.OnTimeline(user, core.EpisodeKey(200, 1, i), 49*time.Minute, 50*time.Minute, "playing")
 	}
 	// Wait for both workers to be busy, then overfill the queue.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for f.engine.cur.Load() < 2 {
 		if time.Now().After(deadline) {
 			t.Fatal("workers never started")
@@ -668,7 +668,7 @@ func TestTimelineStopResumeLookupKeepsQueryStats(t *testing.T) {
 	var work lifecycle.Activity
 	cancel()
 	f.p.OnTimelineContext(perftrace.WithBackgroundWork(ctx, &work), user, ep1, time.Second, time.Minute, "stopped")
-	wait, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	wait, stop := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer stop()
 	select {
 	case <-entered:

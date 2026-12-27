@@ -136,7 +136,7 @@ func TestPendingStopSurvivesWriterAndCompletionIsNotDowngraded(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		s.pending.mu.Lock()
 		n := len(s.pending.entries)

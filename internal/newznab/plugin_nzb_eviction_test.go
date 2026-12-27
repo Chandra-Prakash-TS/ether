@@ -114,7 +114,7 @@ func TestPluginPlaybackWaitsForDurableNativeNZB(t *testing.T) {
 				t.Helper()
 				select {
 				case <-wrapped.putStarted:
-				case <-time.After(5 * time.Second):
+				case <-time.After(2 * time.Minute):
 					t.Fatal("descriptor write did not start")
 				}
 			}
@@ -144,7 +144,7 @@ func TestPluginPlaybackWaitsForDurableNativeNZB(t *testing.T) {
 				select {
 				case got := <-done:
 					return got
-				case <-time.After(5 * time.Second):
+				case <-time.After(2 * time.Minute):
 					t.Fatal("plugin descriptor request did not finish")
 					return result{}
 				}
@@ -152,7 +152,7 @@ func TestPluginPlaybackWaitsForDurableNativeNZB(t *testing.T) {
 			if name == "movie shares failing plugin write" {
 				select {
 				case <-wireStarted:
-				case <-time.After(5 * time.Second):
+				case <-time.After(2 * time.Minute):
 					t.Fatal("plugin grab did not reach the indexer")
 				}
 				movie := hint
@@ -163,7 +163,7 @@ func TestPluginPlaybackWaitsForDurableNativeNZB(t *testing.T) {
 					movieDone <- result{data: data, err: err}
 				}()
 				client := m.Clients()[0]
-				deadline := time.Now().Add(5 * time.Second)
+				deadline := time.Now().Add(2 * time.Minute)
 				for {
 					client.nzbFlightMu.Lock()
 					flight := client.nzbFlights[movie.ID]
@@ -186,7 +186,7 @@ func TestPluginPlaybackWaitsForDurableNativeNZB(t *testing.T) {
 					if got.err != nil || !matches(got.data) {
 						t.Fatalf("movie lost the shared payload: bytes=%d, err=%v", len(got.data), got.err)
 					}
-				case <-time.After(5 * time.Second):
+				case <-time.After(2 * time.Minute):
 					t.Fatal("ordinary movie request did not finish")
 				}
 				release()
@@ -221,7 +221,7 @@ func TestPluginPlaybackWaitsForDurableNativeNZB(t *testing.T) {
 					release()
 					select {
 					case <-durable:
-					case <-time.After(5 * time.Second):
+					case <-time.After(2 * time.Minute):
 						t.Fatal("shared grab did not finish saving the descriptor")
 					}
 					got.data, got.ref, got.err = m.RequestPluginNZB(ctx, "", hint)

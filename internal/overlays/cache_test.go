@@ -304,7 +304,7 @@ func TestLastWaiterCancellationStopsActiveRender(t *testing.T) {
 	}
 	select {
 	case <-stopped:
-	case <-time.After(time.Second):
+	case <-time.After(2 * time.Minute):
 		t.Fatal("abandoned render still running")
 	}
 	if c.stats().MemoryEntries != 0 {

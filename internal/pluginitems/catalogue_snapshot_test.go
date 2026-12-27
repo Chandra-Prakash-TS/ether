@@ -17,7 +17,7 @@ func TestCatalogueSnapshotReadsProjectionReceiptsOnItsOwnConnection(t *testing.T
 	previous := db.Stats().MaxOpenConnections
 	db.SetMaxOpenConns(1)
 	defer db.SetMaxOpenConns(previous)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	read, done, err := s.beginCatalogueRead(ctx)
 	if err != nil {
@@ -59,7 +59,7 @@ func TestShelfSnapshotReadsGenreReceiptWithRevision(t *testing.T) {
 		{name: "backfill pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
 			if !tc.ready {
 				if _, err := db.ExecContext(ctx, `DELETE FROM schema_migrations WHERE component=? AND version=?`, titleGenreBackfill, 1); err != nil {

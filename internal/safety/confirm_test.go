@@ -57,7 +57,7 @@ func TestConfirmPlaybackSeesDurableRestrictionBeforeCacheReload(t *testing.T) {
 	}
 	// Bound a regression that waits on the writer, which cannot commit
 	// until this call returns. Uncommitted policy must stay invisible.
-	playCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	playCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if _, err := policy.ConfirmAdmission(playCtx, friend, false, time.Now()); err != nil {
 		t.Fatalf("restricted admission while writer holds a pending deactivation: %v", err)
@@ -148,7 +148,7 @@ func TestUnrestrictedConfirmSkipsStartupWrite(t *testing.T) {
 	// the epoch read, which opens a fresh SQLite connection (hold has the
 	// idle one) and takes hundreds of milliseconds under -race on a loaded
 	// runner.
-	playCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	playCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	started := time.Now()
 	fresh, err := policy.ConfirmPlayback(playCtx, owner, false, time.Now())

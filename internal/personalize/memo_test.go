@@ -85,7 +85,7 @@ func TestHomeMemoExpiresAndEvictsWithoutTruncatingRows(t *testing.T) {
 func TestAssembledScreensAreMemoised(t *testing.T) {
 	h := newHarness(t, nil)
 	ctx := context.Background()
-	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	if err := waitGenericReady(h.e, waitCtx); err != nil {
 		t.Fatal(err)

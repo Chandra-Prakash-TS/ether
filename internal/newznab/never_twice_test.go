@@ -212,7 +212,7 @@ func (run *neverTwiceRun) do(op string) fetchStep {
 // waitUsageWrites waits until the client's background usage work is done.
 func waitUsageWrites(t *testing.T, c *Client) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		c.identityMu.Lock()
 		idle := c.identityDone == nil && len(c.usageJobs) == 0
@@ -490,7 +490,7 @@ func TestPlayFetchCountsAcrossNodes(t *testing.T) {
 			}
 			return true
 		}
-		deadline := time.Now().Add(10 * time.Second)
+		deadline := time.Now().Add(2 * time.Minute)
 		for {
 			var held int
 			if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND granted

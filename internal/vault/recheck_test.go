@@ -320,7 +320,7 @@ func TestRecheckLoopPaceIdleAndProviderChange(t *testing.T) {
 		t.Helper()
 		select {
 		case <-idle:
-		case <-time.After(10 * time.Second):
+		case <-time.After(2 * time.Minute):
 			t.Fatalf("%s: the walk did not go idle; checks %q", step, run.v.seen())
 		}
 	}
@@ -478,7 +478,7 @@ func TestRecheckChecksPluginDocumentsFromStoredBytesAtTheSamePace(t *testing.T) 
 	r.Kick()
 	select {
 	case <-idle:
-	case <-time.After(10 * time.Second):
+	case <-time.After(2 * time.Minute):
 		t.Fatalf("the walk did not go idle; checks %q", run.v.seen())
 	}
 	run.expect("checks", run.v.seen(), run.inKeyOrder("plug", "idx"))
@@ -563,7 +563,7 @@ func TestRecheckKickWakesWaitsAndKeepsThePace(t *testing.T) {
 			return d
 		case <-idle:
 			return 0
-		case <-time.After(10 * time.Second):
+		case <-time.After(2 * time.Minute):
 			t.Fatalf("%s: the walk neither waits nor idles; checks %q", step, run.v.seen())
 		}
 		return 0

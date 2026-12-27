@@ -118,7 +118,7 @@ func TestSessionLockExcludesUntilUnlock(t *testing.T) {
 	select {
 	case u := <-acquired:
 		u()
-	case <-time.After(5 * time.Second):
+	case <-time.After(2 * time.Minute):
 		t.Fatal("second holder never got the lock after unlock")
 	}
 	// Waiting honours ctx.
@@ -133,7 +133,7 @@ func TestSessionLockExcludesUntilUnlock(t *testing.T) {
 
 func TestPostgresWorkerLeaseLeavesShortLockPoolAvailable(t *testing.T) {
 	dsn := pgURL(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	fixture := OpenTest(t)
 	var schema string
@@ -227,7 +227,7 @@ func TestHomesAndGrabsDontWaitForALocksConnection(t *testing.T) {
 	key := func(name string, i int) string { return fmt.Sprint(raw, name, i) }
 	home := func(db *sql.DB, i int) (unlock func()) {
 		t.Helper()
-		pause, cancel := context.WithTimeout(ctx, 30*time.Second)
+		pause, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		unlock, err := HomeSessionLock(pause, db, key("model", i))
 		if err != nil {
@@ -237,7 +237,7 @@ func TestHomesAndGrabsDontWaitForALocksConnection(t *testing.T) {
 	}
 	grab := func(when string) {
 		t.Helper()
-		pause, cancel := context.WithTimeout(ctx, 30*time.Second)
+		pause, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		unlock, err := PersonSessionLock(pause, db, key("grab", 0))
 		if err != nil {

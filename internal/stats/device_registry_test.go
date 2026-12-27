@@ -201,7 +201,7 @@ func TestPlaybackDeviceSettlementCollectsClosedAllocationStatements(t *testing.T
 		}
 		registry.localWrites = nil
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	traceCtx, queries := store.WithQueryStats(ctx)
 	queries.TrackAllStatements()

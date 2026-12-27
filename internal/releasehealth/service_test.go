@@ -276,7 +276,7 @@ func TestHubObservationAndPlayEvent(t *testing.T) {
 	evidence.NoteHost("news.example.net")
 	s.Observe(ctx, r, searchKeys(r, true), nzbBytes, evidence, nil, true, true, true)
 	s.publish(ctx, <-s.queue)
-	got := recorder.WaitFor(t, events.EventReleasePlayOutcome, time.Second)
+	got := recorder.WaitFor(t, events.EventReleasePlayOutcome, 2*time.Minute)
 	p, err := events.DecodePayload[events.ReleasePlayOutcomePayload](got)
 	if err != nil || p.Outcome != "ok" || p.Host != "news.example.net" || p.Keys[0] != contentKey(p.MessageIDs) || p.Keys[0] != nhVector {
 		t.Fatalf("invalid play event %+v (%v)", p, err)

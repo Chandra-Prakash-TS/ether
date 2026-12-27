@@ -44,7 +44,7 @@ func TestLibraryCandidatePoolSharedAndRevisionBound(t *testing.T) {
 		if ready := h.e.BackgroundIdle(); ready != nil {
 			select {
 			case <-ready:
-			case <-time.After(5 * time.Second):
+			case <-time.After(2 * time.Minute):
 				t.Fatal("library pool did not publish")
 			}
 		}

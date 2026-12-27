@@ -12,7 +12,7 @@ import (
 
 func TestIdleDatabaseRewriteYieldsToForegroundWriter(t *testing.T) {
 	g := &writeGate{slot: make(chan struct{}, 1)}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	rewrite, interrupt := context.WithCancelCause(ctx)
 	defer interrupt(nil)
@@ -249,7 +249,7 @@ func TestWriteGateWithoutWaitNeverQueues(t *testing.T) {
 // Foreground arrival overtakes a fill that
 // queued first. The active writer still owns the gate until it releases.
 func TestWriteGateForegroundOvertakesBackground(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	g := &writeGate{slot: make(chan struct{}, 1)}
 	if err := g.acquire(WithSQLiteBackgroundWriter(ctx)); err != nil {

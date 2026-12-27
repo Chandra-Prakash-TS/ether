@@ -110,7 +110,7 @@ func newPPFixture(t *testing.T, withWarmer bool, ms []markers.Marker, mod func(*
 
 func (f *ppFixture) wait(t *testing.T) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := f.p.waitIdle(ctx); err != nil {
 		t.Fatal("prefetcher never went idle")

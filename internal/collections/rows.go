@@ -61,6 +61,18 @@ func rowPageKeys(keys []core.RatingKey, mediaType string) ([]core.RatingKey, boo
 // row assembly before its build finishes in the background.
 var homeRowWait = 500 * time.Millisecond
 
+// previewRowWait is the same for the console's preview, which has no next read that
+// would bring a row left out. It only ends a read that hangs.
+const previewRowWait = 30 * time.Second
+
+// rowWait is how long this request waits for one row.
+func rowWait(ctx context.Context) time.Duration {
+	if core.UnhurriedRows(ctx) && core.PublishedCollectionReads(ctx) {
+		return previewRowWait
+	}
+	return homeRowWait
+}
+
 // LayoutRow serves a collection or plugin list a Recommendations page
 // places as a row: a collection by public id, or a plugin list by
 // core.PluginListRowID, read directly with no collection behind it.
@@ -141,7 +153,7 @@ func (s *Service) layoutStoredRow(ctx context.Context, user *core.User, row *spe
 // that is read from its beginning, reads only the first limit keys; any other
 // one hydrates and filters its whole list.
 func (s *Service) layoutRowKeys(ctx context.Context, user *core.User, row *specRow, limit int) ([]core.RatingKey, error) {
-	rctx, rcancel := context.WithTimeout(ctx, homeRowWait)
+	rctx, rcancel := context.WithTimeout(ctx, rowWait(ctx))
 	defer rcancel()
 	_, hasScopes := core.CollectionRowScopesFrom(ctx)
 	if core.PublishedCollectionReads(ctx) && !hasScopes && s.plainMemberViewer(user) && s.plainPersistedMembers(row) {
@@ -194,7 +206,8 @@ func (s *Service) LayoutUnwatchedHomeRow(ctx context.Context, user *core.User, i
 	if !visible(row, user) || row.lastBuilt.IsZero() {
 		return nil, false, nil
 	}
-	ctx, cancel := context.WithTimeout(core.WithPublishedCollectionReads(core.WithLocalResponse(ctx)), homeRowWait)
+	ctx = core.WithPublishedCollectionReads(core.WithLocalResponse(ctx))
+	ctx, cancel := context.WithTimeout(ctx, rowWait(ctx))
 	defer cancel()
 	keys, err := s.layoutRowKeys(ctx, user, row, maxMembers)
 	if err != nil || len(keys) == 0 {

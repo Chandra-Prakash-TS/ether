@@ -30,7 +30,7 @@ func (r talkingRunner) Start(cmd Command) (Process, error) {
 
 // A channel that the card can't process goes on on the processor. The log and the
 // owner's problem have what ffmpeg said, without the address and the channel's name. Only
-// a fault of the card itself takes it away from everybody else.
+// a fault of the card itself counts against it.
 func TestLiveHardwareFaultTellsWhatFFmpegSaid(t *testing.T) {
 	for name, tc := range map[string]struct {
 		stderr, said string
@@ -110,6 +110,6 @@ func cudaChannel() DecoderRequest {
 func (m *Manager) hardwareFailedUntil(hw core.HWAccel) (time.Time, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	until, failed := m.hwFailed[routeFor(hw)]
-	return until, failed
+	fault, failed := m.hwSuspect[routeFor(hw)]
+	return fault.at, failed
 }

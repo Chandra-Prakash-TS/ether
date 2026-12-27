@@ -52,10 +52,10 @@ func TestWorkingHardwareEncoderAndAutoDrop(t *testing.T) {
 		t.Fatalf("onChange calls after duplicate failure = %d, want 1", got)
 	}
 
-	// Runtime recovery via RecordHardwareSuccess flips WorkingHardwareEncoder back to true and fires onChange.
-	m.RecordHardwareSuccess(hw)
+	// Runtime recovery via cardBack flips WorkingHardwareEncoder back to true and fires onChange.
+	m.cardBack(hw)
 	if !m.WorkingHardwareEncoder() {
-		t.Fatal("WorkingHardwareEncoder() = false after RecordHardwareSuccess, want true")
+		t.Fatal("WorkingHardwareEncoder() = false after cardBack, want true")
 	}
 	if got := onChangeCalls.Load() - beforeChanges; got != 2 {
 		t.Fatalf("onChange calls after recovery = %d, want 2", got)
@@ -128,8 +128,8 @@ func TestWorkingHardwareEncoderAndAutoDrop(t *testing.T) {
 	if m.WorkingHardwareEncoder() {
 		t.Fatal("WorkingHardwareEncoder() = true after all detected GPUs failed, want false")
 	}
-	m.RecordHardwareSuccess(hw)
-	m.RecordHardwareSuccess(altHW)
+	m.cardBack(hw)
+	m.cardBack(altHW)
 
 	// hwAccel == "none" reports WorkingHardwareEncoder() == false.
 	cpuMgr := newTestManager(t, newFakeRunner(), config.Transcode{

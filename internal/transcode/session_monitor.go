@@ -506,6 +506,7 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		}
 		s.preparationLocked("first-segment", t)
 		r.produced++
+		r.cardWorksLocked(s.m)
 		r.maxDone = n
 		r.pollNext = n + 1
 		s.done[t][n] = true
@@ -986,7 +987,7 @@ func (s *Session) finish(r *run) {
 		if r.spec.usesHardwarePipeline() {
 			if !s.deferVAAPIRungLocked(r, "VAAPI device failed", err) {
 				if r.hardwareInit.failed(stderr) {
-					s.gpuFailover.rejectFor(s.m, r.spec.Accel, "hardware device failed")
+					s.gpuFailover.rejectFor(s.m, r.spec.Accel, stderr, "hardware device failed")
 				} else {
 					s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup timed out")
 				}
@@ -2012,4 +2013,11 @@ func (s *Session) headerRecoveryDelayLocked() time.Duration {
 		base = s.m.opts.headerRecoveryBase
 	}
 	return base * time.Duration(1<<min(max(0, len(s.headerRestarts)-1), 3))
+}
+
+// cardWorksLocked clears a suspicion against the card that made this run's piece.
+func (r *run) cardWorksLocked(m *Manager) {
+	if r.hw {
+		m.cardWorks(r.spec.Accel)
+	}
 }

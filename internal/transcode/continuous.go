@@ -44,6 +44,7 @@ type RawFrame struct {
 
 type DecoderRequest struct {
 	SessionID    string
+	Channel      string // as in EncoderRequest
 	InputURL     string // playback input or loopback-granted provider URL; never put on a command line raw
 	InputHeaders http.Header
 	Format       RawFormat // decoder scales, frame-rate converts and resamples to this
@@ -106,6 +107,7 @@ type Decoder interface {
 
 type EncoderRequest struct {
 	SessionID       string
+	Channel         string          // the channel, the same in all its encoders and decoders
 	Source          RawFormat       // what Write receives
 	Decision        core.Decision   // output codec, size, bitrate, audio; fixed for life; HW from HWAccel
 	ClientCaps      core.ClientCaps // viewer limits used for optional RTX VSR upscale headroom

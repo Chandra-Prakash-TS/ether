@@ -91,10 +91,10 @@ func TestFilmEndsWithItsCopyAndTheCardStays(t *testing.T) {
 				t.Errorf("the film ended: %v", ended)
 			}
 			m.mu.Lock()
-			blamed := len(m.hwFailed) != 0
+			blamed := len(m.hwSuspect)+len(m.hwFailed) != 0
 			m.mu.Unlock()
 			if blamed != tc.blamed {
-				t.Errorf("the card is set aside: %v", blamed)
+				t.Errorf("the card is blamed: %v", blamed)
 			}
 			s.mu.Lock()
 			moved := s.forceCPU

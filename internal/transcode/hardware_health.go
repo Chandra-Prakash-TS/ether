@@ -9,21 +9,26 @@ import (
 
 const hardwareHealthCooldown = 5 * time.Minute
 
-func (g *hardwareCapacity) coolingDown(hw core.HWAccel) bool {
+func (g *hardwareCapacity) coolingDown(hw core.HWAccel) bool { return g.rests(hw) > 0 }
+
+// rests is how long new work still stays off hw after a failure.
+func (g *hardwareCapacity) rests(hw core.HWAccel) time.Duration {
 	if g == nil || hw.Name == "" || hw.Name == AccelNone {
-		return false
+		return 0
 	}
 	device, budget, _ := hardwareCommand(Command{
 		hardwareBackend: hw.Name,
 		hardwareDevice:  hw.Device,
 	})
 	if budget == 0 || device == "" {
-		return false
+		return 0
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	st := g.devices[device]
-	return st != nil && time.Now().Before(st.until)
+	if st := g.devices[device]; st != nil {
+		return time.Until(st.until)
+	}
+	return 0
 }
 
 func (m *Manager) hardwareGateLocked() *hardwareCapacity {
@@ -71,23 +76,24 @@ func (m *Manager) stopCooldownTimerLocked() {
 
 func (m *Manager) scheduleCooldownTimerLocked(now time.Time) {
 	m.stopCooldownTimerLocked()
-	if m.closed || m.hwLastWorking || len(m.hwFailed) == 0 {
+	if m.closed || m.hwLastWorking {
 		return
 	}
-	var earliest time.Time
+	var delay time.Duration
+	sooner := func(left time.Duration) {
+		if left > 0 && (delay == 0 || left < delay) {
+			delay = left
+		}
+	}
 	for _, until := range m.hwFailed {
-		if !now.Before(until) {
-			continue
-		}
-		if earliest.IsZero() || until.Before(earliest) {
-			earliest = until
+		sooner(until.Sub(now))
+	}
+	if gate := m.hardwareGateLocked(); gate != nil {
+		for _, st := range m.currentHardware().devices() {
+			sooner(gate.rests(st.hw))
 		}
 	}
-	if earliest.IsZero() {
-		return
-	}
-	delay := earliest.Sub(now)
-	if delay <= 0 {
+	if delay == 0 {
 		return
 	}
 	m.hwCooldownTimer = time.AfterFunc(delay, func() {
@@ -163,6 +169,9 @@ func (m *Manager) refreshHardwareHealth() (working bool, changed bool) {
 	for route, until := range m.hwFailed {
 		if !now.Before(until) {
 			delete(m.hwFailed, route)
+			if m.hwWhole == nil {
+				delete(m.hwAside, route)
+			}
 		}
 	}
 	changed = !m.closed && m.hwWorkingKnown && m.hwLastWorking != next
@@ -193,60 +202,4 @@ func (m *Manager) WorkingHardwareEncoder() bool {
 func (m *Manager) syncHardwareHealth() bool {
 	_, changed := m.refreshHardwareHealth()
 	return changed
-}
-
-func (m *Manager) recordHardwareFailure(hw core.HWAccel) bool {
-	if m == nil || hw.Name == "" || hw.Name == AccelNone {
-		return false
-	}
-	prev := m.workingHardwareEncoder()
-	until := m.now().Add(hardwareHealthCooldown)
-	m.mu.Lock()
-	if m.hwFailed == nil {
-		m.hwFailed = make(map[hardwareRoute]time.Time)
-	}
-	route := routeFor(hw)
-	previous := m.hwFailed[route]
-	m.hwFailed[route] = until
-	if !m.closed && m.opts.hardwareCachePath != "" && previous.IsZero() && m.hwDetect != nil {
-		for _, st := range m.currentHardware().devices() {
-			if routeFor(st.hw) == route {
-				m.invalidateHardwareFactsLocked(cardUnavailable(hw.Name))
-				m.hwDetect.faultEpoch++
-				m.hwDetect.faultRoute = route
-				break
-			}
-		}
-	}
-	m.mu.Unlock()
-	next, trackedChanged := m.refreshHardwareHealth()
-	return (prev != next) || trackedChanged
-}
-
-// RecordHardwareFailure marks hw unhealthy for the hardware health cooldown
-// window and triggers onChange callbacks if WorkingHardwareEncoder() flipped.
-func (m *Manager) RecordHardwareFailure(hw core.HWAccel) {
-	if m.recordHardwareFailure(hw) {
-		m.notifyChange()
-	}
-}
-
-func (m *Manager) recordHardwareSuccess(hw core.HWAccel) bool {
-	if m == nil || hw.Name == "" || hw.Name == AccelNone {
-		return false
-	}
-	prev := m.workingHardwareEncoder()
-	m.mu.Lock()
-	delete(m.hwFailed, routeFor(hw))
-	m.mu.Unlock()
-	next, trackedChanged := m.refreshHardwareHealth()
-	return (prev != next) || trackedChanged
-}
-
-// RecordHardwareSuccess clears any recorded failure for hw and triggers
-// onChange callbacks if WorkingHardwareEncoder() recovered.
-func (m *Manager) RecordHardwareSuccess(hw core.HWAccel) {
-	if m.recordHardwareSuccess(hw) {
-		m.notifyChange()
-	}
 }

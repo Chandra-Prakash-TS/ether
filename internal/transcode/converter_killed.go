@@ -3,6 +3,7 @@ package transcode
 import (
 	"errors"
 	"os/exec"
+	"slices"
 	"syscall"
 	"time"
 )
@@ -50,12 +51,7 @@ func (s *Session) restartKilledLocked(r *run, err error) bool {
 		r.hardwareFailure != "" || r.decodeFallback != "" || !killedFromOutside(err) || s.clientGoneLocked(now) {
 		return false
 	}
-	kept := s.killedAt[:0]
-	for _, at := range s.killedAt {
-		if now.Sub(at) < killedWindow {
-			kept = append(kept, at)
-		}
-	}
+	kept := recentKills(s.killedAt, now)
 	s.killedAt = kept
 	if len(kept) >= killedRestarts {
 		return false
@@ -70,6 +66,10 @@ func (s *Session) restartKilledLocked(r *run, err error) bool {
 		return false
 	}
 	return true
+}
+
+func recentKills(at []time.Time, now time.Time) []time.Time {
+	return slices.DeleteFunc(at, func(at time.Time) bool { return now.Sub(at) >= killedWindow })
 }
 
 // restLocked waits without the lock. It returns false when the film has ended or moved on.

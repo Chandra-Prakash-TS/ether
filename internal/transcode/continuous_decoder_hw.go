@@ -1,6 +1,7 @@
 package transcode
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -274,7 +275,7 @@ func (m *Manager) openLiveDecoder(st *hardwareState, ctx context.Context, r Deco
 		formatExcluded := 0
 		for _, candidate := range devices {
 			route, softwareFormat := liveDecodeAdmission(candidate, r.InputVideo)
-			if softwareFormat {
+			if softwareFormat || candidate.feat.decodeRefused(candidate.hw, r.InputVideo, r.LiveInputKey) {
 				formatExcluded++
 				continue
 			}
@@ -474,7 +475,7 @@ func (d *liveHardwareDecoder) Next(ctx context.Context) (RawFrame, error) {
 			if !d.delivered {
 				for _, candidate := range d.hw.devices() {
 					if routeFor(candidate.hw) == routeFor(d.accel) {
-						candidate.feat.rememberUnsupportedDecode(d.accel, d.request.InputVideo)
+						candidate.feat.rememberUnsupportedDecode(d.accel, d.request.InputVideo, d.request.LiveInputKey)
 						break
 					}
 				}
@@ -486,8 +487,9 @@ func (d *liveHardwareDecoder) Next(ctx context.Context) (RawFrame, error) {
 			state.mu.Unlock()
 			// One channel's picture must not take the card away from every film.
 			fault := errors.Is(err, errLiveHardware)
-			if fault && dec.cardFault() {
-				d.manager.RecordHardwareFailure(d.accel)
+			if fault && dec.cardFault() && d.life.Value(measuringKey{}) == nil &&
+				d.manager.cardFailed(d.accel, cmp.Or(d.request.Channel, d.request.LiveInputKey, d.request.SessionID), cardGone(dec.said())) {
+				go d.manager.notifyChange()
 			}
 			if !fault || dec.cardFault() {
 				coolDownHardwareProcess(dec.proc)
@@ -574,6 +576,10 @@ func (d *liveHardwareDecoder) ConfirmLiveVideoRate() {
 		d.manager.liveDecodeSpeeds.forget(dec.liveSpeedKey, dec.liveTrialExpiry)
 	}
 	if dec.hardwareFault != nil {
+		d.manager.cardWorks(d.accel)
+		if key := dec.liveSpeedKey.hardware; key != nil {
+			key.feat.decodeProven(d.accel, d.request.InputVideo)
+		}
 		d.manager.liveDecodeSpeeds.keptUp(dec.liveSpeedKey)
 	}
 }

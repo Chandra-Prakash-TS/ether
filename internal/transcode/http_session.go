@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -135,6 +136,8 @@ func (m *Manager) startHTTPWithHW(ctx context.Context, req core.HLSRequest, life
 		dir:  dir,
 		req:  req,
 		life: life,
+
+		gpuFailover: hardwareFailover{stream: cmp.Or(req.ReleaseID, id)},
 
 		log:        stub.log,
 		lastAccess: m.now(),
@@ -815,7 +818,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if errors.Is(err, errHardwareCapacity) {
 					busy[routeFor(spec.Accel)] = true
 				} else {
-					s.gpuFailover.rejectFor(s.m, spec.Accel, "graphics processor could not start")
+					s.gpuFailover.reject(spec.Accel, "graphics processor could not start")
 				}
 			}
 			s.mu.Unlock()
@@ -985,7 +988,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if streamFailed && procErr != nil && hardwareInit.failed(diagnostics) {
 			spec.Features.rejectOpenCLIfNoPlatforms(stderr.String())
 			if spec.usesHardwarePipeline() {
-				s.gpuFailover.rejectFor(s.m, spec.Accel, "hardware device failed")
+				s.gpuFailover.rejectFor(s.m, spec.Accel, diagnostics, "hardware device failed")
 				s.gpuFailover.softwareToneOnly = true
 			} else {
 				s.forceCPU = true
@@ -1015,12 +1018,17 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				caps.reject(spec.Accel, spec.Info.Video())
 			}
 			s.log.Warn("progressive hardware decode failed; retrying with software decode", "hwaccel", spec.Accel.Name)
+		} else if hardwareFailed && killedFromOutside(procErr) {
+			s.gpuFailover.reject(spec.Accel, "hardware video processing failed")
 		} else if hardwareFailed {
-			s.gpuFailover.rejectFor(s.m, spec.Accel, "hardware video processing failed")
+			s.gpuFailover.rejectFor(s.m, spec.Accel, diagnostics, "hardware video processing failed")
 		} else if streamFailed && procErr != nil && n == 0 && hwDecode && attempt > 0 && !inputGone(lease) {
 			// Twice for a reason that nobody knows: the processor decodes.
 			s.softwareDecode = true
 			hardwareFailed = true
+		}
+		if n > 0 && !streamFailed && spec.usesHardwarePipeline() {
+			s.m.cardWorks(spec.Accel)
 		}
 		s.lastAccess = s.m.now()
 		if s.proc == proc {

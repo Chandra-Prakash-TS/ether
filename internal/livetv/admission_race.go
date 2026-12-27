@@ -360,7 +360,7 @@ func (s *Service) primeAdmissionPicture(ctx context.Context, c Channel, link *st
 	stopStartup := context.AfterFunc(ctx, link.ss.cancel)
 	defer stopStartup()
 	reserve := s.stabilityReserve(c) > 0
-	d, err := runner.StartDecoder(link.ss.ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: s.steadyShapeFor(info).format, Live: true, PoolVideo: true, PrimeLive: !reserve, ReserveStart: reserve, InputFormat: steadyInputFormat(info), InputVideo: info.Video(), LiveDecode: &link.decode, LiveInputKey: link.decodeInputKey()})
+	d, err := runner.StartDecoder(link.ss.ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, Channel: link.ss.info.Channel.ID, InputURL: input, Format: s.steadyShapeFor(info).format, Live: true, PoolVideo: true, PrimeLive: !reserve, ReserveStart: reserve, InputFormat: steadyInputFormat(info), InputVideo: info.Video(), LiveDecode: &link.decode, LiveInputKey: link.decodeInputKey()})
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

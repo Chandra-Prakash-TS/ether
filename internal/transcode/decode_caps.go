@@ -176,14 +176,12 @@ func (f features) decodeAdmission(hw core.HWAccel, v *core.StreamInfo, budget ti
 		if supported || !live {
 			return supported, false
 		}
-		if c.nonblocking {
-			return false, true
-		}
 		detail := strings.TrimPrefix(reason, "stored: ")
 		if reason == unsupportedDecodeReason || k.codec == "mpeg4" || unsupportedHardwareDecode(detail) {
 			return false, true
 		}
-		// An unknown verdict may still negotiate hardware on the real input.
+		// A format that nobody has tested yet is tried on the real input. The
+		// channel moves to the processor by itself if the card refuses it.
 		return !strings.HasPrefix(detail, decodeFailurePrefix), false
 	}
 	return f.decode.supports(hw, v), false
@@ -218,6 +216,8 @@ type decodeProbeCache struct {
 	mu                   sync.Mutex
 	results              map[decodeKey]bool
 	unsupported          map[decodeKey]time.Time
+	refused              map[decodeRefusal]time.Time // by one source, until then
+	proven               map[decodeKey]bool          // kept up with a real channel
 	pending              map[decodeKey]chan struct{}
 	reasons              map[decodeKey]string
 	logged               map[decodeKey]bool
@@ -369,10 +369,51 @@ const unsupportedDecodeReason = "The graphics hardware does not support this vid
 // unsupportedDecodeTTL is long: what a card can't decode only changes with its driver.
 const unsupportedDecodeTTL = 7 * 24 * time.Hour
 
+// refusedSourceTTL keeps one source off the card after it refused it.
+const refusedSourceTTL = 24 * time.Hour
+
+type decodeRefusal struct {
+	key    decodeKey
+	source string
+}
+
+func (f features) decodeRefused(hw core.HWAccel, v *core.StreamInfo, source string) bool {
+	c, ok := f.decode.(*decodeProbeCache)
+	if !ok || v == nil {
+		return false
+	}
+	k := c.key(hw, v)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now().Before(c.refused[decodeRefusal{k, source}])
+}
+
+// decodeProven notes that the card kept up with this format on a real channel. A
+// source that it refuses then says something about that source, not about the format.
+func (f features) decodeProven(hw core.HWAccel, v *core.StreamInfo) {
+	c, ok := f.decode.(*decodeProbeCache)
+	if !ok || v == nil || v.Codec == "" {
+		return
+	}
+	k := c.key(hw, v)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.proven) >= maxDecodeVerdicts {
+		return
+	}
+	if c.proven == nil {
+		c.proven = make(map[decodeKey]bool)
+	}
+	c.proven[k] = true
+	delete(c.unsupported, k)
+}
+
 // Keep runtime rejections separate from synthetic results. A smaller sample
 // can pass even though playback exposed a constraint, and an in-flight probe
 // must not erase that information. Reconsider it after a bounded interval.
-func (f features) rememberUnsupportedDecode(hw core.HWAccel, v *core.StreamInfo) {
+// The first refusal keeps only its source off the card: what is known about one
+// source can be wrong. The format follows when a second source is refused.
+func (f features) rememberUnsupportedDecode(hw core.HWAccel, v *core.StreamInfo, source string) {
 	c, ok := f.decode.(*decodeProbeCache)
 	// A source admitted on assumed 4:2:0 chroma says nothing about the
 	// format verdict other sources share; its release is remembered instead.
@@ -382,10 +423,13 @@ func (f features) rememberUnsupportedDecode(hw core.HWAccel, v *core.StreamInfo)
 	k := c.key(hw, v)
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	now := c.now()
+	if !c.refusedTwiceLocked(k, source, now) {
+		return
+	}
 	if c.unsupported == nil {
 		c.unsupported = make(map[decodeKey]time.Time)
 	}
-	now := c.now()
 	if len(c.unsupported) >= 128 {
 		var oldest decodeKey
 		var expires time.Time
@@ -397,6 +441,24 @@ func (f features) rememberUnsupportedDecode(hw core.HWAccel, v *core.StreamInfo)
 		delete(c.unsupported, oldest)
 	}
 	c.unsupported[k] = now.Add(unsupportedDecodeTTL)
+}
+
+func (c *decodeProbeCache) refusedTwiceLocked(k decodeKey, source string, now time.Time) bool {
+	twice := false
+	for other, until := range c.refused {
+		if !now.Before(until) {
+			delete(c.refused, other)
+		} else if other.key == k && other.source != source {
+			twice = !c.proven[k]
+		}
+	}
+	if c.refused == nil {
+		c.refused = make(map[decodeRefusal]time.Time)
+	}
+	if len(c.refused) < 1024 {
+		c.refused[decodeRefusal{k, source}] = now.Add(refusedSourceTTL)
+	}
+	return twice
 }
 
 // enqueueLocked starts at most one worker and deduplicates requests per key.

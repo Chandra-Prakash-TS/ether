@@ -52,7 +52,7 @@ func TestContinuousHardwareRecovery(t *testing.T) {
 			// Segment zero is published, but the hardware dies during segment one.
 			e.index.next = 1
 			child.forceClose()
-			if err := e.recoverFromEncoderFailure(&child, 20); err != nil {
+			if err := e.recoverFromEncoderFailure(&child, 20, true); err != nil {
 				t.Fatal(err)
 			}
 			args = strings.Join(runner.args[1], " ")
@@ -65,7 +65,7 @@ func TestContinuousHardwareRecovery(t *testing.T) {
 				t.Fatal("software fallback did not latch")
 			}
 			child.forceClose()
-			if err := e.recoverFromEncoderFailure(&child, 21); err == nil || len(runner.args) != 2 {
+			if err := e.recoverFromEncoderFailure(&child, 21, true); err == nil || len(runner.args) != 2 {
 				t.Fatal("software failure must terminate rather than loop")
 			}
 		})

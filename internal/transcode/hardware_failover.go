@@ -23,6 +23,7 @@ func routeFor(hw core.HWAccel) hardwareRoute {
 // A session tries a failed route at most once. Capacity skips are local to
 // the current start, so future runs can use the preferred device again.
 type hardwareFailover struct {
+	stream           string // what is converted; two different ones tell on a card
 	failed           map[hardwareRoute]bool
 	from             core.HWAccel
 	last             hardwareRoute
@@ -39,17 +40,18 @@ func (f *hardwareFailover) reject(hw core.HWAccel, reason string) {
 	f.from, f.reason, f.diag = hw, reason, fallbackDiagnostics{}
 }
 
-// rejectFor excludes hw for this session and records the runtime failure on m,
+// rejectFor excludes hw for this session and counts the failure against the card,
 // notifying capability listeners immediately if WorkingHardwareEncoder flipped.
-func (f *hardwareFailover) rejectFor(m *Manager, hw core.HWAccel, reason string) {
+// stderr is what FFmpeg said.
+func (f *hardwareFailover) rejectFor(m *Manager, hw core.HWAccel, stderr, reason string) {
 	f.reject(hw, reason)
-	if m != nil && m.recordHardwareFailure(hw) {
+	if m.cardFailed(hw, f.stream, cardGone(stderr)) {
 		go m.notifyChange()
 	}
 }
 
 // rejectEncoderFailure takes a failed encoder route out of this session. A
-// device fault also records the route as unhealthy for every session. A run
+// device fault also counts against the card (cardFailed). A run
 // stopped by its own rate control, or an Intel encode that failed after the
 // device opened (MFX_ERR_DEVICE_FAILED, qsvEncodeFailed), showed no device
 // fault: other sessions and later runs keep the GPU, without a recovery
@@ -62,8 +64,12 @@ func (f *hardwareFailover) rejectEncoderFailure(m *Manager, spec runSpec, args [
 		f.reject(spec.Accel, "hardware encoder could not keep to this video's bitrate limit")
 	case qsvEncodeFailed(spec, stderr):
 		f.reject(spec.Accel, "hardware encoder could not convert this video")
+	case strings.TrimSpace(stderr) == "":
+		// A card that fails makes FFmpeg say so. This one was ended: on Windows
+		// a killed converter looks like that.
+		f.reject(spec.Accel, reason)
 	default:
-		f.rejectFor(m, spec.Accel, reason)
+		f.rejectFor(m, spec.Accel, stderr, reason)
 	}
 	f.diag = fallbackDiagnosticsFor(spec, args, stderr)
 }

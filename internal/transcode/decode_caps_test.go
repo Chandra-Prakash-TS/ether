@@ -416,15 +416,16 @@ func TestIndexedSourceUsesStoredDecodeCapability(t *testing.T) {
 		t.Fatal("next session of the refused release still tries hardware decode")
 	}
 
-	// An ffprobed source with known chroma still records the format verdict.
+	// Two ffprobed sources with known chroma record the format verdict.
 	probed := runSpec{Accel: hw, Info: core.MediaInfo{Streams: []core.StreamInfo{{Type: "video", Codec: "hevc", Profile: "Main 10", PixelFormat: "yuv420p10le", BitDepth: 10}}}}
 	probed.Features.decode = cache
 	m.rememberUnsupportedSource(probed, "local-file:8")
-	if cache.supports(hw, &main10DecodeSample) {
-		t.Fatal("a refusal of a fully probed source was not remembered for its format")
+	if !cache.supports(hw, &main10DecodeSample) {
+		t.Fatal("one refused source withdrew the verdict of its format")
 	}
-	if _, ok := m.softwareDecodeReleases.Load("local-file:8"); ok {
-		t.Fatal("a format-level refusal was also pinned to the release")
+	m.rememberUnsupportedSource(probed, "local-file:9")
+	if cache.supports(hw, &main10DecodeSample) {
+		t.Fatal("two refused sources were not remembered for their format")
 	}
 }
 

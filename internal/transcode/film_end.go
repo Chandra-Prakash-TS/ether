@@ -104,7 +104,7 @@ func (s *Session) judgeSilentCardLocked(r *run, ended bool) {
 	}
 	encoder, _ := r.spec.videoEncoder()
 	s.emitTranscodeFallback(card.hw.Name, encoder, "hardware video reader delivered no picture")
-	if s.m.recordHardwareFailure(*card.hw) {
+	if s.m.cardFailed(*card.hw, s.gpuFailover.stream, false) {
 		go s.m.notifyChange()
 	}
 }

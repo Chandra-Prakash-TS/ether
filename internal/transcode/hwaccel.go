@@ -401,11 +401,13 @@ func vaapiRCProbeArgs(encoder, device, rcMode string, main10, scale bool) []stri
 
 // hwDetector confirms hardware encoders.
 type hwDetector struct {
-	runner      Runner
-	ffmpeg      string
-	goos        string
-	log         *slog.Logger
-	background  bool
+	runner     Runner
+	ffmpeg     string
+	goos       string
+	log        *slog.Logger
+	background bool
+	// room is what a test takes of the card. Without it a test needs an empty one.
+	room        hardwareLoad
 	calibration *calibrationCommands
 	vaapiVulkan *vaapiVulkanState
 	// statDevice reports whether a VAAPI device node exists.
@@ -421,7 +423,8 @@ func (d hwDetector) testRun(ctx context.Context, args []string) error {
 
 func (d hwDetector) testRunTimed(ctx context.Context, args []string, stdout io.Writer, limit time.Duration) (time.Duration, error) {
 	var stderr bytes.Buffer
-	cmd := Command{Path: d.ffmpeg, Args: args, Stdout: stdout, Stderr: d.vaapiVulkan.watch(args, &stderr), Background: d.background, hardwareProbe: true}
+	cmd := Command{Path: d.ffmpeg, Args: args, Stdout: stdout, Stderr: d.vaapiVulkan.watch(args, &stderr), Background: d.background, hardwareProbe: true,
+		hardwareLoad: d.room, hardwareTry: d.room != hardwareLoad{}}
 	run := func(ctx context.Context) error { return d.runner.Run(ctx, cmd) }
 	if calibration := d.calibration; calibration != nil {
 		if calibration.deferred {

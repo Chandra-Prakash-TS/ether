@@ -83,7 +83,7 @@ func TestQSVEncodeDeviceFailedKeepsGPUForOtherStreams(t *testing.T) {
 	m := &Manager{}
 	var f hardwareFailover
 	f.rejectEncoderFailure(m, qsv, []string{"-hwaccel", "qsv", "-i", "http://10.0.0.5:32450/source?token=x", "-c:v", "h264_qsv"}, qsvDeviceFailedStderr, "hardware encoder failed")
-	if !f.failed[routeFor(qsv.Accel)] || len(m.hwFailed) != 0 {
+	if !f.failed[routeFor(qsv.Accel)] || len(m.hwSuspect)+len(m.hwFailed) != 0 {
 		t.Fatalf("session failover=%v manager health=%v", f.failed, m.hwFailed)
 	}
 	if !strings.Contains(f.diag.ffmpegError, "device failed (-17)") || !strings.Contains(f.diag.ffmpegArgs, "-c:v h264_qsv") ||
@@ -105,7 +105,7 @@ func TestQSVEncodeDeviceFailedKeepsGPUForOtherStreams(t *testing.T) {
 		var g hardwareFailover
 		m := &Manager{}
 		g.rejectEncoderFailure(m, tc.spec, nil, tc.stderr, "hardware encoder failed")
-		if len(m.hwFailed) != 1 {
+		if len(m.hwSuspect)+len(m.hwFailed) != 1 {
 			t.Fatalf("device fault not recorded for %q", tc.stderr)
 		}
 	}
@@ -147,7 +147,7 @@ func TestSessionQSVDeviceFailedRetriesOnGPU(t *testing.T) {
 			t.Fatalf("session %d left the GPU or kept look-ahead: %s", i, joined(last))
 		}
 	}
-	if len(m.hwFailed) != 0 || m.HWAccel().QSVQualityModes["h264_qsv"][0] != qsvLA {
+	if len(m.hwSuspect)+len(m.hwFailed) != 0 || m.HWAccel().QSVQualityModes["h264_qsv"][0] != qsvLA {
 		t.Fatalf("health %v modes %v", m.hwFailed, m.HWAccel().QSVQualityModes)
 	}
 }

@@ -1734,9 +1734,7 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 			}
 			switch {
 			case errors.Is(err, errHardwareCoolingDown):
-				if s.m.recordHardwareFailure(spec.Accel) {
-					go s.m.notifyChange()
-				}
+				// The card rests after another stream's failure. That is no second one.
 				if spec.hardwareReservation != nil {
 					hardwareRecovery = true
 				} else {
@@ -1839,11 +1837,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 	startLog := runLog
 	if identity, ok := proc.(core.ProcessIdentity); ok {
 		startLog = startLog.With("pid", identity.PID())
-	}
-	if spec.usesHardwarePipeline() {
-		if s.m.recordHardwareSuccess(spec.Accel) {
-			go s.m.notifyChange()
-		}
 	}
 	s.cur = r
 	started = true

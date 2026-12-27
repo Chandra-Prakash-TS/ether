@@ -5,6 +5,7 @@ package transcode
 
 import (
 	"bytes"
+	"cmp"
 	"container/list"
 	"context"
 	"crypto/rand"
@@ -382,6 +383,12 @@ type Manager struct {
 	onChangeHooks   []func()
 	hwGate          *hardwareCapacity
 	hwFailed        map[hardwareRoute]time.Time
+	hwSuspect       map[hardwareRoute]cardFault // failed one stream, and nothing has worked since
+	hwAside         map[hardwareRoute]cardAside // taken from everybody, see card_aside.go
+	hwLastAside     map[hardwareRoute]time.Time
+	hwWhole         *hardwareState // with the cards that are set aside, or nil
+	hwWholeKeys     *hardwareInputKeys
+	hwDoubt         atomic.Bool // a card is suspect or set aside
 	hwLastWorking   bool
 	hwWorkingKnown  bool
 	hwCooldownTimer *time.Timer
@@ -889,7 +896,7 @@ func (m *Manager) UpdateConfig(cfg config.Transcode) {
 	scheduled := false
 	if reprobe && !m.closed {
 		if m.opts.hardwareCachePath != "" {
-			m.invalidateHardwareFactsLocked("")
+			m.invalidateHardwareFactsLocked()
 		}
 		scheduled = m.scheduleHWDetectLocked(false)
 	}
@@ -2305,6 +2312,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		log:                     m.log.With("session", id, "initialRelease", req.ReleaseID),
 		created:                 time.Now(),
 		sessionInput: sessionInput{
+			gpuFailover:         hardwareFailover{stream: cmp.Or(req.ReleaseID, req.ActivitySourceID, id)},
 			releaseID:           req.ReleaseID,
 			softSubtitleStream:  softSubtitleStream,
 			rtxTimeline:         enhancementSelected(d),
@@ -2670,8 +2678,12 @@ func (m *Manager) Close() error {
 			}
 		}
 		retired := m.retired
+		aside := m.hwWhole != nil
+		if aside {
+			retired = append(retired, m.hwWhole)
+		}
 		m.retired = nil
-		go m.drainShutdownWorkers(m.shutdownWorkers, legacyHTTP, retired)
+		go m.drainShutdownWorkers(m.shutdownWorkers, legacyHTTP, retired, aside)
 	}
 	workersDone := m.shutdownWorkers
 	lives := make([]*encoderLifetime, 0, len(m.encoders))
@@ -2737,14 +2749,14 @@ func (m *Manager) Close() error {
 	return err
 }
 
-func (m *Manager) drainShutdownWorkers(done chan struct{}, legacyHTTP []*httpSession, retired []*hardwareState) {
+func (m *Manager) drainShutdownWorkers(done chan struct{}, legacyHTTP []*httpSession, retired []*hardwareState, aside bool) {
 	defer close(done)
 	if m.hardwareSourceDone != nil {
 		<-m.hardwareSourceDone
 	}
 	if m.hwDetect != nil {
 		<-m.hwDetect.done
-		if (m.hwDetect.forceDecodeEpoch > m.hwDetect.doneEpoch || m.hwDetect.faultEpoch != m.hwDetect.recoveryEpoch) &&
+		if (m.hwDetect.forceDecodeEpoch > m.hwDetect.doneEpoch || aside) &&
 			m.hwDetect.savedKey != "" {
 			m.invalidateHardwareCache(m.hwDetect.savedKey)
 		}

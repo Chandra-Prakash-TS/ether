@@ -771,7 +771,7 @@ func (p *providerBroadcastPlanner) startDecoder(ctx context.Context, link *stead
 	_, aired := p.lastAired[link.src.ID]
 	p.mu.Unlock()
 	reserve := p.s.stabilityReserve(p.channel) > 0 || link.handoffPosition.valid
-	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, PrimeLive: !aired && !reserve && spliceAt == nil, ReserveStart: (reserve && !liveEdge) || spliceAt != nil, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode, LiveInputKey: link.decodeInputKey()})
+	return p.runner.StartDecoder(ctx, transcode.DecoderRequest{SessionID: link.ss.info.ID, Channel: link.ss.info.Channel.ID, InputURL: input, Format: p.format, Live: true, PoolVideo: true, PrimeLive: !aired && !reserve && spliceAt == nil, ReserveStart: (reserve && !liveEdge) || spliceAt != nil, InputFormat: link.format, InputVideo: p.s.steadyDecodeVideo(link), LiveDecode: &link.decode, LiveInputKey: link.decodeInputKey()})
 }
 
 func (s *Service) steadyDecodeVideo(link *steadyLink) *core.StreamInfo {

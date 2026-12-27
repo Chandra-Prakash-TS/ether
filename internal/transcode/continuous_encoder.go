@@ -2,6 +2,7 @@ package transcode
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,6 +34,7 @@ type continuousEncoder struct {
 	fatalErr      error
 	forceCPU      bool
 	gpuFailover   hardwareFailover
+	killedAt      []time.Time
 	hasRTXFailure bool
 	rtxFailed     continuousRTXAttemptKey
 	req           EncoderRequest
@@ -107,7 +109,9 @@ func (e *continuousEncoder) writeError() error {
 	return io.ErrClosedPipe
 }
 
-func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, tick int64) error {
+// recoverFromEncoderFailure goes on with a new converter. silent says that the old one
+// ran on without a finished piece until it was ended here.
+func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, tick int64, silent bool) error {
 	old := *child
 	err := old.failure()
 	if !old.rtx && (!old.hardware || e.forceCPU) || e.req.Route != "" {
@@ -116,7 +120,7 @@ func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, t
 	if old.rtx {
 		e.recordRTXFailure(old.attemptKey)
 	} else {
-		e.gpuFailover.rejectEncoderFailure(e.m, runSpec{Accel: old.accel}, nil, err.Error(), "live hardware encoder failed")
+		e.judgeHardware(old, err, silent)
 	}
 	e.m.log.Warn("continuous encoder exited; retrying", "session", e.req.SessionID, "tick", tick, "err", err)
 	old.retire()
@@ -140,6 +144,31 @@ func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, t
 	// later on the input's clock. Cuts and policy follow the media.
 	e.skipped = tick - tsOffsetTick
 	return nil
+}
+
+// judgeHardware takes this encoder off a card that failed. Others are asked to leave
+// it only when FFmpeg reports a fault: a busy machine, a full disk and a kill from
+// outside end a converter too, and say nothing about the card.
+func (e *continuousEncoder) judgeHardware(old *continuousChild, err error, silent bool) {
+	const reason = "live hardware encoder failed"
+	spec := runSpec{Accel: old.accel, Decision: e.req.Decision}
+	said := ""
+	if old.proc != nil && old.proc.stderr != nil {
+		said = old.proc.stderr.String()
+	}
+	if now := time.Now(); !silent && killedFromOutside(err) {
+		if e.killedAt = recentKills(e.killedAt, now); len(e.killedAt) < killedRestarts {
+			e.killedAt = append(e.killedAt, now)
+			return // the next one starts on the same card
+		}
+		said = ""
+	}
+	if silent || errors.Is(err, io.EOF) || !looksLikeEncoderFailure(said, spec) || e.ctx.Value(measuringKey{}) != nil {
+		e.gpuFailover.reject(old.accel, reason)
+	} else {
+		e.gpuFailover.rejectEncoderFailure(e.m, spec, nil, said, reason)
+	}
+	e.gpuFailover.diag = fallbackDiagnosticsFor(runSpec{Accel: old.accel}, nil, err.Error())
 }
 
 // StartEncoder starts a fixed rendition. Scaling stays in ffmpeg (one scale per
@@ -202,6 +231,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 		m:                 m,
 		hw:                m.hardware(),
 		slot:              slot,
+		gpuFailover:       hardwareFailover{stream: cmp.Or(r.Channel, r.SessionID)},
 	}
 	enc.index = newContinuousSegmentIndex(enc)
 	if r.DVRCache == nil {
@@ -277,6 +307,9 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 		progressAt := time.Now()
 		stalled := func(feeding bool) bool {
 			next := enc.index.nextSeq()
+			if watched == child && published < next && child.hardware {
+				m.cardWorks(child.accel)
+			}
 			if watched != child || published != next || !feeding {
 				watched, published, progressAt = child, next, time.Now()
 				return false
@@ -299,7 +332,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 				case <-watchdog.C:
 					if stalled(len(enc.frames) > 0) {
 						child.forceClose()
-						if err := enc.recoverFromEncoderFailure(&child, tick); err != nil {
+						if err := enc.recoverFromEncoderFailure(&child, tick, true); err != nil {
 							enc.fail(err)
 							return
 						}
@@ -308,7 +341,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 					if enc.ctx.Err() != nil {
 						return
 					}
-					if err := enc.recoverFromEncoderFailure(&child, tick); err != nil {
+					if err := enc.recoverFromEncoderFailure(&child, tick, false); err != nil {
 						enc.fail(err)
 						return
 					}
@@ -316,7 +349,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 					if enc.ctx.Err() != nil {
 						return
 					}
-					if err := enc.recoverFromEncoderFailure(&child, tick); err != nil {
+					if err := enc.recoverFromEncoderFailure(&child, tick, false); err != nil {
 						enc.fail(err)
 						return
 					}
@@ -393,7 +426,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 					case <-watchdog.C:
 						if stalled(true) {
 							child.forceClose()
-							if err := enc.recoverFromEncoderFailure(&child, tick); err != nil {
+							if err := enc.recoverFromEncoderFailure(&child, tick, true); err != nil {
 								enc.fail(err)
 								return
 							}
@@ -404,7 +437,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 						if enc.ctx.Err() != nil {
 							return
 						}
-						if err := enc.recoverFromEncoderFailure(&child, tick); err != nil {
+						if err := enc.recoverFromEncoderFailure(&child, tick, false); err != nil {
 							enc.fail(err)
 							return
 						}
@@ -414,7 +447,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 						if enc.ctx.Err() != nil {
 							return
 						}
-						if err := enc.recoverFromEncoderFailure(&child, tick); err != nil {
+						if err := enc.recoverFromEncoderFailure(&child, tick, false); err != nil {
 							enc.fail(err)
 							return
 						}

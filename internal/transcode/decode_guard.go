@@ -71,12 +71,11 @@ func (s runSpec) vaapiLiveOpening() bool {
 // For a source whose chroma was only assumed to be 4:2:0 (its stored facts
 // carry codec and bit depth but no pixel format), the refusal most likely
 // means 4:2:2 or 4:4:4. It must not withdraw the format verdict that ordinary
-// 4:2:0 sources share, so the release alone starts in software from then on.
+// 4:2:0 sources share. The release itself starts in software from then on.
 func (m *Manager) rememberUnsupportedSource(spec runSpec, release string) {
 	v := spec.Info.Video()
 	if !sourceChromaAssumed(spec.Accel, v) {
-		spec.Features.rememberUnsupportedDecode(spec.Accel, v)
-		return
+		spec.Features.rememberUnsupportedDecode(spec.Accel, v, release)
 	}
 	if release != "" {
 		m.softwareDecodeReleases.Store(release, struct{}{})

@@ -140,7 +140,7 @@ func TestAKilledConverterStartsAgainOnTheSameCopy(t *testing.T) {
 // places that keep them.
 func cardsAside(m *Manager) int {
 	m.mu.Lock()
-	aside := len(m.hwFailed)
+	aside := len(m.hwFailed) + len(m.hwSuspect)
 	gate, card := m.hardwareGateLocked(), m.currentHardware().hw
 	m.mu.Unlock()
 	if gate.coolingDown(card) {

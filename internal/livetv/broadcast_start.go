@@ -853,7 +853,7 @@ func (s *Service) launchBroadcast(ctx context.Context, ss *session, l broadcastL
 		}
 		b.dvrCache = s.liveDVRCache()
 		b.providerBacked = c.Kind == "iptv"
-		b.sourceID = c.SourceID
+		b.channelID, b.sourceID = c.ID, c.SourceID
 		b.picture, b.pictureGrant = l.picture, l.picture.grant
 		started := time.Now()
 		b.uhdWorks = s.noteUHDPicture

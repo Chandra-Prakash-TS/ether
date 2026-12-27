@@ -425,6 +425,10 @@ func waitForHardware(ctx context.Context, changed <-chan struct{}, cooling time.
 	}
 }
 
+// judgesCard reports work whose failure lets the card rest. Ether's own tests and
+// measurements try what a card may not do, and nobody's film waits for that rest.
+func (c Command) judgesCard() bool { return !c.hardwareProbe && !c.measuring && !c.Background }
+
 func (r *hardwareReservation) coolDown() {
 	r.gate.mu.Lock()
 	r.state.until = time.Now().Add(hardwareCooldown)
@@ -607,10 +611,10 @@ func (r hardwareRunner) startUsing(ctx context.Context, c Command, start func(Co
 		release()
 		return nil, err
 	}
-	wrapped := &hardwareProcess{Process: p, reservation: res, done: make(chan struct{})}
+	wrapped := &hardwareProcess{Process: p, reservation: res, done: make(chan struct{}), judges: c.judgesCard()}
 	go func() {
 		<-p.Done()
-		if !wrapped.stopping.Load() && p.Err() != nil && !killedFromOutside(p.Err()) && (c.hardwareRejectedParameters == nil || !c.hardwareRejectedParameters()) {
+		if wrapped.judges && !wrapped.stopping.Load() && p.Err() != nil && !killedFromOutside(p.Err()) && (c.hardwareRejectedParameters == nil || !c.hardwareRejectedParameters()) {
 			res.coolDown()
 		}
 		release()
@@ -654,7 +658,7 @@ func (r hardwareRunner) runReserved(ctx context.Context, c Command, res *hardwar
 	if left, ok := errors.AsType[*leftBehind](err); ok && res != nil {
 		res.leaveBehind(left.gone)
 	}
-	if res != nil && err != nil && (errors.Is(context.Cause(ctx), errDownloadStalled) || ctx.Err() == context.DeadlineExceeded || (!c.hardwareProbe && ctx.Err() == nil)) {
+	if res != nil && err != nil && c.judgesCard() && (errors.Is(context.Cause(ctx), errDownloadStalled) || ctx.Err() == context.DeadlineExceeded || ctx.Err() == nil) {
 		res.coolDown()
 	}
 	return err
@@ -665,6 +669,7 @@ type hardwareProcess struct {
 	reservation *hardwareReservation
 	done        chan struct{}
 	stopping    atomic.Bool
+	judges      bool
 }
 
 func (p *hardwareProcess) Done() <-chan struct{} { return p.done }
@@ -710,7 +715,11 @@ func startHardwareCommand(ctx context.Context, r Runner, c Command) (Process, er
 	return r.Start(c)
 }
 
-func (p *hardwareProcess) hardwareTimedOut() { p.reservation.coolDown() }
+func (p *hardwareProcess) hardwareTimedOut() {
+	if p.judges {
+		p.reservation.coolDown()
+	}
+}
 
 func (m *Manager) hasHardwareFallbackCPU() bool {
 	return m.opts.cpuLoad != nil && m.opts.cpuLoad() < vaapiHighCPU

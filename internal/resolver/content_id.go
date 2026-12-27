@@ -771,7 +771,7 @@ func (s *Service) recordFailedValidation(ctx context.Context, rel core.Release, 
 // answer proves nothing.
 func (s *Service) markKeptCopyDead(ctx context.Context, rel core.Release, contentKeys []string, v validation) {
 	if s.vault == nil || rel.Target != nil || protocolOf(rel) != core.ProtocolUsenet ||
-		!errors.Is(v.err, stream.ErrIncomplete) && !errors.Is(v.err, core.ErrSampledArticlesAbsent) && core.ConfirmedArticleAbsence(v.err) == nil {
+		!errors.Is(v.err, stream.ErrIncomplete) && !errors.Is(v.err, core.ErrSampledArticlesAbsent) && !core.EveryAccountDenied(v.err) {
 		return
 	}
 	scope, locked := s.checkScope()

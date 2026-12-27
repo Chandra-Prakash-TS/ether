@@ -140,7 +140,7 @@ func TestOnlyEveryAccountTogetherCanMarkAKeptCopyDead(t *testing.T) {
 					// A check made while a title opens writes its verdict down behind it.
 					_ = checked.Close()
 					if got := run.state(key); (got == "2/S1") != second.denies || strings.HasPrefix(got, "2/") != second.denies {
-						t.Fatalf("the kept record says %s after: %v %v", got, err, core.ConfirmedArticleAbsence(err))
+						t.Fatalf("the kept record says %s after: %v", got, err)
 					}
 					if second.denies {
 						return

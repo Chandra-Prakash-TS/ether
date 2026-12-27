@@ -852,8 +852,7 @@ func (e *Engine) healthProbes(files []*postedFile, maxSamples int) (probes []hea
 	return probes, spreadLen, statUntrusted
 }
 
-// missingSample is the verdict on a check whose article id is missing. The error
-// names the providers when every one of them denied the article.
+// missingSample is the verdict on a check whose article id is missing.
 func missingSample(ctx context.Context, id, what string) error {
 	err := fmt.Errorf("%s: %w", what, core.ErrArticleMissing)
 	evidence := core.ReleaseEvidenceFrom(ctx)
@@ -861,8 +860,8 @@ func missingSample(ctx context.Context, id, what string) error {
 		return err
 	}
 	evidence.ConfirmMissing(id)
-	if _, hosts := evidence.Hosts(); len(hosts) > 0 {
-		return core.WithConfirmedArticleAbsence(err, hosts)
+	if evidence.HasConfirmedAbsence(id) {
+		return core.WithEveryAccountDenied(err)
 	}
 	return err
 }

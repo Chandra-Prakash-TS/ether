@@ -60,7 +60,8 @@ func (v *library) StaleDead(ctx context.Context, after Key, limit int) ([]Entry,
 // DueHealth lists the Dead records of the current providers that are due for another
 // look. All of them may have answered "missing" during a short fault on their side, so
 // each such record is checked once more a day after it was called Dead and once more a
-// week after, and then left alone.
+// week after, and then left alone. The days count from the last time it was called Dead:
+// a play that fails on it again moves the next look with it, and the count stays.
 type DueHealth interface {
 	DueDead(ctx context.Context, after Key, limit int) ([]Entry, error)
 	// NextLook is when the next record becomes due; false: none is waiting.

@@ -1837,10 +1837,13 @@ providers:
 			// Keep the original NNTP reply available through errors.As.
 			miss = fmt.Errorf("%s: %w: %w", id, core.ErrArticleMissing, lastMissing)
 		}
-		if directMisses == len(pools) || f.misses.answeredBy(id, pools) {
+		if evidence != nil && directMisses == len(pools) {
 			hosts := evidencePoolHosts(pools)
 			evidence.NoteAbsent(id, hosts)
 			miss = core.WithConfirmedArticleAbsence(miss, hosts)
+		}
+		if directMisses == len(pools) || f.misses.answeredBy(id, pools) {
+			miss = core.WithEveryAccountDenied(miss)
 		}
 		return miss
 	case answered == 0:

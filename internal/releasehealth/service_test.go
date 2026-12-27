@@ -300,6 +300,7 @@ func TestHubObservationAndPlayEvent(t *testing.T) {
 	for _, bad := range []error{
 		usenet.ErrAuthFailed, usenet.ErrServiceUnavailable, usenet.ErrConnectionLimit,
 		context.DeadlineExceeded, core.ErrArticleMissing, stream.ErrIncomplete,
+		core.WithEveryAccountDenied(core.ErrArticleMissing), // Ether's own note
 		errors.Join(stream.ErrEncrypted, usenet.ErrAuthFailed),
 	} {
 		s.Observe(ctx, r, nil, nzbBytes, evidence, bad, false, false, true)

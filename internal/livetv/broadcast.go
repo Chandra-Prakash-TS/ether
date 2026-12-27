@@ -784,10 +784,12 @@ func (b *broadcast) startRendition(ctx context.Context, id string, decision core
 	}
 	r.grant, r.startSeq, r.originDone, r.height, r.kbps, r.id, r.encoder, r.cancel, r.viewers = grant, startSeq, make(chan struct{}), decision.MaxHeight, decision.BitrateKbps, id, encoder, cancel, 1
 	r.queue = newBroadcastFrameQueue((b.format.FPSNum + b.format.FPSDen - 1) / b.format.FPSDen)
+	r.queue.guarantee(broadcastGuaranteedPictures, rawPictureBytes(b.format))
 	b.mu.Lock()
 	if b.closed || b.ctx.Err() != nil {
 		b.mu.Unlock()
 		cancel()
+		r.queue.close()
 		b.closeEncoder(r)
 		return nil, core.ErrNotFound
 	}
@@ -802,7 +804,6 @@ func (b *broadcast) startRendition(ctx context.Context, id string, decision core
 		go func() { defer b.wg.Done(); b.watchPicture(lifetime, r) }()
 	}
 	b.mu.Unlock()
-	r.queue.guarantee(broadcastGuaranteedPictures, rawPictureBytes(b.format))
 	go func() {
 		defer b.wg.Done()
 		defer b.closeEncoder(r)
@@ -1283,8 +1284,8 @@ func (b *broadcast) step(now time.Time) bool {
 		var ready bool
 		startupPictures, ready = b.reserveStartupPictures()
 		defer func() {
-			for _, charge := range startupPictures {
-				transcode.ReleaseRawLookahead(charge)
+			for queue, charge := range startupPictures {
+				queue.room.Release(charge)
 			}
 		}()
 		if !ready {
@@ -2345,7 +2346,7 @@ func (b *broadcast) reserveStartupPictures() (map[*broadcastFrameQueue]int64, bo
 			return reservations, false
 		}
 		if pending >= broadcastPictureHandoff {
-			if !transcode.TryRawLookahead(pictureBytes) {
+			if !r.queue.room.Try(pictureBytes) {
 				return reservations, false
 			}
 			if reservations == nil {

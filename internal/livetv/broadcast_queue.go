@@ -46,6 +46,7 @@ type broadcastFrameQueue struct {
 	// take them; guaranteedUsed of them hold queued pictures.
 	guaranteed, guaranteedUsed int
 	releaseGuarantee           func()
+	room                       *transcode.RawBacklog // for a second of pictures more
 }
 
 func newBroadcastFrameQueue(fps int) *broadcastFrameQueue {
@@ -53,9 +54,9 @@ func newBroadcastFrameQueue(fps int) *broadcastFrameQueue {
 }
 
 // guarantee charges slots pictures of pictureBytes to the lookahead budget
-// for the queue's life. A published tick that finds its encoders still taking
-// earlier pictures queues into a guaranteed slot instead of competing with
-// decoded-input lookahead for optional room.
+// for the queue's life, and keeps room for a second of them. A published tick
+// that finds its encoders still taking earlier pictures queues there instead
+// of competing with decoded-input lookahead. Call it before the first push.
 func (q *broadcastFrameQueue) guarantee(slots int, pictureBytes int64) {
 	if slots <= 0 || pictureBytes <= 0 {
 		return
@@ -68,6 +69,7 @@ func (q *broadcastFrameQueue) guarantee(slots int, pictureBytes int64) {
 		return
 	}
 	q.guaranteed, q.releaseGuarantee = slots, release
+	q.room = transcode.NewRawBacklog(int64(q.fps) * pictureBytes)
 	q.mu.Unlock()
 }
 
@@ -82,7 +84,7 @@ func (q *broadcastFrameQueue) pushReserved(frame transcode.RawFrame, forcePictur
 	q.mu.Lock()
 	if q.closed {
 		q.mu.Unlock()
-		transcode.ReleaseRawLookahead(charge)
+		q.room.Release(charge)
 		return false, false, 0
 	}
 	frame = frame.RetainVideo()
@@ -103,7 +105,7 @@ func (q *broadcastFrameQueue) pushReserved(frame transcode.RawFrame, forcePictur
 	repeat := q.repeating && (q.tick%3 != 0 || pending >= q.fps*6)
 	samePicture := len(frame.Video) > 0 && len(frame.Video) == len(q.held.Video) && &frame.Video[0] == &q.held.Video[0]
 	if pending < broadcastPictureHandoff || forcePicture || repeat || samePicture {
-		transcode.ReleaseRawLookahead(charge)
+		q.room.Release(charge)
 		charge = 0
 	} else if charge == 0 && q.held.Video != nil {
 		slots := q.guaranteed
@@ -113,7 +115,7 @@ func (q *broadcastFrameQueue) pushReserved(frame transcode.RawFrame, forcePictur
 		if q.guaranteedUsed < slots {
 			q.guaranteedUsed++
 			guaranteed = true
-		} else if size := int64(len(frame.Video)); transcode.TryRawLookahead(size) {
+		} else if size := int64(len(frame.Video)); q.room.Try(size) {
 			charge = size
 		} else {
 			repeat = true
@@ -148,7 +150,7 @@ func (q *broadcastFrameQueue) pop(ctx context.Context) (transcode.RawFrame, bool
 		if q.head < len(q.frames) {
 			frame := q.frames[q.head]
 			q.frames[q.head] = broadcastQueuedFrame{}
-			transcode.ReleaseRawLookahead(frame.charge)
+			q.room.Release(frame.charge)
 			if frame.guaranteed {
 				q.guaranteedUsed--
 			}
@@ -182,11 +184,12 @@ func (q *broadcastFrameQueue) close() {
 	q.heldPolicy = nil
 	for i := q.head; i < len(q.frames); i++ {
 		q.frames[i].frame.ReleaseVideo()
-		transcode.ReleaseRawLookahead(q.frames[i].charge)
+		q.room.Release(q.frames[i].charge)
 	}
 	q.frames = nil
 	q.head = 0
 	q.guaranteedUsed = 0
+	q.room.Close()
 	if q.releaseGuarantee != nil {
 		q.releaseGuarantee()
 		q.releaseGuarantee = nil

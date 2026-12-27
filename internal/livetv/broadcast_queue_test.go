@@ -3,6 +3,7 @@ package livetv
 import (
 	"context"
 	"encoding/binary"
+	"runtime/debug"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -129,4 +130,98 @@ func TestBroadcastSlowEncoderPreservesOpeningCushion(t *testing.T) {
 			t.Fatal("slow encoder never adapted")
 		}
 	})
+}
+
+// An encoder that is late once does not cost a picture, however far the decoders work
+// ahead. One that hangs takes no other channel's room, and all together stay under
+// the limit.
+func TestALateEncoderHasRoomForItsPictures(t *testing.T) {
+	previous := debug.SetMemoryLimit(-1)
+	defer debug.SetMemoryLimit(previous)
+	const mb = 1 << 20
+	for _, tc := range []struct {
+		name     string
+		fps      int
+		channels int
+		limit    int64 // of all waiting pictures
+		late     time.Duration
+		idle     bool // the decoders have nothing ahead
+		hangs    bool // the first encoder takes nothing any more
+	}{
+		{"one channel, 50 a second, nothing decoded ahead", 50, 1, 270 * mb, 500 * time.Millisecond, true, false},
+		{"one channel, 50 a second", 50, 1, 270 * mb, 500 * time.Millisecond, false, false},
+		{"one channel, 60 a second", 60, 1, 270 * mb, 500 * time.Millisecond, false, false},
+		{"one channel, enough memory", 60, 1, 1024 * mb, time.Second - time.Second/60, false, false},
+		{"four channels, 50 a second", 50, 4, 512 * mb, 300 * time.Millisecond, false, false},
+		{"four channels, 60 a second", 60, 4, 512 * mb, 300 * time.Millisecond, false, false},
+		{"four channels, one hangs", 60, 4, 512 * mb, 300 * time.Millisecond, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			debug.SetMemoryLimit(8 * tc.limit)
+			f := transcode.RawFormat{Width: 1920, Height: 1080, FPSNum: tc.fps, FPSDen: 1}
+			size := rawPictureBytes(f)
+			over, cancel := context.WithCancel(t.Context())
+			cancel()
+			var ahead []*transcode.RawElastic
+			var queues []*broadcastFrameQueue
+			held := make([]int, tc.channels)
+			for i := range tc.channels {
+				share := transcode.NewRawShare(f)
+				defer share.Close()
+				e := share.Elastic(size, broadcastInputFree, 3*tc.fps, func() int { return held[i] })
+				defer e.Close()
+				q := newBroadcastFrameQueue(tc.fps)
+				q.guarantee(broadcastGuaranteedPictures, size)
+				defer q.close()
+				ahead, queues = append(ahead, e), append(queues, q)
+			}
+			decode := func() {
+				for i := range held {
+					for !tc.idle && held[i] < 3*tc.fps && ahead[i].Acquire(over) == nil {
+						held[i]++
+					}
+				}
+			}
+			decode()
+			for i, n := range held {
+				if !tc.idle && n < tc.fps/4 {
+					t.Errorf("the decoder of channel %d may hold only %d pictures", i, n)
+				}
+			}
+			pictures := make([]byte, int(size)+64*tc.fps)
+			push := func(q *broadcastFrameQueue, n int) (repeated int) {
+				for i := range n {
+					decode()
+					q.push(transcode.RawFrame{Video: pictures[i : i+int(size)]}, false, false)
+					sum := int64(0)
+					for i, q := range queues {
+						sum += int64(max(0, held[i]-broadcastInputFree)+broadcastGuaranteedPictures) * size
+						for _, frame := range q.frames[q.head:] {
+							sum += frame.charge
+						}
+					}
+					if sum > tc.limit {
+						t.Fatalf("%d MB wait, the limit is %d", sum/mb, tc.limit/mb)
+					}
+				}
+				for _, frame := range q.frames[q.head:] {
+					if frame.frame.RepeatVideo {
+						repeated++
+					}
+				}
+				return repeated
+			}
+			late := queues
+			if tc.hangs {
+				push(queues[0], 3*tc.fps)
+				late = queues[1:]
+			}
+			for i, q := range late {
+				n := int(tc.late * time.Duration(tc.fps) / time.Second)
+				if repeated := push(q, n); repeated != 0 {
+					t.Errorf("channel %d repeats %d of %d pictures", i, repeated, n)
+				}
+			}
+		})
+	}
 }

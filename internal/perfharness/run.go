@@ -138,6 +138,7 @@ type Runner struct {
 	sweepReversed bool
 	// Concrete reads for registrations whose arguments the app fixture produces.
 	sweepReadFixtures map[MatrixRouteKey]Step
+	sweepConsoleReads []Step
 	matrixRoutes      map[string][]matrixRoute
 
 	mu       sync.Mutex
@@ -208,6 +209,10 @@ func (r *Runner) ReverseSweepOrder(on bool) { r.sweepReversed = on }
 func (r *Runner) SetSweepReadFixtures(steps map[MatrixRouteKey]Step) {
 	r.sweepReadFixtures = steps
 }
+
+// SetSweepConsoleReads adds requests the console makes beside the one of each
+// registered route: another page, filter or state of a route that has its fixture.
+func (r *Runner) SetSweepConsoleReads(steps []Step) { r.sweepConsoleReads = steps }
 
 // NewRunner drives a server whose main port is basePort. With shared set,
 // Jellyfin, Emby and Silo are reached under their path prefixes on that

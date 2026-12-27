@@ -826,7 +826,14 @@ func replayScalingRoutes(t *testing.T, ctx context.Context, initial *App, opts O
 	}
 	port := server.Listener.Addr().(*net.TCPAddr).Port
 	runner := perfharness.NewRunner(port, true, viewers)
-	runner.SetSweepReadFixtures(mediuxReads)
+	keptReads, keptOthers, err := seedRouteSweepKept(ctx, initial, viewers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	maps.Copy(keptReads, mediuxReads)
+	maps.Copy(keptReads, routeSweepEventReads())
+	runner.SetSweepReadFixtures(keptReads)
+	runner.SetSweepConsoleReads(keptOthers)
 	runner.ReverseSweepOrder(os.Getenv(routeSweepReverseEnv) == "1")
 	defer runner.Close()
 	runner.SetRequestTime(perfGateNow())
@@ -1165,6 +1172,11 @@ func newRouteSweepWorker(ctx context.Context, opts Options, replica routeSweepRe
 			defer cancel()
 			if err := a.waitForIdle(settleCtx); err != nil {
 				return fmt.Errorf("waiting for cold fixture startup: %w", err)
+			}
+			if pluginShelf {
+				if err := readRouteSweepSchedule(settleCtx, a.liveEvents); err != nil {
+					return err
+				}
 			}
 			if domain, err = store.LineageDomain(settleCtx, a.db); err != nil {
 				return fmt.Errorf("naming the cold fixture's database: %w", err)

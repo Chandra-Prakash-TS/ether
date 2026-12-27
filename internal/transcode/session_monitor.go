@@ -1638,7 +1638,7 @@ func (s *Session) recoverLiveLocked(r *run, err error) {
 		reason += " (corrupt input observed)"
 	}
 	stopped := s.stoppedAt.Load() != 0
-	idle := stopped || (s.m.opts.idleTimeout > 0 && now.Sub(s.LastAccess()) >= s.m.opts.idleTimeout)
+	idle := stopped || (s.m.opts.idleTimeout > 0 && s.m.silence(s.LastAccess(), now) >= s.m.opts.idleTimeout)
 	var delay time.Duration
 	var allowed bool
 	if err == nil && r.produced > 0 && !idle {

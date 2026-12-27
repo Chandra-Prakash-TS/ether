@@ -2409,6 +2409,11 @@ func (m *Manager) sessionLiveness(s *session, now time.Time) core.SessionLivenes
 		}
 	}
 	l := core.EvaluateSessionLiveness(in, now)
+	if l.Expired && l.State == core.SessionLivenessIdle {
+		// While the database is away every request is refused: that is no silence.
+		from := m.deps.Availability.HeardFrom()
+		l.Expired = from.IsZero() || now.Sub(from) > m.opts.IdleTimeout
+	}
 	if staged && l.State == core.SessionLivenessStarting {
 		l.State = core.SessionLivenessIdle
 		return l

@@ -648,7 +648,7 @@ func (s *Session) activitySnapshot(now time.Time) sessionActivitySnapshot {
 	busy := s.mediaReads.Load() > 0 &&
 		now.Sub(time.Unix(0, s.lastMediaReadStart.Load())) <= s.m.SegmentDeliveryTimeout()
 	return sessionActivitySnapshot{
-		idle:          now.Sub(s.LastAccess()),
+		idle:          s.m.silence(s.LastAccess(), now),
 		lastMedia:     s.LastMediaAccess(),
 		pauseDeadline: pauseDeadline,
 		busy:          busy,

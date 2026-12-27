@@ -301,7 +301,7 @@ func (a *App) buildEncoder(ctx context.Context, cfg config.Config) error {
 	if a.opts.FixtureTranscoder == nil {
 		var tcPtr atomic.Pointer[transcode.Manager]
 		var tc *transcode.Manager
-		tc, err = transcode.New(cfg.Transcode, log, transcode.WithMemoryCache(a.memoryCache), transcode.WithPauseRetention(cfg.Server.PausedStreamRetention()), transcode.WithEvents(a.eventBus), transcode.WithDecodeStore(a.db), transcode.WithCapabilityIdentity(a.clusterNodeID(), a.opts.Version), transcode.WithHardwareCapabilityCache(transcode.CapabilityCachePath(dataDir, "hardware.json")), transcode.WithRuntimeDir(filepath.Join(dataDir, "tools")), transcode.WithTracePlayback(tracePlayback), transcode.WithCPULoad(a.transcodeCPUPercent), transcode.WithDeferredDetection(), transcode.WithOnChange(func() {
+		tc, err = transcode.New(cfg.Transcode, log, transcode.WithHeardFrom(a.dbAvail.HeardFrom), transcode.WithMemoryCache(a.memoryCache), transcode.WithPauseRetention(cfg.Server.PausedStreamRetention()), transcode.WithEvents(a.eventBus), transcode.WithDecodeStore(a.db), transcode.WithCapabilityIdentity(a.clusterNodeID(), a.opts.Version), transcode.WithHardwareCapabilityCache(transcode.CapabilityCachePath(dataDir, "hardware.json")), transcode.WithRuntimeDir(filepath.Join(dataDir, "tools")), transcode.WithTracePlayback(tracePlayback), transcode.WithCPULoad(a.transcodeCPUPercent), transcode.WithDeferredDetection(), transcode.WithOnChange(func() {
 			if cur := tcPtr.Load(); cur != nil && a.subtitles != nil {
 				a.subtitles.SetFFmpeg(cur.FFmpegPath())
 			}

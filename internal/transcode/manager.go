@@ -68,6 +68,7 @@ type options struct {
 	deferDetection                    bool
 	hardwareOnly                      bool
 	idleTimeout                       time.Duration
+	heardFrom                         func() time.Time
 	segmentTimeout                    time.Duration
 	segmentTimeoutSet                 bool
 	// segmentPadLimit bounds padding a slow segment (segment_padding.go).
@@ -233,6 +234,20 @@ func withBurnRest(d time.Duration) Option { return func(o *options) { o.burnRest
 
 // WithIdleTimeout sets how long an unrequested session lives (default 2m).
 func WithIdleTimeout(d time.Duration) Option { return func(o *options) { o.idleTimeout = d } }
+
+// WithHeardFrom sets since when players can be heard again after a time in which
+// every request was refused. Nobody's silence counts from before that.
+func WithHeardFrom(f func() time.Time) Option { return func(o *options) { o.heardFrom = f } }
+
+// silence is how long a player that last asked at last has been silent.
+func (m *Manager) silence(last, now time.Time) time.Duration {
+	if m != nil && m.opts.heardFrom != nil {
+		if from := m.opts.heardFrom(); from.After(last) {
+			last = from
+		}
+	}
+	return now.Sub(last)
+}
 
 // WithMemoryCache retains completed muxer output for repeated playback reads.
 func WithMemoryCache(cache *ramcache.Cache) Option {
@@ -2615,7 +2630,7 @@ func (m *Manager) reapIdle(now time.Time) {
 		if h.busy() {
 			continue
 		}
-		if idle := now.Sub(h.LastAccess()); idle > m.opts.idleTimeout {
+		if idle := m.silence(h.LastAccess(), now); idle > m.opts.idleTimeout {
 			h.log.Info("closing idle http session", "idle", idle.Round(time.Second))
 			_ = h.Close()
 		}

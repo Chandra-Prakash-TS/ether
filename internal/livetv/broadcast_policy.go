@@ -3,10 +3,13 @@ package livetv
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/braedonsaunders/ether/internal/transcode"
 )
 
@@ -57,10 +60,62 @@ func (s *Service) broadcastPolicyContext(ctx context.Context, ss *session, u *co
 // but before anything has read the new lineup. Read the one channel with its
 // policy in the same database snapshot so neither fails on that gap nor uses
 // stale rules.
+//
+// While the database can't be reached, a viewer who has been watching is judged
+// by the rules last read, and only that long: a start has none and is refused.
 func (s *Service) readBroadcastPolicy(ctx context.Context, ss *session, u *core.User, opening bool) (context.Context, error) {
 	if cached, ok := ctx.Value(broadcastPolicyContextKey{}).(broadcastPolicyRequest); ok && cached.session == ss {
 		return ctx, nil
 	}
+	ss.mu.Lock()
+	watching := ss.broadcastPolicy.decisions != nil && ss.broadcastPolicy.user.ID == u.ID
+	ss.mu.Unlock()
+	if !watching {
+		return s.loadBroadcastPolicy(ctx, ctx, ss, u, opening)
+	}
+	// A read that began before anybody knew of an outage can hang on the network
+	// for long. It looks up now and then, and a slow database gets its time.
+	for wait := time.Second; !s.o.Database.Down(); wait *= 2 {
+		asked, cancel := context.WithTimeout(ctx, wait)
+		next, err := s.loadBroadcastPolicy(ctx, asked, ss, u, opening)
+		late := asked.Err() != nil && ctx.Err() == nil
+		cancel()
+		switch {
+		case err == nil || ctx.Err() != nil:
+			return next, err
+		case late:
+		case store.IsUnavailable(err):
+			return s.lastBroadcastPolicy(ctx, ss, u), nil
+		default:
+			return next, err
+		}
+	}
+	return s.lastBroadcastPolicy(ctx, ss, u), nil
+}
+
+// lastBroadcastPolicy is the viewer's rules as they were last read. Decisions
+// made with them are not kept: what they look up may be out of reach as well.
+func (s *Service) lastBroadcastPolicy(ctx context.Context, ss *session, u *core.User) context.Context {
+	ss.mu.Lock()
+	last := ss.broadcastPolicy
+	if reflect.DeepEqual(last.user, *u) {
+		last.decisions = maps.Clone(last.decisions)
+	} else {
+		last.user, last.decisions = *u, map[*broadcastPolicyTag]bool{}
+	}
+	ss.mu.Unlock()
+	_, groups := s.getOwnerGroupCacheState()
+	return broadcastPolicyFor(contextWithOwnerGroupIndex(ctx, groups), ss, u, last)
+}
+
+func broadcastPolicyFor(ctx context.Context, ss *session, u *core.User, policy broadcastViewerPolicy) context.Context {
+	ctx = context.WithValue(ctx, loadedPolicyKey{}, loadedPolicy{id: u.ID, user: u, pol: policy.policy})
+	return context.WithValue(ctx, broadcastPolicyContextKey{}, broadcastPolicyRequest{session: ss, policy: policy})
+}
+
+// loadBroadcastPolicy reads the rules from the database under asked. The context
+// it returns belongs to ctx.
+func (s *Service) loadBroadcastPolicy(ctx, asked context.Context, ss *session, u *core.User, opening bool) (context.Context, error) {
 	ss.mu.Lock()
 	ss.broadcastPolicyRead++
 	read := ss.broadcastPolicyRead
@@ -74,17 +129,17 @@ func (s *Service) readBroadcastPolicy(ctx context.Context, ss *session, u *core.
 	const epochRow = ` FROM livetv_channel_epoch WHERE id=1`
 	var err error
 	if opening {
-		err = s.o.DB.QueryRowContext(ctx, policyColumns+`,(SELECT data FROM livetv_channels WHERE id=?)`+epochRow,
+		err = s.o.DB.QueryRowContext(asked, policyColumns+`,(SELECT data FROM livetv_channels WHERE id=?)`+epochRow,
 			u.ID, prevGroupRev, channelID).Scan(&epoch, &raw, &rawGroups, &rawChannel)
 	} else {
-		err = s.o.DB.QueryRowContext(ctx, policyColumns+epochRow, u.ID, prevGroupRev).Scan(&epoch, &raw, &rawGroups)
+		err = s.o.DB.QueryRowContext(asked, policyColumns+epochRow, u.ID, prevGroupRev).Scan(&epoch, &raw, &rawGroups)
 	}
 	if err != nil {
 		return ctx, err
 	}
 	groupIdx := prevGroupIdx
 	if groupIdx == nil || epoch != prevGroupRev {
-		decoded, err := s.loadOwnerGroupIndex(ctx, epoch, rawGroups)
+		decoded, err := s.loadOwnerGroupIndex(asked, epoch, rawGroups)
 		if err != nil {
 			return ctx, err
 		}
@@ -103,7 +158,7 @@ func (s *Service) readBroadcastPolicy(ctx context.Context, ss *session, u *core.
 	missing := stale(ss.broadcastPolicy) && s.chanSnap.atGeneration(epoch) == nil
 	ss.mu.Unlock()
 	if missing && !opening {
-		return s.readBroadcastPolicy(ctx, ss, u, true)
+		return s.loadBroadcastPolicy(ctx, asked, ss, u, true)
 	}
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
@@ -147,9 +202,7 @@ func (s *Service) readBroadcastPolicy(ctx context.Context, ss *session, u *core.
 		ss.broadcastPolicy = cache
 		ss.user = *u
 	}
-	ctx = contextWithOwnerGroupIndex(ctx, groupIdx)
-	ctx = context.WithValue(ctx, loadedPolicyKey{}, loadedPolicy{id: u.ID, user: u, pol: cache.policy})
-	return context.WithValue(ctx, broadcastPolicyContextKey{}, broadcastPolicyRequest{session: ss, policy: cache}), nil
+	return broadcastPolicyFor(contextWithOwnerGroupIndex(ctx, groupIdx), ss, u, cache), nil
 }
 func (s *Service) broadcastTagsAllowed(ctx context.Context, ss *session, tags []any) bool {
 	ss.mu.Lock()

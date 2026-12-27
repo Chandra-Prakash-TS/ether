@@ -1405,34 +1405,8 @@ func TestIPTVSoakSuite(t *testing.T) {
 			},
 		},
 		{
-			// The reserve is what the provider hands over at once.
 			sc: soakScript{
-				name:           "balanced-mpegts-reserve-from-a-burst",
-				stability:      stabilityBalanced,
-				maxConnections: 2,
-				startupBurst:   12500 * time.Millisecond,
-				duration:       560 * time.Second,
-				faults: []soakFault{
-					{at: 290 * time.Second, kind: "pause", duration: 7 * time.Second, originWide: true},
-				},
-			},
-			check: func(t *testing.T, m soakMetrics) {
-				if m.peakReserve < 11500*time.Millisecond {
-					t.Fatalf("expected a 12.5s burst to fill Balanced's 12s reserve, got peakReserve=%v", m.peakReserve)
-				}
-				if m.heldFrames != 0 || m.screenFrames != 0 {
-					t.Fatalf("expected 12s reserve to absorb 7s origin stall with zero holds/screens, got held=%d screen=%d", m.heldFrames, m.screenFrames)
-				}
-				if m.fastOutputTicks != 0 {
-					t.Fatalf("expected zero output ticks faster than real time, got %d", m.fastOutputTicks)
-				}
-			},
-		},
-		{
-			// A provider that sends only at real time gives no reserve, and the
-			// channel does not run slower for one: a silence holds the picture.
-			sc: soakScript{
-				name:           "balanced-mpegts-real-time-provider",
+				name:           "balanced-mpegts-builds-and-rebuilds-reserve",
 				stability:      stabilityBalanced,
 				maxConnections: 2,
 				startupBurst:   3900 * time.Millisecond,
@@ -1442,11 +1416,17 @@ func TestIPTVSoakSuite(t *testing.T) {
 				},
 			},
 			check: func(t *testing.T, m soakMetrics) {
-				if m.peakReserve > 5*time.Second {
-					t.Fatalf("the channel ran slower to fill its reserve: peakReserve=%v", m.peakReserve)
+				if m.peakReserve < 11500*time.Millisecond {
+					t.Fatalf("expected Balanced MPEG-TS to build ~12s reserve, got peakReserve=%v", m.peakReserve)
 				}
-				if m.screenFrames != 0 || m.heldFrames > 7*25 {
-					t.Fatalf("a 7s silence: held=%d screen=%d, want the picture held for no longer than that", m.heldFrames, m.screenFrames)
+				if m.minPostPeakRes > 7*time.Second {
+					t.Fatalf("expected 7s origin-wide stall to drain reserve below 7s, got minPostPeakRes=%v", m.minPostPeakRes)
+				}
+				if m.postDrainReserve < 11500*time.Millisecond {
+					t.Fatalf("expected Balanced MPEG-TS to rebuild ~12s reserve after stall drain, got postDrainReserve=%v", m.postDrainReserve)
+				}
+				if m.heldFrames != 0 || m.screenFrames != 0 {
+					t.Fatalf("expected 12s reserve to absorb 7s origin stall with zero holds/screens, got held=%d screen=%d", m.heldFrames, m.screenFrames)
 				}
 				if m.fastOutputTicks != 0 {
 					t.Fatalf("expected zero output ticks faster than real time, got %d", m.fastOutputTicks)
@@ -1705,16 +1685,16 @@ func TestSteadyParallelReplacementKeepsOldInputUntilPicture(t *testing.T) {
 }
 
 func TestIPTVSoakStabilityPresetsAndChannelOverride(t *testing.T) {
-	t.Run("rock-solid-keeps-a-19s-burst", func(t *testing.T) {
+	t.Run("rock-solid-builds-30s-reserve", func(t *testing.T) {
 		m := runSoakScenario(t, soakScript{
-			name:            "rock-solid-keeps-a-19s-burst",
+			name:            "rock-solid-builds-30s-reserve",
 			serverStability: stabilityRockSolid,
 			maxConnections:  2,
-			startupBurst:    19 * time.Second,
-			duration:        120 * time.Second,
+			startupBurst:    3900 * time.Millisecond,
+			duration:        830 * time.Second,
 		})
-		if m.peakReserve < 18*time.Second {
-			t.Fatalf("expected Rock solid MPEG-TS to keep the 19s it was handed, got peakReserve=%v (end=%v)", m.peakReserve, m.endReserve)
+		if m.peakReserve < 29500*time.Millisecond {
+			t.Fatalf("expected Rock solid MPEG-TS to build ~30s reserve, got peakReserve=%v (end=%v)", m.peakReserve, m.endReserve)
 		}
 		if m.screenFrames != 0 || m.playlistGaps != 0 || m.avSyncDrift != 0 {
 			t.Fatalf("unexpected artifacts: screen=%d gaps=%d avDrift=%v", m.screenFrames, m.playlistGaps, m.avSyncDrift)
@@ -1731,7 +1711,7 @@ func TestIPTVSoakStabilityPresetsAndChannelOverride(t *testing.T) {
 			duration:         90 * time.Second,
 		})
 		if m.peakReserve > 1500*time.Millisecond {
-			t.Fatalf("expected no reserve without a burst, got peakReserve=%v", m.peakReserve)
+			t.Fatalf("expected Fastest channel override on Balanced server not to slow playout, got peakReserve=%v", m.peakReserve)
 		}
 		if m.endLiveLag > 2*time.Second {
 			t.Fatalf("expected Fastest channel override to remain at 1.0x live edge, got endLiveLag=%v", m.endLiveLag)
@@ -1744,8 +1724,8 @@ func TestIPTVSoakStabilityPresetsAndChannelOverride(t *testing.T) {
 			serverStability:  stabilityFastest,
 			channelStability: stabilityBalanced,
 			maxConnections:   2,
-			startupBurst:     16 * time.Second,
-			duration:         120 * time.Second,
+			startupBurst:     2 * time.Second,
+			duration:         340 * time.Second,
 		})
 		if m.peakReserve < 11500*time.Millisecond {
 			t.Fatalf("expected Balanced channel override on Fastest server to build ~12s reserve, got peakReserve=%v", m.peakReserve)
@@ -1776,5 +1756,131 @@ func TestIPTVSoakParallelRaceRespectsLimitsAndTuneGap(t *testing.T) {
 	}
 	if m.screenFrames != 0 || m.playlistGaps != 0 {
 		t.Fatalf("expected seamless parallel splice, got screenFrames=%d playlistGaps=%d", m.screenFrames, m.playlistGaps)
+	}
+}
+
+func TestReservePacerPreservesPitchAndSync(t *testing.T) {
+	format := transcode.RawFormat{
+		Width:      64,
+		Height:     36,
+		FPSNum:     25,
+		FPSDen:     1,
+		SampleRate: 48000,
+		Channels:   2,
+	}
+	pacer := newReservePacer(format)
+	if pacer == nil {
+		t.Fatal("expected non-nil reservePacer")
+	}
+	in := &broadcastInput{}
+
+	const freqHz = 440.0
+	const amp = 12000.0
+	stepRad := 2 * math.Pi * freqHz / float64(format.SampleRate)
+	var srcPhase float64
+	var srcPulled int
+
+	pullSource := func() (transcode.RawFrame, bool) {
+		samples := 1920 // 48000 / 25
+		f := blackFrame(format, samples)
+		f.Video[0] = soakVideoLive
+		for i := range samples {
+			v := int16(math.Round(amp * math.Sin(srcPhase)))
+			srcPhase += stepRad
+			for ch := range format.Channels {
+				off := (i*format.Channels + ch) * 2
+				binary.LittleEndian.PutUint16(f.PCM[off:], uint16(v))
+			}
+		}
+		f.SourcePTS = time.Duration(srcPulled) * (time.Second / 25)
+		f.SourcePTSValid = true
+		srcPulled++
+		return f, true
+	}
+
+	var stretchedMono []int16
+	var allMono []int16
+
+	runTicks := func(ticks int, tempo float64, recordStretched bool) {
+		for range ticks {
+			out, _, ok := pacer.next(in, 1920, tempo, pullSource)
+			if !ok || len(out.Video) == 0 {
+				t.Fatalf("pacer.next failed at tempo=%v", tempo)
+			}
+			if len(out.PCM) != 1920*format.Channels*2 {
+				t.Fatalf("expected %d PCM bytes, got %d", 1920*format.Channels*2, len(out.PCM))
+			}
+			for i := range 1920 {
+				sL := int16(binary.LittleEndian.Uint16(out.PCM[i*4:]))
+				sR := int16(binary.LittleEndian.Uint16(out.PCM[i*4+2:]))
+				if sL != sR {
+					t.Fatalf("stereo channel mismatch at sample %d: L=%d R=%d", i, sL, sR)
+				}
+				allMono = append(allMono, sL)
+				if recordStretched {
+					stretchedMono = append(stretchedMono, sL)
+				}
+			}
+		}
+	}
+
+	// Phase 1: 150 ticks (6.0s) at steadyReserveTempo (0.965x).
+	runTicks(150, steadyReserveTempo, true)
+	pulledAfterStretch := srcPulled
+	// 150 * 0.965 = 144.75 source frames (+1 lookahead frame).
+	if pulledAfterStretch < 143 || pulledAfterStretch > 147 {
+		t.Fatalf("expected ~145 source frames pulled over 150 stretched ticks, got %d", pulledAfterStretch)
+	}
+
+	// Phase 2: 100 ticks (4.0s) at 1.0x once reserve target is reached.
+	runTicks(100, 1.0, false)
+	pulledAt1x := srcPulled - pulledAfterStretch
+	if pulledAt1x < 99 || pulledAt1x > 101 {
+		t.Fatalf("expected ~100 source frames pulled over 100 1.0x ticks, got %d", pulledAt1x)
+	}
+
+	// Phase 3: 100 ticks (4.0s) back at steadyReserveTempo (0.965x) simulating post-stall rebuild.
+	beforeRebuild := srcPulled
+	runTicks(100, steadyReserveTempo, true)
+	pulledRebuild := srcPulled - beforeRebuild
+	if pulledRebuild < 95 || pulledRebuild > 98 {
+		t.Fatalf("expected ~96-97 source frames pulled over 100 rebuild ticks, got %d", pulledRebuild)
+	}
+
+	// Verify pitch preservation on stretched audio (must stay ~440 Hz, NOT 440*0.965 = 424.6 Hz).
+	var crossings int
+	firstCross, lastCross := -1, -1
+	for i := 1; i < len(stretchedMono); i++ {
+		if stretchedMono[i-1] < 0 && stretchedMono[i] >= 0 {
+			if firstCross < 0 {
+				firstCross = i
+			}
+			lastCross = i
+			crossings++
+		}
+	}
+	periods := crossings - 1
+	if periods < 100 {
+		t.Fatalf("too few zero-crossing periods: %d", periods)
+	}
+	measuredHz := float64(periods) * float64(format.SampleRate) / float64(lastCross-firstCross)
+	if math.Abs(measuredHz-freqHz) > 2.0 {
+		t.Fatalf("WSOLA did not preserve pitch: expected %.1f Hz, got %.2f Hz", freqHz, measuredHz)
+	}
+
+	// Verify click-free waveform continuity across all crossfades and 0.965x <-> 1.0x transitions.
+	// Analytic max step of 12000*sin(2*pi*440*n/48000) is ~691; disallow step clicks.
+	var maxStep int
+	for i := 1; i < len(allMono); i++ {
+		d := int(allMono[i]) - int(allMono[i-1])
+		if d < 0 {
+			d = -d
+		}
+		if d > maxStep {
+			maxStep = d
+		}
+	}
+	if maxStep > 1100 {
+		t.Fatalf("detected waveform discontinuity/click across WSOLA grains: maxStep=%d", maxStep)
 	}
 }

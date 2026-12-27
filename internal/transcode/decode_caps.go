@@ -366,6 +366,9 @@ func (c *decodeProbeCache) requestDecode(k decodeKey, budget time.Duration) (boo
 
 const unsupportedDecodeReason = "The graphics hardware does not support this video format"
 
+// unsupportedDecodeTTL is long: what a card can't decode only changes with its driver.
+const unsupportedDecodeTTL = 7 * 24 * time.Hour
+
 // Keep runtime rejections separate from synthetic results. A smaller sample
 // can pass even though playback exposed a constraint, and an in-flight probe
 // must not erase that information. Reconsider it after a bounded interval.
@@ -393,7 +396,7 @@ func (f features) rememberUnsupportedDecode(hw core.HWAccel, v *core.StreamInfo)
 		}
 		delete(c.unsupported, oldest)
 	}
-	c.unsupported[k] = now.Add(slowLiveDecodeTTL)
+	c.unsupported[k] = now.Add(unsupportedDecodeTTL)
 }
 
 // enqueueLocked starts at most one worker and deduplicates requests per key.

@@ -558,7 +558,11 @@ func (d *liveHardwareDecoder) RetrySlowLiveVideo() (requested, hardwareTrial boo
 	if !d.manager.liveDecodeFallback(d.request, d.accel, slowLiveDecodeReason, "") {
 		return false, false
 	}
-	d.manager.liveDecodeSpeeds.remember(dec.liveSpeedKey)
+	m := d.manager
+	if m.liveDecodeSpeeds.tooSlow(dec.liveSpeedKey, time.Now(), m.channels.alone()) && m.log != nil {
+		m.log.Info("Live TV starts this video format on the CPU for a day: the graphics hardware was too slow twice",
+			"session", d.request.SessionID, "hardware", d.accel.Name)
+	}
 	return true, false
 }
 
@@ -568,5 +572,8 @@ func (d *liveHardwareDecoder) ConfirmLiveVideoRate() {
 	dec := d.current.Load()
 	if dec.liveTrialExpiry != 0 {
 		d.manager.liveDecodeSpeeds.forget(dec.liveSpeedKey, dec.liveTrialExpiry)
+	}
+	if dec.hardwareFault != nil {
+		d.manager.liveDecodeSpeeds.keptUp(dec.liveSpeedKey)
 	}
 }

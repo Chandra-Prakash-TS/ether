@@ -37,7 +37,7 @@ func TestUnsupportedDecodeAdmission(t *testing.T) {
 			t.Fatal("runtime rejection must block only the failing device and source format")
 		}
 	}
-	now = now.Add(slowLiveDecodeTTL)
+	now = now.Add(unsupportedDecodeTTL)
 	if !f.decodeAllowed(nv, &mpeg4, 0, true) {
 		t.Fatal("expired runtime rejection still overrides the probe")
 	}

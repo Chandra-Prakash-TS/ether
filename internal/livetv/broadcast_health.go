@@ -143,7 +143,7 @@ func (p *providerBroadcastPlanner) refillInput() {
 	}
 }
 
-const slowDecodeWindow = 3 * time.Second
+const slowDecodeWindow = 6 * time.Second
 
 // observeDecodeRate measures complete A/V pairs on the output clock. A slow
 // window only counts if the decoded queue stayed thin and upstream had media

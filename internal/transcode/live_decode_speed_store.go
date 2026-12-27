@@ -20,12 +20,22 @@ func init() {
 
 const (
 	slowLiveDecodeReason = "Live video decoding could not keep up"
-	slowLiveDecodeTTL    = 7 * 24 * time.Hour
+	slowLiveDecodeTTL    = 24 * time.Hour
+	// slowAgainAfter keeps one busy moment from counting twice.
+	slowAgainAfter = 10 * time.Minute
+	// slowInputTTL keeps the channel itself off the card after one verdict.
+	slowInputTTL = time.Hour
 )
 
 type liveDecodeSpeedKey struct {
 	hardware *hardwareState
 	format   string
+	input    string // empty in what holds for every channel of the format
+}
+
+func (k liveDecodeSpeedKey) everyInput() liveDecodeSpeedKey {
+	k.input = ""
+	return k
 }
 
 func liveSpeedKey(st *hardwareState, r DecoderRequest) liveDecodeSpeedKey {
@@ -35,7 +45,8 @@ func liveSpeedKey(st *hardwareState, r DecoderRequest) liveDecodeSpeedKey {
 	}
 	scan := liveScan(v)
 	source := sourceDecodeKey(st.hw, v)
-	facts := []any{source.codec, source.profile, source.pixel, source.depth, v.Width, v.Height, scan, r.Format}
+	// The 2 leaves out what 0.4.2 stored: there one slow moment decided for a week.
+	facts := []any{2, source.codec, source.profile, source.pixel, source.depth, v.Width, v.Height, scan, r.Format}
 	if scan == "" {
 		if r.LiveInputKey == "" {
 			return liveDecodeSpeedKey{}
@@ -48,19 +59,24 @@ func liveSpeedKey(st *hardwareState, r DecoderRequest) liveDecodeSpeedKey {
 	if st.liveSpeedIdentity != nil {
 		st = st.liveSpeedIdentity
 	}
-	return liveDecodeSpeedKey{hardware: st, format: string(format)}
+	return liveDecodeSpeedKey{hardware: st, format: string(format), input: r.LiveInputKey}
 }
 
 type liveDecodeSpeeds struct {
 	mu     sync.Mutex
 	slow   map[liveDecodeSpeedKey]int64
-	diskMu sync.Mutex // Serialize writes, including a trial clearing an earlier failure.
+	once   map[liveDecodeSpeedKey]time.Time // too slow one time so far
+	diskMu sync.Mutex                       // Serialize writes, including a trial clearing an earlier failure.
 }
 
 func (s *liveDecodeSpeeds) expiry(key liveDecodeSpeedKey) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.slow[key]
+	return s.expiryLocked(key)
+}
+
+func (s *liveDecodeSpeeds) expiryLocked(key liveDecodeSpeedKey) int64 {
+	return max(s.slow[key], s.slow[key.everyInput()])
 }
 
 func (s *liveDecodeSpeeds) wasSlow(key liveDecodeSpeedKey) bool {
@@ -76,17 +92,72 @@ func (s *liveDecodeSpeeds) set(key liveDecodeSpeedKey, until int64) {
 	s.slow[key] = until
 }
 
+// tooSlow notes that a card did not keep up with a channel, which then moves to
+// the CPU and starts there for an hour. Only the second time does it remember
+// the format, so that other channels start there too: any card is too slow for a
+// moment on a busy server. alone says that nothing else was being converted.
+func (s *liveDecodeSpeeds) tooSlow(key liveDecodeSpeedKey, now time.Time, alone bool) (remembered bool) {
+	if key.hardware == nil {
+		return false
+	}
+	if key.input != "" {
+		s.prune()
+		s.set(key, now.Add(slowInputTTL).UnixNano())
+	}
+	if !alone {
+		return false
+	}
+	key = key.everyInput()
+	s.mu.Lock()
+	for other, at := range s.once {
+		if now.Sub(at) > slowLiveDecodeTTL {
+			delete(s.once, other)
+		}
+	}
+	first, before := s.once[key]
+	if !before {
+		if s.once == nil {
+			s.once = make(map[liveDecodeSpeedKey]time.Time)
+		}
+		s.once[key] = now
+	}
+	remembered = before && now.Sub(first) >= slowAgainAfter
+	if remembered {
+		delete(s.once, key)
+	}
+	s.mu.Unlock()
+	if remembered {
+		s.remember(key)
+	}
+	return remembered
+}
+
+// keptUp takes back the first time and the channel's hour: the card can do it.
+func (s *liveDecodeSpeeds) keptUp(key liveDecodeSpeedKey) {
+	s.mu.Lock()
+	delete(s.once, key.everyInput())
+	if key.input != "" {
+		delete(s.slow, key)
+	}
+	s.mu.Unlock()
+}
+
+func (s *liveDecodeSpeeds) prune() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UnixNano()
+	for previous, expiry := range s.slow {
+		if expiry <= now {
+			delete(s.slow, previous)
+		}
+	}
+}
+
 func (s *liveDecodeSpeeds) remember(key liveDecodeSpeedKey) {
+	key = key.everyInput()
 	if key.hardware != nil {
 		until := time.Now().Add(slowLiveDecodeTTL).UnixNano()
-		s.mu.Lock()
-		now := time.Now().UnixNano()
-		for previous, expiry := range s.slow {
-			if expiry <= now {
-				delete(s.slow, previous)
-			}
-		}
-		s.mu.Unlock()
+		s.prune()
 		s.set(key, until)
 		s.persist(key, until, 0)
 	}
@@ -94,13 +165,18 @@ func (s *liveDecodeSpeeds) remember(key liveDecodeSpeedKey) {
 
 func (s *liveDecodeSpeeds) forget(key liveDecodeSpeedKey, trialExpiry int64) {
 	s.mu.Lock()
-	if s.slow[key] != trialExpiry {
+	if s.expiryLocked(key) != trialExpiry {
 		s.mu.Unlock()
 		return
 	}
+	format := key.everyInput()
+	stored := s.slow[format]
 	delete(s.slow, key)
+	delete(s.slow, format)
 	s.mu.Unlock()
-	s.persist(key, 0, trialExpiry)
+	if stored != 0 {
+		s.persist(format, 0, stored)
+	}
 }
 
 func (s *liveDecodeSpeeds) persist(key liveDecodeSpeedKey, until, trialExpiry int64) {

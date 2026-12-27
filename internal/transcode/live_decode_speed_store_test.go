@@ -59,8 +59,8 @@ func TestLiveDecodeSpeedPersistsForMatchingHardwareAndBuild(t *testing.T) {
 			}
 			if tc.want {
 				until := time.Unix(0, restored.expiry(key))
-				if until.Before(started.Add(7*24*time.Hour)) || until.After(time.Now().Add(7*24*time.Hour)) {
-					t.Fatalf("slow decision expires at %v, want seven days after recording", until)
+				if until.Before(started.Add(24*time.Hour)) || until.After(time.Now().Add(24*time.Hour)) {
+					t.Fatalf("slow decision expires at %v, want a day after recording", until)
 				}
 			}
 		})

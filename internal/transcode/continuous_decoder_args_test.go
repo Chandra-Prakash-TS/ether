@@ -28,12 +28,13 @@ func TestLiveSlowHardwareDecoderLatchesCPUForItsGrant(t *testing.T) {
 }
 
 func TestLiveSlowHardwareDecoderRemembersSourceFormat(t *testing.T) {
-	manager := &Manager{}
+	manager := &Manager{channels: newChannelLedger()}
 	hw := &hardwareState{hw: core.HWAccel{Name: AccelQSV, Device: "gpu0"}}
 	video := core.StreamInfo{Codec: "mpeg2video", Width: 1920, Height: 1080, FieldOrder: "tt"}
 	request := DecoderRequest{InputVideo: &video, LiveDecode: &LiveDecodeState{}}
 	d := &liveHardwareDecoder{manager: manager, request: request}
 	d.current.Store(&continuousDecoder{hardwareFault: make(chan struct{}), liveSpeedKey: liveSpeedKey(hw, request)})
+	manager.liveDecodeSpeeds.tooSlow(liveSpeedKey(hw, request), time.Now().Add(-slowAgainAfter), true)
 	if requested, _ := d.RetrySlowLiveVideo(); !requested {
 		t.Fatal("expected a slow hardware report")
 	}
@@ -61,12 +62,13 @@ func TestLiveSlowHardwareDecoderRemembersSourceFormat(t *testing.T) {
 }
 
 func TestLiveSlowHardwareDecoderRemembersInputWithUnknownScan(t *testing.T) {
-	manager := &Manager{}
+	manager := &Manager{channels: newChannelLedger()}
 	hw := &hardwareState{hw: core.HWAccel{Name: AccelVAAPI, Device: "gpu0"}}
 	video := core.StreamInfo{Codec: "h264", Width: 1920, Height: 1080}
 	request := DecoderRequest{SessionID: "broadcast-channel-admit-first", InputVideo: &video, LiveInputKey: "station-input", LiveDecode: &LiveDecodeState{}}
 	d := &liveHardwareDecoder{manager: manager, request: request}
 	d.current.Store(&continuousDecoder{hardwareFault: make(chan struct{}), liveSpeedKey: liveSpeedKey(hw, request)})
+	manager.liveDecodeSpeeds.tooSlow(liveSpeedKey(hw, request), time.Now().Add(-slowAgainAfter), true)
 	if requested, trial := d.RetrySlowLiveVideo(); !requested || trial {
 		t.Fatal("slow hardware should request CPU decoding")
 	}

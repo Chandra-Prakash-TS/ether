@@ -242,17 +242,6 @@ func (s *Service) readyAuto(ctx context.Context, req core.ResolveRequest, search
 		if !hasSearch && c.autoVideo > autoVideoCopy {
 			continue
 		}
-		if c.fallback || c.belowScore || c.identityWeak || c.identityConflict || c.audioUnverified ||
-			!c.langOK || c.policy.Fallback > 0 || c.rel.OpensOnDemand() {
-			continue
-		}
-		if s.recentlyFailedRelease(c.rel) || s.isBadRelease(c.rel) || s.rejectedFor(req.Title.Key, c.rel) ||
-			s.recentlyFailedForTitle(req.Title.Key, c.rel) || (!isPrepared && s.recentlyUncachedTorrent(c.rel)) {
-			continue
-		}
-		if c.audioEvidence < core.AudioUnknown || core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && c.audioEvidence != core.AudioConfirmed {
-			continue
-		}
 		if !isPrepared && prepared != nil && (c.rel.Info.Edition != baseline.rel.Info.Edition ||
 			c.trackPreference < baseline.trackPreference && !cachedUsenetPrecedes(c, baseline)) {
 			continue
@@ -260,37 +249,15 @@ func (s *Service) readyAuto(ctx context.Context, req core.ResolveRequest, search
 		if !isPrepared && !c.verified && c.cacheTier == 0 && !s.candidateKnownCached(c) && vault.KeyOf(c.rel) == "" {
 			continue
 		}
-		probe, ok := c.media, c.videoProbed
-		if !ok && preferReadyCopy && c.knownVideoCopy() {
-			// A known-cached release can be tried before discovery using
-			// its existing compatibility estimate. Open still probes the
-			// actual media before choosing delivery.
-			probe = estimateVariantInfo(req.Title, sizedForEpisode(c.rel), nil)
-		}
-		if preparedOnly && isPrepared && !ok {
-			// It is still being opened. Play opens and measures it itself.
-			ready = append(ready, i)
-			break
-		}
-		video := probe.Video()
-		if video == nil || video.Codec == "" ||
-			profile.MinHeight > 0 && max(video.Height, core.ResolutionTier(video.Width, video.Height)) < profile.MinHeight {
-			continue
-		}
-		if selection.Decide != nil {
-			d := selection.Decide(probe, &core.Resolution{Release: c.rel, Title: req.Title.Key})
-			// An estimate can earn a ready attempt by confirming a copy.
-			// Measured media can also start with an allowed encode.
-			if d.Kind == "" || (videoOff || !ok) && d.EncodesVideo(probe) ||
-				d.Kind == core.DecisionDirectPlay && !selection.Options.DirectPlay ||
-				d.VideoCopy && d.Kind != core.DecisionDirectPlay && !selection.Options.DirectStream {
-				continue
-			}
-		} else if videoOff && c.videoPenalty != 0 {
+		// A prepared copy without measured media is still being opened. Play opens and
+		// measures it itself.
+		opening := preparedOnly && isPrepared && !c.videoProbed
+		if !s.readyAdmits(ctx, req, profile, c, readyAdmission{selection: selection, videoOff: videoOff,
+			skipUncached: isPrepared, opening: opening, estimate: preferReadyCopy && c.knownVideoCopy()}) {
 			continue
 		}
 		ready = append(ready, i)
-		if len(ready) >= 4 {
+		if opening || len(ready) >= 4 {
 			break
 		}
 	}
@@ -338,6 +305,66 @@ func (s *Service) readyAuto(ctx context.Context, req core.ResolveRequest, search
 	return nil
 }
 
+// readyAdmission is what a known source is judged with before it may start
+// without waiting for live discovery.
+type readyAdmission struct {
+	selection core.SourceDecision // the request's device decision, if any
+	videoOff  bool                // video conversion is off for this client
+	// skipUncached skips the recent cache-miss mark: the source's payload
+	// is already in hand.
+	skipUncached bool
+	// estimate lets an unprobed source be judged on its parsed-info
+	// estimate; open still probes the actual media before delivery.
+	estimate bool
+	// opening takes a source that is still being opened without looking at its media.
+	opening bool
+}
+
+// readyAdmits applies the conditions a known source must meet to start
+// before live discovery: its ranking flags, failure and rejection marks,
+// audio evidence, the profile's minimum height and the device decision.
+func (s *Service) readyAdmits(ctx context.Context, req core.ResolveRequest, profile core.QualityProfile, c candidate, a readyAdmission) bool {
+	if c.fallback || c.belowScore || c.identityWeak || c.identityConflict || c.audioUnverified ||
+		!c.langOK || c.policy.Fallback > 0 || c.rel.OpensOnDemand() {
+		return false
+	}
+	if s.barred(ctx, c.rel, nil) || s.rejectedAs(ctx, req.Title.Key, c.rel) ||
+		s.recentlyFailedForTitle(req.Title.Key, c.rel) || (!a.skipUncached && s.recentlyUncachedTorrent(c.rel)) {
+		return false
+	}
+	if c.audioEvidence < core.AudioUnknown || core.PlaybackAudioSearch(ctx).PrefersVerifiedAudio() && c.audioEvidence != core.AudioConfirmed {
+		return false
+	}
+	if a.opening {
+		return true
+	}
+	probe, ok := c.media, c.videoProbed
+	if !ok && a.estimate {
+		// A known-cached release can be tried before discovery using
+		// its existing compatibility estimate. Open still probes the
+		// actual media before choosing delivery.
+		probe = estimateVariantInfo(req.Title, sizedForEpisode(c.rel), nil)
+	}
+	video := probe.Video()
+	if video == nil || video.Codec == "" ||
+		profile.MinHeight > 0 && max(video.Height, core.ResolutionTier(video.Width, video.Height)) < profile.MinHeight {
+		return false
+	}
+	if a.selection.Decide != nil {
+		d := a.selection.Decide(probe, &core.Resolution{Release: c.rel, Title: req.Title.Key})
+		// An estimate can earn a ready attempt by confirming a copy.
+		// Measured media can also start with an allowed encode.
+		if d.Kind == "" || (a.videoOff || !ok) && d.EncodesVideo(probe) ||
+			d.Kind == core.DecisionDirectPlay && !a.selection.Options.DirectPlay ||
+			d.VideoCopy && d.Kind != core.DecisionDirectPlay && !a.selection.Options.DirectStream {
+			return false
+		}
+	} else if a.videoOff && c.videoPenalty != 0 {
+		return false
+	}
+	return true
+}
+
 // A prepared pass can bridge requests independently of the verification
 // cache. An explicit Forget of its identity requires fresh evidence.
 func (s *Service) preparedPlaybackVerified(ctx context.Context, prepared *core.Resolution, keys []string) bool {
@@ -357,7 +384,7 @@ func preparedMatchesRelease(prepared *core.Resolution, rel core.Release) bool {
 // preparedReadyValid verifies that a remembered prepared release and payload
 // have not been invalidated, removed, or left with an expired unverified link.
 func (s *Service) preparedReadyValid(ctx context.Context, titleKey core.RatingKey, rel core.Release, payload []byte) bool {
-	if len(payload) == 0 || s.isBadRelease(rel) || s.recentlyFailedRelease(rel) || s.rejectedFor(titleKey, rel) ||
+	if len(payload) == 0 || s.barred(ctx, rel, payload) || s.rejectedFor(titleKey, rel) ||
 		s.recentlyFailedForTitle(titleKey, rel) {
 		return false
 	}

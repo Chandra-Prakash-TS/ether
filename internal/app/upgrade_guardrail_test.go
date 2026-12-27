@@ -119,10 +119,14 @@ var upgradeRowWorkAllowed = map[store.Dialect]map[string]string{
 		"auth/18 auth_removed_plex_tokens":                  "a Plex sign-in that was removed",
 		"keep/3 keep_jobs":                                  "a job of a kept title",
 		"keep/3 keep_jobs_due":                              "a job of a kept title (its index)",
+		"keep/5 keep_routes":                                "a copy of a kept title",
+		"keep/8 keep_jobs":                                  "a job of a kept title",
 	},
 	store.Postgres: {
 		"auth/18 auth_removed_plex_tokens": "a Plex sign-in that was removed",
 		"keep/3 keep_jobs":                 "a job of a kept title",
+		"keep/5 keep_routes":               "a copy of a kept title",
+		"keep/8 keep_jobs":                 "a job of a kept title",
 	},
 }
 
@@ -136,6 +140,7 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 		"catalog_child_rating_projection/2": "drops and creates triggers",
 		"catalog_child_rating_projection/3": "creates an empty queue table, and drops and creates triggers",
 		"catalog_write_projections/7":       "creates three empty queue tables, and drops and creates triggers",
+		"keep/9":                            "asks whether a table of Keep has a row, which it could not before Keep can be switched on, and makes them all anew; if one has, it adds columns and drops indexes",
 		"localmedia_mixed/5":                "creates an empty queue table, and drops and creates triggers",
 		"localmedia_plex_parts/2":           "replaces a view",
 		"localmedia_plex_parts/4":           "creates an empty queue table, reads whether one trigger exists (sqlite_schema), and drops and creates two triggers",
@@ -146,6 +151,7 @@ var upgradeCodedReviewed = map[store.Dialect]map[string]string{
 	store.Postgres: {
 		"arr_library_sources/1":   "reads the Arr connections and the libraries they fill",
 		"catalog_short_literal/5": "replaces two functions, reads no rows: ether_literal_prefix_grams_chars is the old body renamed, and ether_literal_prefix_grams gains an ASCII path with the same lexemes, so its GIN indexes stay valid (catalog TestShortLiteralGramsMatchOldBody)",
+		"keep/9":                  "asks whether a table of Keep has a row, which it could not before Keep can be switched on, and makes them all anew; if one has, it adds columns and drops indexes",
 		"localmedia_plex_parts/2": "replaces a view",
 		"localmedia_plex_parts/3": "reads whether one trigger function exists (to_regprocedure), and replaces it",
 		"plugin_ref_collation/1":  "reads the catalogue of PostgreSQL alone (columns, triggers and their functions), and replaces the functions of the plugin tables that look an item up in another collation",

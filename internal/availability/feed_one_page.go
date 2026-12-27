@@ -91,7 +91,7 @@ func (s *Service) reachesBack(ctx context.Context, f core.ReleaseFeed, c feedChe
 	for _, r := range page {
 		ids = append(ids, r.ID)
 	}
-	known, err := s.seenItems(ctx, f.ID, ids)
+	known, err := s.seenItems(ctx, f.ID, ids, false)
 	if err != nil {
 		return false, err
 	}

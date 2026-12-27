@@ -132,8 +132,8 @@ func (s *Service) storeInTurn(ctx context.Context, n int, store func() error) er
 	return store()
 }
 
-// noteFill records how a build ended. Add-on lists have rests of their own
-// (recordPluginRefresh).
+// noteFill records how a build ended. Add-on lists and those that are stored in part have
+// rests of their own (recordRefresh).
 func (s *Service) noteFill(row *specRow, err error) {
 	if err == nil {
 		s.mu.Lock()
@@ -144,7 +144,7 @@ func (s *Service) noteFill(row *specRow, err error) {
 		}
 		return
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, errBuildSuperseded) || pluginAddonID(row.spec) != "" {
+	if errors.Is(err, context.Canceled) || errors.Is(err, errBuildSuperseded) || row.partialBuild || pluginAddonID(row.spec) != "" {
 		return
 	}
 	s.mu.Lock()

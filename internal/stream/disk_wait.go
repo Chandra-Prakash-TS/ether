@@ -301,7 +301,7 @@ func (e *Engine) loadFlight(ctx context.Context, fl *flight, pf *postedFile, i i
 	}
 	if seg == nil {
 		if errors.Is(err, core.ErrArticleMissing) {
-			e.noteMissing(pf, fo)
+			e.noteMissing(pf, id, fo)
 		}
 		return nil, false, err
 	}

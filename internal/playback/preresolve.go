@@ -1066,7 +1066,7 @@ func (m *Manager) pageAllowance(viewer int64, title core.RatingKey) (_ *core.Pre
 // aheadSearcher is a resolver that can search for a title ahead of
 // Play, within core.PreparationAllowance.
 type aheadSearcher interface {
-	SearchAhead(ctx context.Context, title *core.Title) bool
+	SearchAhead(ctx context.Context, next core.ResolveRequest) bool
 }
 
 func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.RatingKey, caps core.ClientCaps, opts core.PrewarmOptions, metadata, playProbe bool, report func(core.PrefetchResult)) core.PrewarmAdmission {
@@ -1742,7 +1742,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 						// it has its turn again also when the search has failed.
 						allowance := core.PreparationAllowanceFrom(ctx)
 						if searcher, ok := m.deps.Resolver.(aheadSearcher); ok && allowance.SearchLeft() {
-							if searcher.SearchAhead(ctx, title); !allowance.SearchLeft() && ctx.Err() == nil {
+							if searcher.SearchAhead(ctx, req); !allowance.SearchLeft() && ctx.Err() == nil {
 								res, err = m.deps.Resolver.Resolve(resolveCtx, req)
 							}
 						}
@@ -1806,7 +1806,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					continue
 				}
 				if m.releaseNamesakeRejected(ctx, session, res.Release) {
-					m.markBad(res.Release.ID, "release names the other title")
+					m.markBad(res.Release, res.NZB, "release names the other title")
 					tried = append(tried, res.Release.ID)
 					if len(res.Alternates) > 0 {
 						alternates = res.Alternates
@@ -2241,7 +2241,7 @@ func (m *Manager) prewarm(requestCtx context.Context, user *core.User, key core.
 					})
 					cancel()
 				} else {
-					m.markBad(res.Release.ID, "opening prefetch: "+err.Error())
+					m.markBad(res.Release, res.NZB, "opening prefetch: "+err.Error())
 				}
 				m.log.Warn("prepared opening rejected", "key", key, "release", res.Release.ID, "err", err)
 			} else {
@@ -3130,7 +3130,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 		m.mu.Unlock()
 		if race.resolution != nil && isAutoVersionSelector(prefer) &&
 			(!e.originalAudio || e.originalLanguage == strings.TrimSpace(originalLanguage)) &&
-			!m.releaseBlocked(ctx, race.resolution.Release.ID) {
+			!m.releaseBlocked(ctx, race.resolution.Release) {
 			return &warmEntry{res: race.resolution, detailPreparation: e.detailPreparation && caps.Protocol == "jellyfin", nextEpisode: e.nextEpisode, resolveViewer: race.viewer}
 		}
 		return nil
@@ -3279,7 +3279,7 @@ func (m *Manager) takeWarmResolution(ctx context.Context, id identity, profile c
 	if !isAutoVersionSelector(prefer) && (e.res == nil || !e.res.AcceptsVersion(prefer)) {
 		return nil // keep it: a plain Prepare may still use it
 	}
-	blocked := e.res != nil && m.releaseBlocked(ctx, e.res.Release.ID)
+	blocked := e.res != nil && m.releaseBlocked(ctx, e.res.Release)
 	if !warmAcceptable(e, profile, caps, originalLanguage) || blocked {
 		if warmID == id {
 			m.removeWarmLocked(warmID)
@@ -3386,7 +3386,22 @@ func (m *Manager) releaseBlockedLocally(id string) bool {
 	return ok && local.LocalReleaseBlocked(id)
 }
 
-func (m *Manager) releaseBlocked(ctx context.Context, id string) bool {
+// fileBlocked is asked for a release that names a file Keep is bound to: that is judged
+// by itself, not by the release's ID. named is false for any other.
+func (m *Manager) fileBlocked(ctx context.Context, rel core.Release) (blocked, named bool) {
+	if r, ok := m.deps.Resolver.(interface {
+		KeptFileBlocked(context.Context, core.Release) (blocked, named bool)
+	}); ok {
+		return r.KeptFileBlocked(ctx, rel)
+	}
+	return false, false
+}
+
+func (m *Manager) releaseBlocked(ctx context.Context, rel core.Release) bool {
+	if blocked, named := m.fileBlocked(ctx, rel); named {
+		return blocked
+	}
+	id := rel.ID
 	if m.releaseBlockedLocally(id) {
 		return true
 	}

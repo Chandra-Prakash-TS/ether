@@ -163,6 +163,9 @@ func (e *Engine) segmentRaw(ctx context.Context, rel *release, pf *postedFile, i
 		prio = core.PriorityPrefetch
 		fo.burstUntil = time.Time{}
 	}
+	if rel.yield != nil && rel.yield() {
+		return nil, core.ErrPlaybackFirst
+	}
 hedge:
 	if prio == core.PriorityLive && !fo.hedged {
 		independent, waited := false, false
@@ -223,7 +226,7 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			}
 		}
 
-		e.noteMissing(pf, fo)
+		e.noteMissing(pf, id, fo)
 		return nil, false, fmt.Errorf("stream: %s part %d not in nzb: %w", pf.Name(), i+1, core.ErrArticleMissing)
 	}
 	e.mu.Lock()
@@ -385,7 +388,9 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			}
 		}
 		e.flights[fkey] = fl
-		e.indexArticleFlightLocked(fl, fkey, pf, i)
+		if rel.yield == nil { // playback may join it
+			e.indexArticleFlightLocked(fl, fkey, pf, i)
+		}
 		rel.refs++ // pin this untrimmed instance through hot and disk publication
 		e.wg.Add(1)
 		fctx = core.WithSourceProgress(fctx, &core.SourceProgress{Received: fl.transfer.Receive})
@@ -1045,7 +1050,7 @@ func (e *Engine) fetchFlight(ctx context.Context, fl *flight, pf *postedFile, i 
 				return seg, false, aerr
 			}
 			if errors.Is(err, core.ErrArticleMissing) && !fo.maybeStored {
-				e.noteMissing(pf, fo)
+				e.noteMissing(pf, id, fo)
 			}
 			return nil, false, fmt.Errorf("stream: %s part %d <%s>: %w", pf.Name(), i+1, id, err)
 		}
@@ -1655,7 +1660,7 @@ func (e *Engine) readFile(ctx context.Context, rel *release, pf *postedFile, p [
 	return n, nil
 }
 
-func (e *Engine) noteMissing(pf *postedFile, fo fetchOpts) {
+func (e *Engine) noteMissing(pf *postedFile, article string, fo fetchOpts) {
 	e.missing.Add(1)
 	if cb := e.opts.OnMissing; cb != nil && fo.cacheID != "" && !fo.layoutProbe {
 		id := fo.cacheID
@@ -1665,6 +1670,6 @@ func (e *Engine) noteMissing(pf *postedFile, fo fetchOpts) {
 			defer r.feedbackMu.Unlock()
 			id = r.feedbackID
 		}
-		cb(id)
+		cb(id, article)
 	}
 }

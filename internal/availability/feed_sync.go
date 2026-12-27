@@ -11,7 +11,6 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/logredact"
-	"github.com/braedonsaunders/ether/internal/releaseparse"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -272,7 +271,15 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 			requestCtx = s.budgetContext(ctx, headPoll)
 		}
 		requestCtx, coverage := core.WithSearchCoverage(requestCtx)
+		requestCtx, private := core.WithPrivateHashes(requestCtx)
 		releases, e := s.d.Feeds.Recent(requestCtx, f.ID, offset, size)
+		// Before anything of the page is left out, and whatever becomes of it.
+		if hashes := append(private.Hashes(), privateOf(releases)...); len(hashes) > 0 {
+			note, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			noted := s.notePrivate(note, hashes)
+			stop()
+			e = cmp.Or(e, noted)
+		}
 		if e != nil {
 			if parent.Err() == nil {
 				_ = save(safeReason(e), false)
@@ -287,6 +294,21 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 					break
 				}
 			}
+		}
+		// Also what comes on a page that does not follow the one before.
+		for i := range releases {
+			readName(&releases[i])
+		}
+		eligible := feedCategories(f, releases)
+		// Asked before the page is stored, which moves the time of what is on it.
+		reaches := reached
+		if last := cmp.Or(c.target, c.head); !reached && last != "" && feedIndex(releases, last) < 0 {
+			if reaches, e = s.reachesBack(ctx, f, c, releases, len(releases) >= size); e != nil {
+				return e
+			}
+		}
+		if e = s.retainPage(ctx, f, eligible); e != nil {
+			return e
 		}
 		incomplete := coverage.Incomplete()
 		if !incomplete && expected != "" && feedIndex(releases, expected) < 0 && c.open(s.now()) >= feedRescan {
@@ -347,7 +369,6 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 		pastGap := c.target != bootstrapTarget && c.synced > 0
 		for i := range releases {
 			r := &releases[i]
-			r.Info = releaseparse.Parse(r.Name)
 			if !r.PubDate.IsZero() && (c.oldest == 0 || r.PubDate.Unix() < c.oldest) {
 				c.oldest = r.PubDate.Unix()
 			}
@@ -358,15 +379,7 @@ func (s *Service) syncFeed(parent context.Context, f core.ReleaseFeed, scheduled
 				pastGap = false
 			}
 		}
-		eligible := feedCategories(f, releases)
-		if last := cmp.Or(c.target, c.head); !reached && last != "" && feedIndex(releases, last) < 0 {
-			if reached, e = s.reachesBack(ctx, f, c, releases, len(releases) >= size); e != nil {
-				return e
-			}
-		}
-		if e = s.retainFeed(ctx, f, eligible); e != nil {
-			return e
-		}
+		reached = reaches
 		if len(eligible) > 0 {
 			matched, e := s.d.Catalog.ReleaseMatches(ctx, eligible)
 			if e != nil {

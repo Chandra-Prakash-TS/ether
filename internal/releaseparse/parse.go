@@ -136,15 +136,20 @@ func normalizeSpanishCapRange(s string) string {
 
 // parseName is Parse without the memo.
 func parseName(name string) core.ReleaseInfo {
-	var info core.ReleaseInfo
+	info, _ := parseWithTail(name)
+	return info
+}
+
+// parseWithTail is parseName, with what stands behind the title.
+func parseWithTail(name string) (info core.ReleaseInfo, tail string) {
 	name = SourceFilename(name)
 	raw := strings.TrimSpace(name)
 	if raw == "" {
-		return info
+		return info, ""
 	}
 	raw = stripSiteWatermark(raw)
 	if raw == "" {
-		return info
+		return info, ""
 	}
 	// Spanish and Portuguese groups write "T07E09" (Temporada 7, episode 9)
 	// for "S07E09".
@@ -323,7 +328,18 @@ func parseName(name string) core.ReleaseInfo {
 			info.Title, _ = extractTitle(title, -1, -1, -1, -1, -1, &info)
 		}
 	}
-	return info
+	return info, spaced[titleEnd:]
+}
+
+// RepackNumber is the number of a numbered repack ("REPACK2"), or 0.
+func RepackNumber(name string) int {
+	n := 0
+	for _, m := range reNumberedRepack.FindAllString(strings.ReplaceAll(name, "_", " "), -1) {
+		if v, err := strconv.Atoi(m[len("repack"):]); err == nil && v < 100 {
+			n = max(n, v)
+		}
+	}
+	return n
 }
 
 func parseRevision(spaced string, floor int) int {

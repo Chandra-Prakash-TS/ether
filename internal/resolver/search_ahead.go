@@ -12,9 +12,10 @@ const searchAheadTimeout = 20 * time.Second
 
 // SearchAhead spends the one background search of a title that a viewer is
 // likely to play next (core.PreparationAllowance). The answer goes into the
-// search cache; the caller resolves again from there. It reports whether it
-// searched.
-func (s *Service) SearchAhead(ctx context.Context, title *core.Title) bool {
+// search cache; the caller resolves next again from there. It asks whom next may
+// use, and reports whether it searched.
+func (s *Service) SearchAhead(ctx context.Context, next core.ResolveRequest) bool {
+	title := next.Title
 	allowance := core.PreparationAllowanceFrom(ctx)
 	// While background searches are paused nobody would be asked. Keep the
 	// title's search for a later attempt.
@@ -29,6 +30,7 @@ func (s *Service) SearchAhead(ctx context.Context, title *core.Title) bool {
 	ctx, cancel := context.WithTimeout(core.WithoutOnDemandStreams(ctx), searchAheadTimeout)
 	defer cancel()
 	req := s.searchRequest(ctx, title)
+	req.Sources = s.sourcesFor(ctx, next)
 	_, _, err := s.searchWithNumbering(ctx, &req, false)
 	return err == nil
 }

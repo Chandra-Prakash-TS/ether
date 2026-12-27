@@ -291,7 +291,9 @@ func RegisterSQLiteChunks(component string, version int, chunk func(context.Cont
 			if chunk == nil || m.sqliteChunk != nil || m.sqliteApply != nil {
 				panic("store: invalid SQLite chunk registration")
 			}
-			m.sqliteChunk = chunk
+			m.sqliteChunk = func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
+				return chunk(context.WithValue(ctx, sqliteChunkKey{}, true), tx, cursor)
+			}
 			return
 		}
 	}
@@ -784,6 +786,9 @@ func openSQLiteWithOptions(ctx context.Context, path string, opts Options) (*sql
 	if err := forgetSearchStatistics(ctx, db); err != nil {
 		log.Warn("store: could not remove the statistics of the search tables", "err", err)
 	}
+	if err := levelStatistics(ctx, db); err != nil {
+		log.Warn("store: could not give each table one count of rows in the planner's statistics", "err", err)
+	}
 	// Seed missing statistics before requests can use new indexes.
 	// Routine refreshes of existing statistics wait for maintenance.
 	if !opts.DeferPlannerStats {
@@ -1204,6 +1209,9 @@ func analyseNewIndexes(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `ANALYZE `+quoteIdent(n)); err != nil {
 			return err
 		}
+	}
+	if _, err := levelRowCounts(ctx, tx, ""); err != nil {
+		return err
 	}
 	_, err = tx.ExecContext(ctx, `PRAGMA analysis_limit=`+strconv.Itoa(limit))
 	return err

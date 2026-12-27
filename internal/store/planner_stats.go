@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -107,8 +108,20 @@ func refreshStatistics(ctx context.Context, db *sql.DB, startup bool) ([]string,
 	}
 	defer conn.Close()
 	stale, err := staleTables(ctx, conn)
-	if err != nil || len(stale) == 0 {
+	if err != nil {
 		return nil, err
+	}
+	levelled, err := levelledTables(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range levelled {
+		if !slices.Contains(stale, t) {
+			stale = append(stale, t)
+		}
+	}
+	if len(stale) == 0 {
+		return nil, nil
 	}
 	if startup {
 		stale, err = missingStatistics(ctx, conn, stale)
@@ -291,6 +304,9 @@ func CreateIndexAnalyzed(ctx context.Context, db *sql.DB, name, create string) e
 		}
 		if _, err := tx.ExecContext(ctx, `ANALYZE `+quoteIdent(name)); err != nil {
 			return fmt.Errorf("store: analyze %s: %w", name, err)
+		}
+		if _, err := levelRowCounts(ctx, tx, ""); err != nil {
+			return err
 		}
 		return tx.Commit()
 	})

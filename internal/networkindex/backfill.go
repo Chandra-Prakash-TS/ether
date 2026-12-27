@@ -61,7 +61,7 @@ func seriesKeys(key string) string {
 func memberChunk(d store.Dialect) store.BackfillChunk {
 	return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 		// Only series are members, and their keys lie together.
-		r, err := store.NextKeyRange(ctx, tx, "(SELECT key FROM catalog_titles WHERE "+seriesKeys("key")+") AS series", "t", "key", cursor, backfillTitles)
+		r, err := store.NextKeyRange(ctx, tx, "(SELECT key FROM catalog_titles"+store.ByRowid(ctx)+" WHERE "+seriesKeys("key")+") AS series", "t", "key", cursor, backfillTitles)
 		if err != nil {
 			return "", false, err
 		}

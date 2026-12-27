@@ -32,7 +32,7 @@ func movieKeys(key string) string {
 func moviePublicationChunk(d store.Dialect) store.BackfillChunk {
 	return func(ctx context.Context, tx *sql.Tx, cursor string) (string, bool, error) {
 		// The films' keys lie together, before those of everything else.
-		r, err := store.NextKeyRange(ctx, tx, "(SELECT key FROM catalog_titles WHERE "+movieKeys("key")+") AS films", "t", "key", cursor, moviePublicationTitles)
+		r, err := store.NextKeyRange(ctx, tx, "(SELECT key FROM catalog_titles"+store.ByRowid(ctx)+" WHERE "+movieKeys("key")+") AS films", "t", "key", cursor, moviePublicationTitles)
 		if err != nil {
 			return "", false, err
 		}

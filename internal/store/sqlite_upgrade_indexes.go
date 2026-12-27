@@ -598,7 +598,8 @@ func createIndexAnalyzedTx(ctx context.Context, tx *sql.Tx, table string, index 
 		if err := insertIndexStats(ctx, tx, table, *stats); err != nil {
 			return fmt.Errorf("statistics of %s: %w", index.Name, err)
 		}
-		return nil
+		_, err := levelRowCounts(ctx, tx, table)
+		return err
 	}
 	var limit int
 	if err := tx.QueryRowContext(ctx, `PRAGMA analysis_limit`).Scan(&limit); err != nil {
@@ -618,7 +619,8 @@ func createIndexAnalyzedTx(ctx context.Context, tx *sql.Tx, table string, index 
 	if _, err := tx.ExecContext(ctx, `ANALYZE `+quoteIdent(index.Name)); err != nil {
 		return fmt.Errorf("analyze %s: %w", index.Name, err)
 	}
-	return nil
+	_, err = levelRowCounts(ctx, tx, table)
+	return err
 }
 
 // indexStats returns the statistics index will have on table, taken without the

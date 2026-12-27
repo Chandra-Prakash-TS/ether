@@ -214,7 +214,7 @@ func showAiredBackfill(ctx context.Context, tx *sql.Tx, cursor string, pg bool) 
 	var last int64
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(key),0),COUNT(*) FROM (
-		SELECT key FROM catalog_titles WHERE key>? AND key<? AND type='show' ORDER BY key LIMIT ?) page_keys`, after, showKeyEnd, page).Scan(&last, &n); err != nil {
+		SELECT key FROM catalog_titles`+store.ByRowid(ctx)+` WHERE key>? AND key<? AND type='show' ORDER BY key LIMIT ?) page_keys`, after, showKeyEnd, page).Scan(&last, &n); err != nil {
 		return cursor, false, err
 	}
 	if n == 0 {

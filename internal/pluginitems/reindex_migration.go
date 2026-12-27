@@ -220,8 +220,13 @@ func repairPluginProjectionChunk(ctx context.Context, tx *sql.Tx, isPG bool, cur
 func repairOrphanProjectionChunk(ctx context.Context, tx *sql.Tx, isPG bool, cursor, missing string) (string, bool, error) {
 	// Orphans are rare, so the read is bounded by the items it passes, not
 	// by the orphans it finds.
+	items, err := store.KeyOrder(ctx, tx, "plugin_items", "item_ref")
+	if err != nil {
+		return cursor, false, err
+	}
+	items = "plugin_items" + items
 	var last string
-	err := tx.QueryRowContext(ctx, `SELECT item_ref FROM plugin_items WHERE item_ref>? ORDER BY item_ref LIMIT 1 OFFSET ?`,
+	err = tx.QueryRowContext(ctx, `SELECT item_ref FROM `+items+` WHERE item_ref>? ORDER BY item_ref LIMIT 1 OFFSET ?`,
 		cursor, projectionRepairRows(ctx, false)-1).Scan(&last)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return cursor, false, err
@@ -230,7 +235,7 @@ func repairOrphanProjectionChunk(ctx context.Context, tx *sql.Tx, isPG bool, cur
 	if last != "" {
 		run, args = " AND item_ref<=?", append(args, last)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT item_ref,seq,library_id,title FROM plugin_items WHERE item_ref>?`+run+` AND (`+missing+`)
+	rows, err := tx.QueryContext(ctx, `SELECT item_ref,seq,library_id,title FROM `+items+` WHERE item_ref>?`+run+` AND (`+missing+`)
 		AND NOT EXISTS (SELECT 1 FROM plugin_kinds k WHERE k.plugin_id=plugin_items.plugin_id AND k.kind_key=plugin_items.kind_key)
 		ORDER BY item_ref LIMIT 64`, args...)
 	if err != nil {

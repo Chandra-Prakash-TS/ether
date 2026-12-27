@@ -284,6 +284,100 @@ func TestOnlineBackfillChunksAreBounded(t *testing.T) {
 	}
 }
 
+// The statistics of a library that grew are of several days: an index built lately was
+// counted lately, and an old one says the table is small. No step may choose its way by
+// them. One that did read all of an old index for each eight of 3.9 million titles.
+func TestOnlineUpgradeReadsTheSameWithOldStatistics(t *testing.T) {
+	work := func(old bool) map[string]store.SQLiteStatementWork {
+		t.Helper()
+		ctx := t.Context()
+		dir := beta7Library(t, 2)
+		path := filepath.Join(dir, "ether.db")
+		defer store.AccountSQLiteWork(path)()
+		db := openAsServer(t, dir)
+		defer db.Close()
+		if old {
+			ageStatistics(t, db)
+		}
+		before := statementShapes(store.SQLiteWork(path))
+		if err := store.FinishOnlineUpgrade(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+		after := statementShapes(store.SQLiteWork(path))
+		for shape, cost := range before {
+			total := after[shape]
+			total.Runs, total.Pages = total.Runs-cost.Runs, total.Pages-cost.Pages
+			after[shape] = total
+		}
+		return after
+	}
+	// Chunks are cut by how long they take, so there are not as many each time, and each
+	// costs its way down the trees.
+	const chunk, slack = 24, 512
+	more := workGrowth(work(false), work(true), func(now, old store.SQLiteStatementWork) bool {
+		return old.Pages > 2*now.Pages+chunk*int64(old.Runs)+slack
+	})
+	if len(more) != 0 {
+		t.Errorf("%d statements read more because the statistics are old:\n%s", len(more), strings.Join(more, "\n"))
+	}
+}
+
+// ageStatistics makes three of four indexes say that they were analysed when their table
+// was a small part of what it is.
+func ageStatistics(t *testing.T, db *sql.DB) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	rows, err := conn.QueryContext(ctx, `SELECT s.rowid,s.stat FROM sqlite_stat1 s JOIN pragma_index_list(s.tbl) i ON i.name=s.idx
+ WHERE i.partial=0 AND i.origin='c' AND CAST(s.stat AS INTEGER)>100 ORDER BY s.tbl,i.seq DESC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type entry struct {
+		id   int64
+		stat string
+	}
+	var aged []entry
+	for rows.Next() {
+		var id int64
+		var stat string
+		if err := rows.Scan(&id, &stat); err != nil {
+			t.Fatal(err)
+		}
+		words := strings.Fields(stat)
+		for i, word := range words {
+			if n, err := strconv.Atoi(word); err == nil {
+				words[i] = strconv.Itoa(max(n/28, 1))
+			}
+		}
+		aged = append(aged, entry{id, strings.Join(words, " ")})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(aged) == 0 {
+		t.Fatalf("no statistics to age: %v", err)
+	}
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := conn.ExecContext(ctx, query, args...); err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+	}
+	for i, old := range aged {
+		if i%4 != 0 {
+			exec(`DELETE FROM sqlite_stat4 WHERE idx=(SELECT idx FROM sqlite_stat1 WHERE rowid=?)`, old.id)
+			exec(`UPDATE sqlite_stat1 SET stat=? WHERE rowid=?`, old.stat, old.id)
+		}
+	}
+	// This connection loads them now, the others with the change of the schema.
+	exec(`ANALYZE sqlite_schema`)
+	exec(`CREATE VIEW aged_statistics AS SELECT 1`)
+	exec(`DROP VIEW aged_statistics`)
+}
+
 func TestOnlineUpgradeMatchesOfflineUpgrade(t *testing.T) {
 	onlineUpgradeMatchesOffline(t, false)
 }

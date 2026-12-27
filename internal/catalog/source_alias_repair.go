@@ -20,6 +20,17 @@ INSERT INTO catalog_alias_repair(id,last_key) VALUES (1,0);`)
 
 const packedCatalogTitle = `tmdb_id>0 AND (type='movie' AND key=1000000000000000+tmdb_id OR type='show' AND key=2000000000000000+tmdb_id)`
 
+// packedTitlesAfter reads the next keys of packed titles. SQLite is told to walk the
+// table: its two kinds look like two short searches to a planner with statistics of a
+// smaller library, which then sorts all titles for each batch.
+func packedTitlesAfter(d store.Dialect) string {
+	walk := " NOT INDEXED"
+	if d == store.Postgres {
+		walk = ""
+	}
+	return `SELECT key FROM catalog_titles` + walk + ` WHERE key>? AND ` + packedCatalogTitle + ` ORDER BY key LIMIT ?`
+}
+
 func packedWriteKeys(titles []core.Title) []core.RatingKey {
 	var keys []core.RatingKey
 	for _, t := range titles {
@@ -297,7 +308,7 @@ func (c *Catalog) RepairSourceAliases(ctx context.Context) error {
 			// Start after the batches just read clean, unless the stored
 			// cursor is already past them.
 			last = max(last, clean)
-			rows, err := tx.QueryContext(ctx, `SELECT key FROM catalog_titles WHERE key>? AND `+packedCatalogTitle+` ORDER BY key LIMIT ?`, last, most)
+			rows, err := tx.QueryContext(ctx, packedTitlesAfter(store.DialectOf(c.db)), last, most)
 			if err != nil {
 				return err
 			}
@@ -364,7 +375,7 @@ func (c *Catalog) cleanAliasBatch(ctx context.Context, from core.RatingKey, batc
 		return from, false, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT key FROM catalog_titles WHERE key>? AND `+packedCatalogTitle+` ORDER BY key LIMIT ?`, from, batchSize)
+	rows, err := tx.QueryContext(ctx, packedTitlesAfter(store.DialectOf(c.db)), from, batchSize)
 	if err != nil {
 		return from, false, err
 	}

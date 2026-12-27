@@ -44,6 +44,8 @@ type providerBroadcastPlanner struct {
 	handoffPosition sourcePosition
 	attempt         *steadyAttempt
 	stalledAttempt  *steadyAttempt
+	leftFor         string // the backup a silent input was left for, until it shows a picture
+	leftAt          time.Time
 	standby         *steadyStandby
 	lastOpened      StreamSource
 	pendingStandby  bool
@@ -419,6 +421,11 @@ func (p *providerBroadcastPlanner) failed(err error) time.Time {
 		failover = failover || h.Failed
 	}
 	failover = failover || tapped && steadyFailover(err) || errors.Is(err, errSteadyChangeStorm)
+	if a.src.ID == p.leftFor && a.decoder.sinceDecoded(now) == 0 && now.Sub(p.leftAt) >= openingGap {
+		// The place is free by now and the backup still brings nothing: back to
+		// the input that was only silent.
+		failover = true
+	}
 	if changed && a.decoder.decodedPairs.Load() != 0 {
 		p.ladder.changed(a.src.ID, true, now)
 	}

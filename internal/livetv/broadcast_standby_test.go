@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -216,6 +217,12 @@ func TestASilentInputIsLeftForABackupThatNeedsItsPlace(t *testing.T) {
 		g := &inputGrant{ctx: ctx}
 		s.inputRelay.health.Store(ss, g)
 		var opens, left atomic.Int32
+		answers := func(status int) {
+			door := &s.inputRelay.door
+			_ = door.enter(ctx, openingKey("channel", backup.ID))
+			door.failed(openingKey("channel", backup.ID), &TuneError{UpstreamStatus: status})
+		}
+		answers(http.StatusServiceUnavailable)
 		p := &providerBroadcastPlanner{
 			s: s, channel: Channel{ID: "channel", StreamSources: []StreamSource{primary, backup}},
 			ladder: newSteadyLadder(), format: transcode.RawFormat{FPSNum: 30, FPSDen: 1}, retry: func() { left.Add(1) },
@@ -279,4 +286,80 @@ func TestASilentInputIsLeftForABackupThatNeedsItsPlace(t *testing.T) {
 			t.Fatal("the input left is no backup any more")
 		}
 	})
+}
+
+// A backup that is worth nothing must not cost the input that was only silent.
+func TestASilentInputIsLeftOnceForABackupThatShowsNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		why  error
+		left int32
+	}{
+		"no place":       {&TuneError{UpstreamStatus: http.StatusServiceUnavailable}, 1},
+		"refused":        {&TuneError{UpstreamStatus: 458}, 1},
+		"no such stream": {&TuneError{UpstreamStatus: http.StatusNotFound}, 0},
+		"no answer":      {errors.New("connection refused"), 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				s := &Service{
+					ctx: ctx, o: Options{Now: time.Now, Logger: slog.New(slog.DiscardHandler)},
+					inputRelay: inputRelay{
+						host: "unused.test", grants: make(map[[32]byte]*inputGrant), bySess: make(map[*session]*inputGrant),
+					},
+				}
+				s.history.s = s
+				primary := StreamSource{ID: "primary", URL: "http://provider.test/primary.ts", Enabled: true}
+				backup := StreamSource{ID: "backup", URL: "http://provider.test/backup.ts", Enabled: true}
+				ss := &session{}
+				g := &inputGrant{ctx: ctx}
+				s.inputRelay.health.Store(ss, g)
+				_ = s.inputRelay.door.enter(ctx, openingKey("channel", backup.ID))
+				s.inputRelay.door.failed(openingKey("channel", backup.ID), tc.why)
+				var left atomic.Int32
+				p := &providerBroadcastPlanner{
+					s: s, channel: Channel{ID: "channel", StreamSources: []StreamSource{primary, backup}}, firstAired: true,
+					ladder: newSteadyLadder(), format: transcode.RawFormat{FPSNum: 30, FPSDen: 1}, retry: func() { left.Add(1) },
+					runner: &broadcastFakeRunner{decoder: func(context.Context, transcode.DecoderRequest) (transcode.Decoder, error) {
+						return &standbyTestDecoder{closed: true}, nil
+					}},
+				}
+				defer func() {
+					cancel()
+					synctest.Wait()
+				}()
+				silent := func() {
+					decoder := &providerBroadcastDecoder{planner: p}
+					decoder.decodedAt.Store(time.Now().UnixNano())
+					p.mu.Lock()
+					p.attempt = &steadyAttempt{src: primary, link: &steadyLink{ss: ss}, decoder: decoder}
+					p.mu.Unlock()
+					for age := 2250 * time.Millisecond; age <= 10*time.Second; age += 250 * time.Millisecond {
+						g.snap.Store(&healthSnap{h: UpstreamHealth{Kind: "ts", Stalled: true, LiveSocket: true, DataAge: age}})
+						time.Sleep(250 * time.Millisecond)
+						synctest.Wait()
+					}
+				}
+				go p.watchStandby(ctx)
+				silent()
+				if left.Load() != tc.left {
+					t.Fatalf("left %d times, want %d", left.Load(), tc.left)
+				}
+				if tc.left == 0 {
+					return
+				}
+				p.mu.Lock()
+				p.attempt = &steadyAttempt{src: backup, link: &steadyLink{ss: &session{}}, decoder: &providerBroadcastDecoder{planner: p}}
+				p.mu.Unlock()
+				p.failed(errors.New("refused"))
+				if p.ladder.next != primary.ID {
+					t.Fatalf("goes on with %q", p.ladder.next)
+				}
+				silent()
+				if left.Load() != tc.left {
+					t.Fatal("left again for a backup that showed nothing")
+				}
+			})
+		})
+	}
 }

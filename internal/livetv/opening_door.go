@@ -149,15 +149,32 @@ func (d *openingDoor) failed(key string, why error) {
 	d.mu.Unlock()
 }
 
-// refused reports whether the provider refused a channel's source and has sent no
-// picture since.
-func (d *openingDoor) refused(channel, source string) bool {
+// full reports whether the provider refused a channel's source in a way that can
+// mean its login has no place free, and has sent no picture since.
+func (d *openingDoor) full(channel, source string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for key, o := range d.inputs {
-		if (key == openingKey(channel, source) || strings.HasPrefix(key, openingKey(channel, source)+"\x00")) && o.why != core.ErrNotAvailable {
+		if (key == openingKey(channel, source) || strings.HasPrefix(key, openingKey(channel, source)+"\x00")) && noPlace(o.why) {
 			return true
 		}
+	}
+	return false
+}
+
+// noPlace reports an answer that can mean a login's places are taken. A missing
+// stream or a dead address is none: closing another input does not help it.
+func noPlace(why error) bool {
+	if refusedInText(why) {
+		return true
+	}
+	var tune *TuneError
+	if !errors.As(why, &tune) {
+		return false
+	}
+	switch tune.UpstreamStatus {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests, 458, 469, http.StatusServiceUnavailable, 509:
+		return true
 	}
 	return false
 }

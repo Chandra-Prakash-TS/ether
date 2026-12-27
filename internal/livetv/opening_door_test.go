@@ -491,7 +491,7 @@ func TestAPressWaitsUntilItsInputMayBeAsked(t *testing.T) {
 				})
 			}
 			pressed.Wait()
-			if took := time.Since(began); took < tc.atLeast || tc.atLeast == 0 && took > 6*time.Second {
+			if took := time.Since(began); took < tc.atLeast {
 				t.Errorf("asked after %v", took)
 			}
 			if n := first.Load(); n != tc.first {

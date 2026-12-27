@@ -103,6 +103,7 @@ livetv.hlsFetch.done outside No live stream, guide or VOD work in torrent matchi
 livetv.hlsInput.renewalIdle outside No live stream, guide or VOD work in torrent matching.
 livetv.inputGrant.slots outside No live stream, guide or VOD work in torrent matching.
 livetv.loginPool.claiming outside No live stream, guide or VOD work in torrent matching.
+livetv.openingDoor.waits outside Of several starts of a channel one waits until its input may be asked again, and the others wait for it, each bounded by its own request. Torrent matching never tunes a channel.
 livetv.ownedShared.done outside No live stream, guide or VOD work in torrent matching.
 livetv.ownedTimeline.notify outside No live stream, guide or VOD work in torrent matching.
 livetv.personalPlan.done outside Whoever opens a personal channel or its guide waits for its first plan, bounded by their request or a set time. The plan is made with the service's lifetime. Torrent matching never reads a channel's plan.

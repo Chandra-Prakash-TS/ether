@@ -108,6 +108,8 @@ type relayProducer struct {
 	steadyClass   string
 	steadyBusy    bool
 	steadyRetryAt time.Time
+	// endWait ends the run loop's wait for the producer's playlist.
+	endWait context.CancelFunc
 	// churnAt and slateRuns are the run loop's own (no lock).
 	churnAt   []time.Time
 	slateRuns int
@@ -798,7 +800,7 @@ func (p *relayProducer) run(ctx context.Context) {
 		in := p.ingest
 		startedAt := p.startedAt
 		p.mu.Unlock()
-		progress, err := in.step(ctx)
+		progress, err := p.step(ctx, in)
 		if ctx.Err() != nil {
 			return
 		}
@@ -836,7 +838,7 @@ func (p *relayProducer) run(ctx context.Context) {
 		if err != nil {
 			failures++
 		}
-		if p.takeSteady() {
+		if p.takeSteady(ctx) {
 			failures = 0
 			continue
 		}

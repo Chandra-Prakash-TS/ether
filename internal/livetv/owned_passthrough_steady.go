@@ -112,7 +112,7 @@ func (p *passthroughProducer) wantSteady(ctx context.Context, class string) {
 	go func() {
 		handoff, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		feed, err := p.s.steadyHandoffFrom(handoff, rep, position)
+		feed, err := p.s.steadyHandoffFrom(handoff, rep, nil, position)
 		if err == nil {
 			err = feed.Ready(handoff)
 			if err != nil {

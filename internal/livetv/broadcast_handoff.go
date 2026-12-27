@@ -36,11 +36,11 @@ type SteadyFeed interface {
 // both as one. It never pre-empts a running viewer: it fails with an
 // ErrStreamLimit error when capacity or allocation refuses, and with
 // core.ErrNotAvailable when the session may not use Steady at all.
-func (s *Service) steadyHandoff(ctx context.Context, ss *session) (SteadyFeed, error) {
-	return s.steadyHandoffFrom(ctx, ss, sourcePosition{})
+func (s *Service) steadyHandoff(ctx context.Context, ss *session, known *core.MediaInfo) (SteadyFeed, error) {
+	return s.steadyHandoffFrom(ctx, ss, known, sourcePosition{})
 }
 
-func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, position sourcePosition) (SteadyFeed, error) {
+func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, known *core.MediaInfo, position sourcePosition) (SteadyFeed, error) {
 	if !s.steadyAllowed(ss) {
 		return nil, core.ErrNotAvailable
 	}
@@ -74,6 +74,15 @@ func (s *Service) steadyHandoffFrom(ctx context.Context, ss *session, position s
 			return nil, err
 		}
 		info := s.cachedProbe(link.ss)
+		if info == nil && known != nil && known.Container != "hls" && known.Video() != nil && known.Video().Height > 0 {
+			// The probe is kept per viewer limit, and the link has none. A
+			// transport stream is the same for all of them.
+			key := probeCacheKey(link.ss)
+			s.probeMu.Lock()
+			s.storeProbeLocked(key, *known)
+			s.probeMu.Unlock()
+			info = known
+		}
 		if code, detail := steadyRefusal(info); code != "" {
 			link.close(s)
 			return nil, fmt.Errorf("%w: %s", core.ErrNotAvailable, detail)

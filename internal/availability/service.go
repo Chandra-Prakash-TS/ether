@@ -5,6 +5,7 @@
 package availability
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -403,8 +404,16 @@ func settingsPolicyForUpgrade(c config.Config, mode FeedUpgradeState) string {
 	return settingsPolicy(c)
 }
 
+// legacySettingsPolicy is the stamp 0.4.1 wrote for these settings, byte for
+// byte: the update finds the stored copies by it. A field that 0.4.1 did not
+// know must stay out, or every stored copy counts as unchecked again.
 func legacySettingsPolicy(c config.Config) string {
-	return hashSettings("source-suitability-v2", c.Quality, c.Resolver, c.Usenet.WithoutStreamParallelism(), c.Debrid, c.Indexers)
+	usenet, _ := json.Marshal(c.Usenet.WithoutStreamParallelism())
+	// Quotes inside a value are escaped, so this only ever meets the field.
+	for _, unknown := range []string{`,"metered":false`, `,"metered":true`} {
+		usenet = bytes.ReplaceAll(usenet, []byte(unknown), nil)
+	}
+	return hashSettings("source-suitability-v2", c.Quality, c.Resolver, json.RawMessage(usenet), c.Debrid, c.Indexers)
 }
 
 func settingsPolicy(c config.Config) string {

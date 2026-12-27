@@ -1024,17 +1024,13 @@ export function PosterEditorCanvas({
                     <span
                       key={item.layer.id}
                       data-sample={item.layer.id}
-                      className="absolute flex items-end justify-center rounded border border-dashed border-white/70"
+                      className="absolute -translate-x-1/2 -translate-y-1/2 rounded bg-black/80 px-1 text-[9px] font-medium leading-[14px] text-white"
                       style={{
-                        left: `${item.layer.x * 100}%`,
-                        top: `${item.layer.y * 100}%`,
-                        width: `${item.layer.width * 100}%`,
-                        height: `${item.layer.height * 100}%`,
+                        left: `${(item.layer.x + item.layer.width / 2) * 100}%`,
+                        top: `${(item.layer.y + item.layer.height * 0.78) * 100}%`,
                       }}
                     >
-                      <span className="translate-y-1/2 rounded bg-black/80 px-1 text-[9px] font-medium leading-[14px] text-white">
-                        {t("Sample")}
-                      </span>
+                      {t("Sample")}
                     </span>
                   ))}
               </div>

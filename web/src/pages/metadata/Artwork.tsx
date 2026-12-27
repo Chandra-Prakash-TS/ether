@@ -81,6 +81,7 @@ import {
   type Overlays,
   type StudioPreset,
   type StyleRule,
+  wideCardSettings,
 } from "./model";
 import { PosterCanvas, type PreviewMode } from "./PosterCanvas";
 import { PosterFolder } from "./PosterFolder";
@@ -1611,7 +1612,7 @@ export function ArtworkSettings() {
                 {leftTab === "add" ? (
                   <div className="app-scroll min-h-0 flex-1 overflow-y-auto p-3">
                     <ElementPalette
-                      settings={draft}
+                      settings={wideCard ? wideCardSettings(draft) : draft}
                       disabled={saving}
                       onAddElement={handleAddElement}
                       onSelectElement={(id) => {

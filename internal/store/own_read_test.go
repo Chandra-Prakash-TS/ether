@@ -96,7 +96,7 @@ func (l lineLog) Enabled(context.Context, slog.Level) bool { return true }
 func (l lineLog) WithAttrs([]slog.Attr) slog.Handler       { return l }
 func (l lineLog) WithGroup(string) slog.Handler            { return l }
 func (l lineLog) Handle(_ context.Context, r slog.Record) error {
-	if !strings.HasPrefix(r.Message, "store: a reader has kept") {
+	if !strings.HasPrefix(r.Message, "store: a reader has kept") && !strings.HasPrefix(r.Message, "store: somebody waits long") {
 		return nil
 	}
 	line := r.Message

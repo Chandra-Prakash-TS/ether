@@ -206,6 +206,8 @@ type sqliteConns struct {
 	end  context.CancelFunc
 
 	waited atomic.Int64 // nanoseconds, like sql.DBStats.WaitDuration
+	// waitTold is when the log last said who has the connections (tellLongWait).
+	waitTold atomic.Int64
 
 	// saves are two small pools beside this one (KeepForSaves), and root their way back.
 	saves atomic.Pointer[savePools]
@@ -333,6 +335,7 @@ func (p *sqliteConns) takeAlso(ctx context.Context, writer bool, kept *sqliteCon
 	p.mu.Unlock()
 
 	start := time.Now()
+	defer p.tellLongWait(writer, w.saves)()
 	censusPoolWait(ctx)
 	finish := trackQueryWait(ctx, poolAcquire)
 	waited := func() {
@@ -398,6 +401,7 @@ func (p *sqliteConns) openBeside(ctx context.Context, w *connWaiter, writer bool
 	first := firstInLine(ctx)
 	p.beginOpening(w, entry, func() bool { return !w.served.Load() && first() })
 	p.mu.Unlock()
+	defer p.tellLongWait(writer, w.saves)()
 	censusPoolOpen(ctx)
 	if finish := trackQueryWait(ctx, poolAcquire); finish != nil {
 		defer finish()

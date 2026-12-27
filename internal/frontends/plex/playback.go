@@ -4676,6 +4676,10 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !download && s.isPluginPhoto(ctx, title) && s.getHost().KindStreams != nil {
+		s.servePluginPhoto(w, r, pr, title)
+		return
+	}
 	var (
 		dlPolicy        frontend.DownloadLimitPolicy
 		downloadBooking frontend.DownloadBooking

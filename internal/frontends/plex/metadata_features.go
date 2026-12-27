@@ -196,8 +196,7 @@ func (s *Server) metadataGrandchildrenOf(ctx context.Context, pr *Request, paren
 	if !s.isExpKindKey(parent.Key) {
 		return s.metadataGrandchildren(ctx, pr, parent.Key)
 	}
-	base, _ := s.kindSectionBaseForTitle(ctx, parent)
-	excludeVideo := base == plexBaseArtist || (parent.MediaClass != "" && parent.MediaClass != frontend.MediaClassVideo)
+	excludeVideo := s.leavesOutVideos(ctx, parent)
 
 	children, err := s.kindChildrenForParent(ctx, pr, parent)
 	if err != nil {
@@ -276,6 +275,18 @@ func (s *Server) metadataGrandchildrenOf(ctx context.Context, pr *Request, paren
 		}
 	}
 	return out, nil
+}
+
+// leavesOutVideos reports whether the videos below a plugin container stay out
+// of its queue: a concert below an artist does, a clip in a photo album doesn't.
+func (s *Server) leavesOutVideos(ctx context.Context, t *frontend.Title) bool {
+	switch base, _ := s.kindSectionBaseForTitle(ctx, t); base {
+	case plexBaseArtist:
+		return true
+	case plexBasePhoto:
+		return false
+	}
+	return t.MediaClass != "" && t.MediaClass != frontend.MediaClassVideo
 }
 
 // showEpisodes memoises shows' episodes for one response, so a show page

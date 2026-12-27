@@ -100,8 +100,7 @@ func (s *Server) expandKeyForQueue(ctx context.Context, pr *Request, k frontend.
 			tracks, err := s.pluginPlaylistTracks(ctx, pr, k)
 			return titleKeys(tracks), err
 		}
-		base, _ := s.kindSectionBaseForTitle(ctx, t)
-		excludeVideo := base == plexBaseArtist || (t.MediaClass != "" && t.MediaClass != frontend.MediaClassVideo)
+		excludeVideo := s.leavesOutVideos(ctx, t)
 		var titles []frontend.Title
 		switch t.Type {
 		case frontend.TypeShow, frontend.TypeSeason:

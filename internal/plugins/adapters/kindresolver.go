@@ -1349,6 +1349,12 @@ func kindContainerFromMIME(mime, name string) string {
 		return "mpegts"
 	case "video/quicktime":
 		return "mov"
+	case "image/jpeg", "image/jpg", "image/pjpeg":
+		return "jpeg"
+	case "image/png", "image/webp", "image/gif", "image/heic", "image/avif", "image/bmp", "image/tiff":
+		return strings.TrimPrefix(m, "image/")
+	case "image/heif":
+		return "heic"
 	}
 	switch strings.ToLower(filepath.Ext(strings.TrimSpace(name))) {
 	case ".mkv":
@@ -1361,6 +1367,14 @@ func kindContainerFromMIME(mime, name string) string {
 		return "mpegts"
 	case ".mov":
 		return "mov"
+	case ".jpg", ".jpeg":
+		return "jpeg"
+	case ".png", ".webp", ".gif", ".avif", ".bmp", ".tiff":
+		return strings.ToLower(filepath.Ext(strings.TrimSpace(name)))[1:]
+	case ".tif":
+		return "tiff"
+	case ".heic", ".heif":
+		return "heic"
 	}
 	return ""
 }

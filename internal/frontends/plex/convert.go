@@ -1179,6 +1179,9 @@ func (s *Server) mediaFor(ctx context.Context, pr *Request, t *frontend.Title, w
 }
 
 func (s *Server) mediaForWithInfo(ctx context.Context, pr *Request, t *frontend.Title, library string, withStreams, withVariants, sessionMedia, batchDetail, searchSummary bool, deferSlots func([]frontend.VariantRef, slotMediaRender), selectedChapterMedia *frontend.MediaInfo, pageState map[frontend.RatingKey]frontend.WatchStatus) ([]model.Media, string, frontend.MediaInfo) {
+	if s.isPluginPhoto(ctx, t) {
+		return []model.Media{s.photoMedia(ctx, pr, t, library, max(1, unixOrZero(t.UpdatedAt)), withStreams && withVariants)}, "", frontend.MediaInfo{}
+	}
 	info, ps, resumed, probedSource := s.mediaInfoWithResumed(ctx, pr, t)
 	singleDetail := !batchDetail && withStreams && pr != nil && pr.versionItemKey == t.Key
 	identityKey := s.playIdentityFor(pr, t.Key)

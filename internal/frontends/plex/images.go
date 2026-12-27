@@ -842,7 +842,8 @@ func (s *Server) handlePhotoTranscode(w http.ResponseWriter, r *http.Request) {
 		(metadataImageRe.MatchString(u.Path) || discoveryImageRe.MatchString(u.Path) || personImageRe.MatchString(u.Path) || playlistImageRe.MatchString(u.Path) || liveChannelLogoRe.MatchString(u.Path))
 	// Plexamp and iOS can also keep plugin artwork URLs across connection
 	// changes. Only resolve a recognized plugin key, under the current viewer.
-	pluginLocal := httpURL && u.User == nil && pluginMetadataImagePath(u.Path)
+	photoKey, photoPart := pluginPhotoPart(u.Path)
+	pluginLocal := httpURL && u.User == nil && (photoPart || pluginMetadataImagePath(u.Path))
 	if !u.IsAbs() || s.isSelfHost(r, u.Scheme, u.Host) || androidLocal || pluginLocal {
 		path := u.Path
 		if m := liveChannelLogoRe.FindStringSubmatch(path); m != nil {
@@ -919,6 +920,10 @@ func (s *Server) handlePhotoTranscode(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.serveIndexFrame(w, r, partID, m[2], offsetMS)
+			return
+		}
+		if photoPart {
+			s.servePhotoPart(w, r, photoKey)
 			return
 		}
 		writeHTTPError(w, http.StatusNotFound)

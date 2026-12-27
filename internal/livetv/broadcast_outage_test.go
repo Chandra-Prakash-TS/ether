@@ -100,6 +100,7 @@ func TestASlowReadOfAViewersRules(t *testing.T) {
 		{name: "it hangs, and is known to be away after two seconds", held: time.Minute, away: 2 * time.Second, took: 2 * time.Second, sees: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(store.TestPostgresEnv, "") // a bubble cannot own a PostgreSQL connection
 			db, err := store.OpenMemory(context.Background())
 			if err != nil {
 				t.Fatal(err)

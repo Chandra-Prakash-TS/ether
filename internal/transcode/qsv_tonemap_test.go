@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -131,7 +132,6 @@ func TestQSVHardwareToneMapDolbyVisionProfile5KeepsCPURPU(t *testing.T) {
 
 func TestQSVToneMapLazyValidationFallbackAndPersistence(t *testing.T) {
 	const sdrProbeJSON = `{"streams":[{"codec_name":"h264","pix_fmt":"yuv420p","bits_per_raw_sample":"8","color_range":"tv","color_space":"bt709","color_transfer":"bt709","color_primaries":"bt709"}]}`
-	const untouchedPQJSON = `{"streams":[{"codec_name":"h264","pix_fmt":"yuv420p","bits_per_raw_sample":"8","color_range":"tv","color_space":"bt2020nc","color_transfer":"smpte2084","color_primaries":"bt2020"}]}`
 
 	t.Run("no_eager_probe_on_new_and_persists_vpp", func(t *testing.T) {
 		db := store.OpenTest(t)
@@ -212,7 +212,7 @@ func TestQSVToneMapLazyValidationFallbackAndPersistence(t *testing.T) {
 		}
 	})
 
-	t.Run("vpp_untouched_pq_falls_back_to_opencl", func(t *testing.T) {
+	t.Run("opencl_goes_before_vpp_when_both_convert", func(t *testing.T) {
 		fr := &fakeRunner{runFunc: func(_ context.Context, cmd Command) error {
 			joinedArgs := strings.Join(cmd.Args, " ")
 			switch {
@@ -221,7 +221,7 @@ func TestQSVToneMapLazyValidationFallbackAndPersistence(t *testing.T) {
 			case strings.Contains(joinedArgs, "vpp_qsv=w=160:h=90:format=nv12:tonemap=1"):
 				return nil
 			case strings.HasSuffix(cmd.Path, "ffprobe") && strings.Contains(joinedArgs, "out-vpp.mkv"):
-				_, _ = cmd.Stdout.Write([]byte(untouchedPQJSON))
+				_, _ = cmd.Stdout.Write([]byte(sdrProbeJSON))
 				return nil
 			case strings.Contains(joinedArgs, "tonemap_opencl=tonemap=hable"):
 				return nil
@@ -238,7 +238,7 @@ func TestQSVToneMapLazyValidationFallbackAndPersistence(t *testing.T) {
 		hw := core.HWAccel{Name: AccelQSV, Device: "/dev/dri/renderD128", Encoders: []string{"h264_qsv"}}
 
 		if got := cache.method(hw, f, true); got != qsvToneMapOpenCL {
-			t.Fatalf("method = %q, want %q when vpp_qsv leaves PQ untouched", got, qsvToneMapOpenCL)
+			t.Fatalf("method = %q, want %q: vpp_qsv leaves a film without mastering data as it is", got, qsvToneMapOpenCL)
 		}
 	})
 
@@ -310,6 +310,7 @@ func TestQSVTakesNoSilentWayBeforeACheck(t *testing.T) {
 		without []string
 		ok      bool
 		reason  string // of the check
+		earlier bool   // an earlier version made it
 		want    qsvToneMapMethod
 	}{
 		"not checked":                    {want: qsvToneMapOpenCLUpload},
@@ -317,7 +318,9 @@ func TestQSVTakesNoSilentWayBeforeACheck(t *testing.T) {
 		"not checked, only vpp":          {without: []string{"tonemap_opencl", "tonemap_d3d11"}},
 		"the check ran out of time":      {reason: unfinishedTone + ": vpp: unexpected output colour; opencl-upload: killed", want: qsvToneMapOpenCLUpload},
 		"out of time, only vpp":          {without: []string{"tonemap_opencl", "tonemap_d3d11"}, reason: unfinishedTone},
-		"the check saw vpp convert":      {ok: true, reason: "vpp: synthetic 10-bit PQ -> 8-bit SDR BT.709 probe passed", want: qsvToneMapVPP},
+		"0.4.2 saw vpp convert":          {earlier: true, ok: true, reason: "vpp: synthetic 10-bit PQ -> 8-bit SDR BT.709 probe passed", want: qsvToneMapOpenCLUpload},
+		"0.4.2 saw it, only vpp":         {without: []string{"tonemap_opencl", "tonemap_d3d11"}, earlier: true, ok: true, reason: "vpp: probe passed", want: qsvToneMapVPP},
+		"the check saw only vpp convert": {ok: true, reason: "vpp: synthetic 10-bit PQ -> 8-bit SDR BT.709 probe passed", want: qsvToneMapVPP},
 		"the check saw that nothing did": {reason: noToneMethod + ": vpp: unexpected output colour"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -334,8 +337,12 @@ func TestQSVTakesNoSilentWayBeforeACheck(t *testing.T) {
 			if tc.reason != "" {
 				k, _ := sourceQSVToneMapKey(hw, f)
 				for _, k.height = range []int{1080, 2160} {
-					c.results[k.capabilityKey()], c.reasons[k.capabilityKey()] = tc.ok, tc.reason
-					c.retries[k.capabilityKey()] = capabilityRetry{at: time.Now().Add(time.Hour)}
+					key := k.capabilityKey()
+					if tc.earlier {
+						key.variant = fmt.Sprintf("vpp=true,opencl=false,d3d11=%t,upload=%t:%dp", k.d3d11, k.upload, k.height)
+					}
+					c.results[key], c.reasons[key] = tc.ok, tc.reason
+					c.retries[key] = capabilityRetry{at: time.Now().Add(time.Hour)}
 				}
 			}
 			s := baseSpec(info, Decide(info, plexWeb, opts, Policy{}))

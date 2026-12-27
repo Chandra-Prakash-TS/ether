@@ -180,6 +180,9 @@ type qsvToneMapCache struct {
 func (k qsvToneMapKey) capabilityKey() decodeKey {
 	key := decodeKey{operation: "hdr-to-sdr", accel: AccelQSV, device: k.device,
 		codec: k.encoder, variant: fmt.Sprintf("vpp=%t,opencl=%t,d3d11=%t,upload=%t", k.vpp, k.opencl, k.d3d11, k.upload)}
+	if k.vpp && len(k.candidates()) > 1 {
+		key.variant += ",vpp last" // earlier versions tried it first, and stopped there
+	}
 	if k.height != 0 {
 		key.variant += fmt.Sprintf(":%dp", k.height)
 	}
@@ -258,11 +261,10 @@ func (k qsvToneMapKey) unchecked() qsvToneMapMethod {
 }
 
 // candidates are the ways to try, the best one first. A key has at least one.
+// vpp_qsv comes last: a film without mastering data and light level goes through it
+// unchanged and without an error, also where a check has seen it convert its sample.
 func (k qsvToneMapKey) candidates() []qsvToneMapMethod {
 	var candidates []qsvToneMapMethod
-	if k.vpp {
-		candidates = append(candidates, qsvToneMapVPP)
-	}
 	if k.opencl {
 		candidates = append(candidates, qsvToneMapOpenCL)
 	}
@@ -271,6 +273,9 @@ func (k qsvToneMapKey) candidates() []qsvToneMapMethod {
 	}
 	if k.d3d11 {
 		candidates = append(candidates, qsvToneMapD3D11)
+	}
+	if k.vpp {
+		candidates = append(candidates, qsvToneMapVPP)
 	}
 	return candidates
 }

@@ -11,10 +11,10 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// The place of a viewer may be the provider's only one. Media keeps it, and the
-// wait for the first picture does for a while; a player that only goes on
-// asking for its playlist gives it back.
-func TestOnlyWatchingKeepsTheViewersPlace(t *testing.T) {
+// Media keeps a viewer's place, and the wait for the first picture does for a
+// while. A player that then only goes on asking for its playlist is paused and
+// keeps it as well, until somebody else needs it (TestAPausedChannelGivesWay).
+func TestWhatKeepsTheViewersPlace(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "#EXTM3U\n#EXTINF:4,\npart.ts\n") }))
 	defer up.Close()
 	const second = time.Second
@@ -30,8 +30,8 @@ func TestOnlyWatchingKeepsTheViewersPlace(t *testing.T) {
 		reports     bool                        // the app says that it plays
 		keeps, gone time.Duration               // it still has the place then, and no more then
 	}{
-		{name: "a picture and then only the playlist", picture: until20, playlist: http.MethodGet, keeps: 48 * second, gone: 56 * second},
-		{name: "a picture and then a playlist that waits", picture: until20, waiting: true, keeps: 48 * second, gone: 56 * second},
+		{name: "a picture and then only the playlist", picture: until20, playlist: http.MethodGet, keeps: 10 * time.Minute},
+		{name: "a picture and then a playlist that waits", picture: until20, waiting: true, keeps: 10 * time.Minute},
 		{name: "a picture and then a piece that waits", picture: until20, waiting: true, media: true, keeps: 76 * second, gone: 84 * second},
 		{name: "a picture and then nothing", picture: until20, keeps: 48 * second, gone: 56 * second},
 		{name: "no picture", picture: never, playlist: http.MethodGet, keeps: 56 * second, gone: 64 * second},

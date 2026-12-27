@@ -82,7 +82,7 @@ func (s *Service) AcquireProvider(ctx context.Context, id string) (func(), error
 	if limit == 0 {
 		limit = 1
 	}
-	release, err := s.reserveVODProvider(ctx, id, limit, core.SpeculativeIndexerWork(ctx))
+	release, err := s.reserveVODForViewer(ctx, id, limit, core.SpeculativeIndexerWork(ctx))
 	if err != nil {
 		finish()
 		return nil, err
@@ -102,7 +102,7 @@ func (s *Service) vodClient(src Source, background bool) xtream.Client {
 		}
 		requestCtx, cancel := context.WithCancel(ctx)
 		requestCtx = core.WithProviderLeaseCancel(requestCtx, cancel)
-		slot, err := s.reserveVODProvider(requestCtx, src.ID, limit, background)
+		slot, err := s.reserveVODForViewer(requestCtx, src.ID, limit, background)
 		release := func() {
 			if slot != nil {
 				slot()
@@ -985,6 +985,15 @@ func (v *VODIndexer) FetchNZB(ctx context.Context, r core.Release) ([]byte, erro
 }
 
 func (v *VODIndexer) HasDirectSources() bool { return v.hasVOD() }
+
+// reserveVODForViewer takes the place of a paused channel when somebody needs it.
+func (s *Service) reserveVODForViewer(ctx context.Context, id string, limit int, background bool) (func(), error) {
+	release, err := s.reserveVODProvider(ctx, id, limit, background)
+	for !background && errors.Is(err, ErrProviderBusy) && ctx.Err() == nil && s.yieldPaused(id, "") {
+		release, err = s.reserveVODProvider(ctx, id, limit, background)
+	}
+	return release, err
+}
 
 // On-demand reads share the provider cap with live input grants.
 func (s *Service) reserveVODProvider(ctx context.Context, id string, limit int, background bool) (func(), error) {

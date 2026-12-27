@@ -156,6 +156,7 @@ type session struct {
 	last        time.Time
 	lastControl time.Time
 	closed      bool
+	paused      pausedPlace
 }
 
 func (ss *session) setSniffedManifest(cm *cachedManifest) {
@@ -736,7 +737,8 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 			if c.Personal != nil {
 				group += "-viewer-" + strconv.FormatInt(u.ID, 10)
 			}
-			err = switchTx.reserve(ctx, func() error { return joined.JoinChannel(u, caps, ss.info.ID, group) })
+			ss.paused.reserve = func() error { return joined.JoinChannel(u, caps, ss.info.ID, group) }
+			err = switchTx.reserve(ctx, ss.paused.reserve)
 			if errors.Is(err, core.ErrStreamLimit) && s.broadcasts.yieldIdle(nil) {
 				deadline := time.NewTimer(2 * time.Second)
 				tick := time.NewTicker(25 * time.Millisecond)
@@ -758,7 +760,8 @@ func (s *Service) tuneWithSession(ctx context.Context, u *core.User, channelID s
 				}
 			}
 		} else {
-			err = switchTx.reserve(ctx, func() error { return limiter.BeginChannel(u, caps, ss.info.ID) })
+			ss.paused.reserve = func() error { return limiter.BeginChannel(u, caps, ss.info.ID) }
+			err = switchTx.reserve(ctx, ss.paused.reserve)
 		}
 		if err != nil {
 			s.stop(ss.info.ID, u, false)
@@ -1001,7 +1004,8 @@ func (s *Service) TuneDirectStream(ctx context.Context, u *core.User, ds DirectS
 	s.notifySessionsChanged()
 
 	if limiter, ok := s.o.Playback.(channelLimiter); ok {
-		if err := switchTx.reserve(ctx, func() error { return limiter.BeginChannel(u, caps, ss.info.ID) }); err != nil {
+		ss.paused.reserve = func() error { return limiter.BeginChannel(u, caps, ss.info.ID) }
+		if err := switchTx.reserve(ctx, ss.paused.reserve); err != nil {
 			s.stop(ss.info.ID, u, false)
 			return SessionInfo{}, err
 		}
@@ -1167,7 +1171,9 @@ func (s *Service) beginDelivery(r *http.Request, id string, u *core.User, media 
 		return ss, func() {}, nil
 	}
 	if playing && !media {
-		// Once there is a picture, a waiting playlist does not keep the place either.
+		// Once there is a picture, a playlist keeps the place only until
+		// somebody else needs it (pausedPlace).
+		ss.paused.asked.Store(s.clockNow().UnixNano())
 		return ss, func() {}, nil
 	}
 	ss.lastDeliveryStart.Store(s.clockNow().UnixNano())
@@ -1186,7 +1192,11 @@ func (s *Service) touchMedia(ss *session) {
 	// tune selected; its producer records the health of what actually plays.
 	shared := ss.broadcast != nil || ss.owned != nil && ss.owned.relay == nil
 	src := ss.inputSource
+	back := ss.paused.yielded.Swap(false)
 	ss.mu.Unlock()
+	if back && !s.takePlaceBack(ss) {
+		return
+	}
 	if input := ss.sharedInput.Load(); input != nil {
 		input.mu.Lock()
 		src = input.inputSource
@@ -1944,7 +1954,7 @@ func (s *Service) activeStreamCountLocked(userID int64, incomingGroup, clientID 
 	count := 0
 	mvGroups := map[string]bool{}
 	for _, ss := range s.sessions {
-		if ss.info.UserID != userID || handoverIDs[ss.info.ID] {
+		if ss.info.UserID != userID || handoverIDs[ss.info.ID] || ss.paused.yielded.Load() {
 			continue
 		}
 		if g := ss.caps.MultiviewGroup; g != "" {

@@ -20,6 +20,9 @@ func (s *Service) withProviderCapacity(ctx context.Context, c Channel, src Strea
 		return err
 	}
 	err := admit(ctx)
+	for errors.Is(err, ErrProviderBusy) && ctx.Err() == nil && s.yieldPaused(providerSourceID(c, src), c.ID) {
+		err = admit(ctx)
+	}
 	if !errors.Is(err, ErrProviderBusy) {
 		return err
 	}

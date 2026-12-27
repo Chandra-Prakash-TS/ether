@@ -144,10 +144,7 @@ func (tx *deviceSwitch) dropPrevious(ctx context.Context, account string) bool {
 			}
 			if account != "" {
 				old.mu.Lock()
-				matches := providerSourceID(old.info.Channel, old.inputSource) == account
-				if serving := old.servingProviderLocked(); serving != nil {
-					matches = matches || serving.active.loginKey.source == account
-				}
+				matches := old.holdsAccountLocked(account)
 				old.mu.Unlock()
 				if !matches {
 					continue

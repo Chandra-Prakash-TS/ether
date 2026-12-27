@@ -556,6 +556,9 @@ func (s *Service) reserveDirectViewer(ctx context.Context, u *core.User, caps co
 	}
 	limiter.EndChannel(ss.info.ID)
 	reserve := func() error { return limiter.BeginChannel(u, caps, ss.info.ID) }
+	ss.mu.Lock()
+	ss.paused.reserve = reserve
+	ss.mu.Unlock()
 	tx, _ := ctx.Value(deviceSwitchKey{}).(*deviceSwitch)
 	if err := tx.reserve(ctx, reserve); err != nil {
 		ss.mu.Lock()

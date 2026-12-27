@@ -98,6 +98,6 @@ func (m *Manager) encoderLimitStatusLocked() EncoderLimitStatus {
 	if n := m.cfg.MaxTranscodes; n != config.AutomaticTranscodes {
 		return EncoderLimitStatus{Effective: max(0, n)}
 	}
-	n, measured := m.automaticEncoderLimit(hoststat.CPUAllowance(), hoststat.OptionalMemoryLimit())
+	n, measured := m.automaticEncoderLimit(hoststat.CPUAllowance(), hoststat.PlanningMemoryLimit())
 	return EncoderLimitStatus{Effective: n, Automatic: true, Measured: measured}
 }

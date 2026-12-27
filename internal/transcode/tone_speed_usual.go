@@ -124,7 +124,7 @@ func (c *vaapiSpeedCache) usualWaitsFor() string {
 	switch m := c.m; {
 	case !m.channelCheckAllowed():
 		return "the database is being updated"
-	case hoststat.OptionalMemoryLimit() < usualMemory:
+	case hoststat.PlanningMemoryLimit() < usualMemory:
 		return "Ether may not use enough memory"
 	}
 	if cache, ok := c.state().feat.decode.(*decodeProbeCache); ok {

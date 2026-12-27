@@ -576,7 +576,7 @@ const (
 
 // UHDChannelMemory reports room for a 4K channel's raw pictures under the memory
 // limit in force now, which may be lower than when the check ran.
-func (m *Manager) UHDChannelMemory() bool { return hoststat.OptionalMemoryLimit() >= uhdMemory }
+func (m *Manager) UHDChannelMemory() bool { return hoststat.PlanningMemoryLimit() >= uhdMemory }
 
 // errNoUHD marks a limit that a quieter server would not change.
 var errNoUHD = errors.New("4K is not tried")

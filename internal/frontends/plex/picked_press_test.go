@@ -5,13 +5,13 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -62,6 +62,7 @@ type slowEngine struct {
 	asleep      map[string]bool // own files on a disk that has to wake up first
 	links       map[string]bool // a debrid service takes its time to name the address
 	mute        map[string]bool // they open and then send nothing
+	well        *atomic.Bool    // none of them hangs or is mute any more
 }
 
 // slowSource says what it sends. One that is mute sends nothing.
@@ -83,7 +84,7 @@ func (s slowSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int
 }
 
 func (e slowEngine) Open(ctx context.Context, id string, nzb []byte) (core.MediaSource, error) {
-	if e.hangs[id] {
+	if e.hangs[id] && !e.well.Load() {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -113,7 +114,7 @@ func (e slowEngine) Open(ctx context.Context, id string, nzb []byte) (core.Media
 	if err != nil {
 		return nil, err
 	}
-	return slowSource{src.(*issue94Source), e.mute[id]}, nil
+	return slowSource{src.(*issue94Source), e.mute[id] && !e.well.Load()}, nil
 }
 
 // No press ends in an error, or takes longer than an ordinary first play may (5 s from
@@ -168,7 +169,7 @@ func TestAPressIsNeverSlowerThanAFirstPlayWhileACopyLiesReady(t *testing.T) {
 			for _, queue := range []bool{true, false} {
 				t.Run(fmt.Sprintf("%s/%s/queue %t", tc.name, row, queue), func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
-						hangs, mute := maps.Clone(tc.hangs), maps.Clone(tc.mute)
+						var well atomic.Bool
 						cfg := config.Defaults(t.TempDir())
 						cfg.Cache.DisableSpeculation = true
 						cfg.Cache.DetailWarmup = "off"
@@ -179,10 +180,10 @@ func TestAPressIsNeverSlowerThanAFirstPlayWhileACopyLiesReady(t *testing.T) {
 						})
 						tr := &issue94Transcoder{newFakeTranscoder(core.Decision{})}
 						mgr, err := playback.New(playback.Deps{State: f.state, Catalog: f.catalog, Resolver: rs,
-							FetchNZB: func(_ context.Context, r core.Release) ([]byte, error) { return []byte(r.ID), nil }, Engine: slowEngine{hangs: hangs, slow: tc.slow, asleep: tc.asleep, links: tc.links, mute: mute}, Transcoder: tr,
+							FetchNZB: func(_ context.Context, r core.Release) ([]byte, error) { return []byte(r.ID), nil }, Engine: slowEngine{hangs: tc.hangs, slow: tc.slow, asleep: tc.asleep, links: tc.links, mute: tc.mute, well: &well}, Transcoder: tr,
 							SelectProfile: func(c core.ClientCaps, u *core.User, _ string) core.QualityProfile { return rs.ProfileFor(c, u) },
 							NativeProbe: func(ctx context.Context, source core.MediaSource) (*core.MediaInfo, error) {
-								if mute[source.ReleaseID()] {
+								if tc.mute[source.ReleaseID()] && !well.Load() {
 									<-ctx.Done()
 									return nil, ctx.Err()
 								}
@@ -250,8 +251,7 @@ func TestAPressIsNeverSlowerThanAFirstPlayWhileACopyLiesReady(t *testing.T) {
 						for press := range 2 {
 							plays := tc.plays
 							if press > 0 && tc.well {
-								clear(hangs)
-								clear(mute)
+								well.Store(true)
 								plays = ""
 							}
 							// An app names each playback; the queue, the decision and the stream share the name.

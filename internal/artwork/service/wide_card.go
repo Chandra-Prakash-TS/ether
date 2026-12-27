@@ -22,6 +22,7 @@ func (a Source) defaultLanguage() string {
 }
 
 // readWideCard resolves Wide card / Hero artwork in priority order:
+//  0. The owner's Poster Studio design for wide cards, where there is one.
 //  1. Existing titled landscape art in the viewer language (TMDB language-tagged
 //     backdrop or connected provider landscape thumb such as fanart.tv),
 //     skipping Tier 1 when the title has an owner/manual or pinned backdrop.
@@ -61,6 +62,11 @@ func (a Source) readWideCard(
 		}
 		if t, terr := a.title(ctx, req.Item); terr == nil && t != nil {
 			title = t
+		}
+		if title != nil {
+			if data, ct, ok := a.studioWideCard(ctx, req, title, fetchWidth); ok {
+				return a.transform(ctx, img.Path, data, ct, transform)
+			}
 		}
 		if title != nil && !a.hasCustomBackdrop(ctx, req, *matched, title) {
 			viewerLocale := selection.EffectiveLocale(viewerLang, a.defaultLanguage())
@@ -106,6 +112,27 @@ func (a Source) readWideCard(
 		return nil, "", err
 	}
 	return a.transform(ctx, img.Path, composited, outCT, transform)
+}
+
+// studioWideCard draws the card by the owner's Poster Studio design, when that
+// has one for wide cards. A card that cannot be drawn falls back to the plain
+// one.
+func (a Source) studioWideCard(ctx context.Context, req frontend.ArtworkRequest, title *core.Title, width int) ([]byte, string, bool) {
+	if a.Discovery == nil || !experience.TitleAllowedContext(ctx, a.Visibility.Policy, req.Viewer, title) {
+		return nil, "", false
+	}
+	studio, ok := a.Discovery.Overlays.(interface {
+		HasWideCard(context.Context, *core.Title) bool
+		LandscapeCard(context.Context, *core.User, *core.Title, string, int) ([]byte, string, error)
+	})
+	if !ok || !studio.HasWideCard(ctx, title) {
+		return nil, "", false
+	}
+	data, ct, err := studio.LandscapeCard(ctx, req.Viewer, title, req.Device.Language, width)
+	if err != nil || len(data) == 0 || len(data) > MaxImageBytes {
+		return nil, "", false
+	}
+	return data, ct, true
 }
 
 func (a Source) hasCustomBackdrop(ctx context.Context, req frontend.ArtworkRequest, entry frontendArtworkEntry, title *core.Title) bool {

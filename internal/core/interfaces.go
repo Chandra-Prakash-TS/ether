@@ -166,7 +166,7 @@ type Filter struct {
 	// Topic matches a bounded local keyword/overview candidate set.
 	Topic                 string               `json:"topic,omitempty"`
 	LocalOnly             bool                 `json:"-"` // console filtering never hydrates remote credits on the request path
-	SearchRestricted      bool                 `json:"-"` // search viewer requires decidable stored rules
+	SearchRestricted      bool                 `json:"-"` // a limited viewer: a stored title that a rule cannot judge is left out
 	SearchVisibility      bool                 `json:"-"` // search admission retains rows outside the browse mirror
 	SearchRegularEpisodes bool                 `json:"-"` // excludes season-zero episode matches
 	CatalogCandidates     bool                 `json:"-"`

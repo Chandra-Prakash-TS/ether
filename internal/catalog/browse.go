@@ -2204,7 +2204,11 @@ func (c *Catalog) browseViewerRulesMode(ctx context.Context, f core.Filter, prob
 	// Strict viewers cannot see rows whose missing facts make a rule undecidable.
 	if !policy.Passive() && c.strictViewer(f.CatalogViewerID, f.MaxContentRating != "" || f.SearchRestricted) {
 		if unknown := policy.SQLUndecidable(); unknown != "0=1" {
-			conds = append(conds, "NOT (t.detail=0 AND "+unknown+")")
+			known := "NOT (t.detail=0 AND " + unknown + ")"
+			if included := c.ownerIncludeSQL(f.CatalogViewerID); included != "" {
+				known = "(" + known + " OR " + included + ")"
+			}
+			conds = append(conds, known)
 		}
 	}
 	return conds, args

@@ -522,7 +522,19 @@ func (c *Catalog) viewerPaging(ctx context.Context, f core.Filter) core.Filter {
 	c.viewerRules.RLock()
 	f.CatalogRuleRevision = c.viewerRules.entries[f.CatalogViewerID].revision
 	c.viewerRules.RUnlock()
+	f.SearchRestricted = f.SearchRestricted || core.CatalogViewerRestricted(ctx) && c.rulesNeedDetails(ctx, f)
 	return f
+}
+
+// rulesNeedDetails reports whether f's rules can meet a stored title that they cannot
+// judge. Only then does a limited viewer have other pages and totals than everybody else
+// under the same rules, and only then may the filter, which names both, say so.
+func (c *Catalog) rulesNeedDetails(ctx context.Context, f core.Filter) bool {
+	if f.CatalogCandidates {
+		return false
+	}
+	policy := c.libraryViewerPolicy(ctx, f, f.CatalogViewerID, f.SearchVisibility)
+	return !policy.Passive() && policy.SQLUndecidable() != "0=1"
 }
 
 func (c *Catalog) ViewerRulesRevision(u *core.User) int64 {

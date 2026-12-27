@@ -164,6 +164,7 @@ type Server struct {
 	emittedHubSerial      uint64
 	hubPresentation       map[string]presentedHub
 	relatedRenderWarnings sync.Map
+	shortPageWarnings     sync.Map // by section: said once
 
 	historyMu         sync.Mutex
 	historyBoundaries map[historyBoundaryKey]historyBoundary

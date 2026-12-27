@@ -1784,14 +1784,18 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 	}
 	perftrace.CataloguePhase(ctx, "render")
 	sqlAvailability, _ := s.catalog().(frontend.SQLAvailabilityCatalog)
-	mc.Metadata = s.renderTitles(ctx, pr, items, renderOpts{
+	opts := renderOpts{
 		media:             true,
 		inSection:         true,
 		guids:             q.Get("includeGuids") == "1",
 		storedOnly:        true,
 		availabilityInSQL: sqlAvailability != nil && sqlAvailability.BrowseAvailabilityInSQL(),
 		section:           &sec,
-	})
+	}
+	mc.Metadata = s.renderTitles(ctx, pr, items, opts)
+	if len(mc.Metadata) < len(items) && offset+len(items) < total {
+		s.fillSectionPage(ctx, pr, br, sec, mc, offset, len(items), total, opts)
+	}
 	if sub == "unwatched" {
 		for i := range mc.Metadata {
 			if mc.Metadata[i].Type == "show" || mc.Metadata[i].Type == "season" {
@@ -1808,6 +1812,32 @@ func (s *Server) sectionList(w http.ResponseWriter, r *http.Request, sec Section
 		mc.Meta = s.meta(sec, t, q.Get("sort"))
 	}
 	s.write(w, r, mc)
+}
+
+// fillSectionPage adds the titles behind a page in the middle of a section that lost some
+// of its own when each was checked for the viewer. An app that copies a library takes the
+// number of titles it got as the size of its next page, so short pages end in requests for
+// one title each. The added titles also open the next page, as those of a short page did.
+func (s *Server) fillSectionPage(ctx context.Context, pr *Request, br browseRequest, sec Section, mc *model.MediaContainer, offset, size, total int, opts renderOpts) {
+	lost := size - len(mc.Metadata)
+	next := *pr
+	next.HasPage, next.Start = true, offset+size
+	for range 3 {
+		next.Size = size - len(mc.Metadata)
+		if next.Size == 0 || next.Start >= total {
+			break
+		}
+		items, _, _, err := s.browse(ctx, &next, br)
+		if err != nil || len(items) == 0 {
+			break
+		}
+		next.Start += len(items)
+		mc.Metadata = append(mc.Metadata, s.renderTitles(ctx, pr, items, opts)...)
+	}
+	if _, logged := s.shortPageWarnings.LoadOrStore(sec.ID, struct{}{}); !logged {
+		s.log.WarnContext(ctx, "plex: a page inside a library lost titles that its query let through",
+			"section", sec.ID, "start", offset, "titles", size, "lost", lost, "filled", len(mc.Metadata)-(size-lost))
+	}
 }
 
 // sectionBrowseRequest parses the query and applies the defaults of the

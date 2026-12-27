@@ -335,11 +335,16 @@ func (f *Fetcher) replacePoolsLocked(providers []config.UsenetProvider) []*pool 
 	old := f.pools
 	var next, created []*pool
 	reused := make(map[*pool]bool)
+	others := slices.ContainsFunc(providers, func(cfg config.UsenetProvider) bool {
+		return usable(cfg) && !cfg.Backfill && !cfg.Metered
+	})
 	for _, cfg := range providers {
 		if !usable(cfg) {
 			continue
 		}
 		// One that is paid by the gigabyte is only for what the others lack.
+		// With no others it is an account like any other.
+		cfg.Metered = cfg.Metered && (others || cfg.Backfill)
 		cfg.Backfill = cfg.Backfill || cfg.Metered
 		var p *pool
 		for _, op := range old {

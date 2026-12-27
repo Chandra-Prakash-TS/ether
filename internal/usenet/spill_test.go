@@ -178,16 +178,42 @@ func TestAMeteredAccountOnlyBringsWhatTheOthersLack(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the only account", func(t *testing.T) {
-		block := nntptest.Start(t, nntptest.Options{})
-		addSeg(t, block, "a@x", []byte("alpha"))
-		bp := block.Provider("block", 4)
-		bp.Metered = true
-		f := newFetcher(t, []config.UsenetProvider{bp}, Options{})
-		if _, err := f.Body(t.Context(), "a@x", nil, core.PriorityLive); err != nil {
-			t.Fatal(err)
+}
+
+// With no other account switched on, one that is paid by the gigabyte is read ahead and
+// kept from like any other. What the owner marked as a reserve stays one.
+func TestAMeteredAccountWithNoOtherIsAnOrdinaryOne(t *testing.T) {
+	s := nntptest.Start(t, nntptest.Options{})
+	block := nntptest.Start(t, nntptest.Options{})
+	addSeg(t, block, "a@x", []byte("alpha"))
+	main, metered := s.Provider("main", 6), block.Provider("block", 4)
+	metered.Metered = true
+	f := newFetcher(t, []config.UsenetProvider{metered}, Options{MinIdle: -1})
+	check := func(when string, ahead int, keeps bool) {
+		t.Helper()
+		if got := f.ReadAheadConnections(); got != ahead {
+			t.Errorf("%s: %d connections read ahead, want %d", when, got, ahead)
 		}
-	})
+		if _, err := f.Body(core.WithUsenetCacheFill(t.Context()), "a@x", nil, core.PriorityPrefetch); (err == nil) != keeps {
+			t.Errorf("%s: an article to keep: %v", when, err)
+		}
+		if _, err := f.Body(t.Context(), "a@x", nil, core.PriorityLive); err != nil {
+			t.Errorf("%s: a viewer's article: %v", when, err)
+		}
+	}
+	off := main
+	off.Enabled = false
+	reserve := metered
+	reserve.Backfill = true
+	check("alone", 3, true)
+	f.Update([]config.UsenetProvider{main, metered})
+	check("beside another", 5, false)
+	f.Update([]config.UsenetProvider{off, metered})
+	check("the other switched off", 3, true)
+	f.Update([]config.UsenetProvider{main, metered})
+	check("and on again", 5, false)
+	f.Update([]config.UsenetProvider{reserve})
+	check("a reserve account alone", 0, false)
 }
 
 // Speculative work borrows a lower tier only while it is quiet: no viewer

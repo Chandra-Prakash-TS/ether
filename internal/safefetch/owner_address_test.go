@@ -44,7 +44,7 @@ func TestOwnerAddressWithSourceProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	egress.Set(egress.Policy{Enabled: true, Indexers: true, Proxy: proxyURL})
+	egress.Set(egress.Policy{Enabled: true, Indexers: true, Stremio: true, Proxy: proxyURL})
 
 	names := map[string][]string{
 		"prowlarr":              {"172.18.0.5"},
@@ -86,8 +86,33 @@ func TestOwnerAddressWithSourceProxy(t *testing.T) {
 	}
 	client := guard.Client(egress.Client(egress.CapIndexers, 0))
 	defer client.CloseIdleConnections()
+	type row struct{ entered, link, want string }
+	ask := func(t *testing.T, client *http.Client, row row) {
+		t.Helper()
+		link := row.link
+		if link == "" {
+			link = row.entered + "/"
+		}
+		req, err := http.NewRequestWithContext(WithTrustedOriginFor(t.Context(), row.entered, link), http.MethodGet, link, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		if resp, err := client.Do(req); err == nil {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			got = string(body)
+		} else if errors.Is(err, ErrBlocked) {
+			got = "blocked"
+		} else if got = err.Error(); strings.Contains(got, row.want) {
+			got = row.want
+		}
+		if got != row.want {
+			t.Errorf("entered %s, asked for %s: %s, want %s", row.entered, link, got, row.want)
+		}
+	}
 
-	for _, row := range []struct{ entered, link, want string }{
+	for _, row := range []row{
 		{"http://prowlarr:9696", "", "direct"},
 		{"http://prowlarr.home.example", "", "direct"},
 		{"http://nas.lan:9696", "", "direct"},
@@ -113,28 +138,28 @@ func TestOwnerAddressWithSourceProxy(t *testing.T) {
 		{"http://indexer.example", "http://prowlarr.home.example/", "proxy prowlarr.home.example"},
 		{"http://indexer.example", "http://indexer.example/moved", "blocked"},
 	} {
-		link := row.link
-		if link == "" {
-			link = row.entered + "/"
-		}
-		req, err := http.NewRequestWithContext(WithTrustedOriginFor(t.Context(), row.entered, link), http.MethodGet, link, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := ""
-		if resp, err := client.Do(req); err == nil {
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			got = string(body)
-		} else if errors.Is(err, ErrBlocked) {
-			got = "blocked"
-		} else if got = err.Error(); strings.Contains(got, row.want) {
-			got = row.want
-		}
-		if got != row.want {
-			t.Errorf("entered %s, asked for %s: %s, want %s", row.entered, link, got, row.want)
-		}
+		ask(t, client, row)
 	}
+
+	// An add-on asks at the owner's address only. A redirect is its own doing and
+	// goes where every request of an add-on goes.
+	t.Run("add-on", func(t *testing.T) {
+		client := guard.OwnerClient(egress.Client(egress.CapStremio, 0))
+		defer client.CloseIdleConnections()
+		for _, row := range []row{
+			{"http://prowlarr:9696", "", "direct"},
+			{"http://prowlarr.home.example", "", "direct"},
+			{"http://overlay.example", "", "direct"},
+			{"http://indexer.example", "", "proxy indexer.example"},
+			{"http://sink.example", "", "proxy sink.example"},
+			{"http://unknown.example", "", "proxy unknown.example"},
+			{"http://missing:9696", "", "no such host"},
+			{"http://indexer.example", "http://prowlarr.home.example/", "proxy prowlarr.home.example"},
+			{"http://indexer.example", "http://indexer.example/moved", "proxy prowlarr:9696"},
+		} {
+			ask(t, client, row)
+		}
+	})
 
 	// A link out of a media file is not an address the owner entered.
 	req, err := http.NewRequestWithContext(WithMediaURLPolicy(WithTrustedOrigin(t.Context(), "http://prowlarr:9696")), http.MethodGet, "http://prowlarr:9696/", nil)

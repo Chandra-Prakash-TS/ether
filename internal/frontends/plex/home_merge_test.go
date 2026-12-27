@@ -69,8 +69,8 @@ func TestMergeLibraryPiecesInterleavesCombinedRow(t *testing.T) {
 	}
 }
 
-// combinedHome gives f a Home with these rows for a library of movies and one of shows.
-func combinedHome(t *testing.T, f *fixture, catalog core.Catalog, rows ...core.Row) {
+// combinedHome gives f this Home for a library of movies and one of shows.
+func combinedHome(t *testing.T, f *fixture, catalog core.Catalog, home core.RowPage) {
 	t.Helper()
 	ctx := t.Context()
 	engine, err := personalize.New(personalize.Options{
@@ -91,7 +91,8 @@ func combinedHome(t *testing.T, f *fixture, catalog core.Catalog, rows ...core.R
 	if err := engine.Rebuild(ctx, &ownerUser); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := engine.SavePage(ctx, core.RowPage{Key: core.PageHome, Rows: rows}); err != nil {
+	home.Key = core.PageHome
+	if _, err := engine.SavePage(ctx, home); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -128,21 +129,27 @@ func (c longTrending) List(_ context.Context, name string, typ core.MediaType, _
 }
 
 // A combined row that is longer than what Home shows of it goes on with the titles of both
-// libraries, for each viewer with those they may see.
+// libraries, for each viewer with those they may see. Where Home has places for suggestions,
+// as it has until somebody takes them away, these are all titles of the row.
 func TestCombinedRowGoesOnWithBothLibraries(t *testing.T) {
 	kid := core.User{ID: 3, PlexID: 3003, Username: "kid", MaxContentRating: "PG"}
-	for _, ranked := range []bool{false, true} {
+	for _, tc := range []struct{ suggestions, ranked bool }{{false, false}, {false, true}, {true, false}, {true, true}} {
 		for _, viewer := range []core.User{ownerUser, kid} {
-			t.Run(fmt.Sprintf("ranked=%t/%s", ranked, viewer.Username), func(t *testing.T) {
+			t.Run(fmt.Sprintf("suggestions=%t/ranked=%t/%s", tc.suggestions, tc.ranked, viewer.Username), func(t *testing.T) {
 				f := newFixture(func(d *testServerDeps) { d.DisableEnrichment = true })
 				defer f.srv.Close()
 				f.srv.testAuth().users["viewer"] = viewer
 				catalog := newLongTrending(f)
-				combinedHome(t, f, catalog, core.Row{
-					Name: "Trending Today", Look: core.RowLook{Numbered: &ranked},
+				page := core.RowPage{Rows: []core.Row{{
+					Name: "Trending Today", Look: core.RowLook{Numbered: &tc.ranked},
 					Source:    core.RowSource{Kind: personalize.KindTrending, Params: map[string]string{"window": "day"}},
 					Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 1},
-				})
+				}}}
+				if tc.suggestions {
+					page.ListOrder = true
+					page.Rows = append(page.Rows, core.Row{Source: core.RowSource{Kind: personalize.KindPickedByEther}, Placement: core.RowPlacement{Mode: core.PlacementAuto}})
+				}
+				combinedHome(t, f, catalog, page)
 				ask := func(path string) model.MediaContainer {
 					t.Helper()
 					w := f.get(t, path, "Accept", "application/json", "X-Plex-Token", "viewer", "X-Plex-Product", "Plex Web", "X-Plex-Platform", "Chrome")
@@ -160,13 +167,12 @@ func TestCombinedRowGoesOnWithBothLibraries(t *testing.T) {
 				}
 				home := ask("/hubs/promoted?contentDirectoryID=1,2&pinnedContentDirectoryID=1,2&excludeContinueWatching=1&count=12").Hub
 				if len(home) != 1 {
-					t.Fatalf("%d rows", len(home))
+					t.Fatalf("%d rows: %+v", len(home), home)
 				}
 				row, cards := home[0], 12
-				if ranked {
+				if tc.ranked {
 					cards = 10
 				}
-				// Each library gives twelve titles, as many as were asked for.
 				var want []string
 				for n := range catalog.movies {
 					if viewer.MaxContentRating != "" && n == 2 {
@@ -174,7 +180,9 @@ func TestCombinedRowGoesOnWithBothLibraries(t *testing.T) {
 					}
 					want = append(want, catalog.movies[n].Key.String(), catalog.shows[n].Key.String())
 				}
-				want = want[:2*12]
+				if !tc.suggestions {
+					want = want[:2*12] // each library gives as many as were asked for
+				}
 				if got := keys(row.Metadata); !row.More || !slices.Equal(got, want[:cards]) {
 					t.Fatalf("Home shows %v, more %t, want %v", got, row.More, want[:cards])
 				}
@@ -184,9 +192,15 @@ func TestCombinedRowGoesOnWithBothLibraries(t *testing.T) {
 				if got := keys(ask(row.HubKey).Metadata); !slices.Equal(got, want[:cards]) {
 					t.Errorf("its cards are read again as %v, want %v", got, want[:cards])
 				}
-				next := ask(fmt.Sprintf("%s&X-Plex-Container-Start=%d&X-Plex-Container-Size=5", row.Key, cards))
-				if got := keys(next.Metadata); !slices.Equal(got, want[cards:cards+5]) || next.TotalSize == nil || *next.TotalSize != len(want) {
-					t.Errorf("the next page is %v of %v, want %v of %d", got, next.TotalSize, want[cards:cards+5], len(want))
+				for start := cards; start < len(want); start += 5 {
+					next := ask(fmt.Sprintf("%s&X-Plex-Container-Start=%d&X-Plex-Container-Size=5", row.Key, start))
+					total := -1
+					if next.TotalSize != nil {
+						total = *next.TotalSize
+					}
+					if got, page := keys(next.Metadata), want[start:min(start+5, len(want))]; !slices.Equal(got, page) || total != len(want) {
+						t.Errorf("the page from %d is %v of %d, want %v of %d", start, got, total, page, len(want))
+					}
 				}
 				for _, all := range []string{row.Key, row.Key + "&X-Plex-Container-Start=0&X-Plex-Container-Size=50"} {
 					if got := keys(ask(all).Metadata); !slices.Equal(got, want) {
@@ -196,10 +210,11 @@ func TestCombinedRowGoesOnWithBothLibraries(t *testing.T) {
 
 				// The address in a child's hands brings nothing that is not for them.
 				f.srv.testAuth().users["viewer"] = kid
-				for _, item := range ask(row.Key).Metadata {
-					if item.RatingKey == catalog.movies[2].Key.String() || item.RatingKey == catalog.shows[2].Key.String() {
-						t.Errorf("a child gets %s by the address of %s's row", item.RatingKey, viewer.Username)
-					}
+				want = slices.DeleteFunc(want, func(key string) bool {
+					return key == catalog.movies[2].Key.String() || key == catalog.shows[2].Key.String()
+				})
+				if got := keys(ask(row.Key).Metadata); !slices.Equal(got, want) {
+					t.Errorf("a child gets %v by the address of %s's row, want %v", got, viewer.Username, want)
 				}
 			})
 		}
@@ -219,7 +234,7 @@ func TestCombinedHomeMergesMixedRow(t *testing.T) {
 		Scope:     core.RowScope{PerLibrary: true},
 		Placement: core.RowPlacement{Mode: core.PlacementPinned, Position: 2},
 	}
-	combinedHome(t, f, recommendationsCatalog{f.catalog}, trending, perLib)
+	combinedHome(t, f, recommendationsCatalog{f.catalog}, core.RowPage{Rows: []core.Row{trending, perLib}})
 
 	readHubs := func(path string, client ...string) []model.Hub {
 		t.Helper()

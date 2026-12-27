@@ -2151,6 +2151,11 @@ func (m *Manager) openGeneration(ctx context.Context, s *session, res *core.Reso
 		unchecked.DeferredPlaybackHealth = true
 		res = &unchecked
 	}
+	if res.UnverifiedPlaybackFallback && !res.ResolvedAt.Before(core.HealthSince(ctx)) {
+		// It was asked afresh for this Play and the provider gave no answer. Asking once more
+		// brings none either, and then nothing plays.
+		doubted = false
+	}
 	deferHealth := canDeferHealth && !doubted && res.DeferredPlaybackHealth && !res.HealthVerified && !pinned &&
 		core.ExplicitPlay(ctx) && !core.IsBackgroundCheck(ctx) && !core.DiscNavigation(ctx)
 	if verifier, ok := m.deps.Resolver.(interface {

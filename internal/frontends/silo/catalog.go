@@ -23,7 +23,7 @@ const maxCatalogBrowseOffset = 4000
 func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 	v, token, err := i.viewer(r)
 	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
+		refused(w, err)
 		return
 	}
 	if i.host.Experience == nil {
@@ -409,7 +409,7 @@ func (i *instance) catalog(w http.ResponseWriter, r *http.Request) {
 func (i *instance) childItems(w http.ResponseWriter, r *http.Request) {
 	v, token, err := i.viewer(r)
 	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
+		refused(w, err)
 		return
 	}
 	if i.host.Experience == nil {

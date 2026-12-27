@@ -619,7 +619,9 @@ func failWithPolicy(w http.ResponseWriter, policy any, viewer *frontend.Viewer, 
 		w.Header().Set("Retry-After", "2")
 		send(w, 409, object{"error": object{"class": "conflict", "code": "authorization_pending", "message": "authorization pending", "retry": object{"allowed": true, "afterSeconds": 2, "maxAttempts": 3}}})
 	case errors.Is(err, frontend.ErrIdentityUnavailable):
-		problem(w, 403, "policy", "identity_unavailable")
+		// Nobody said no: the database could not say whose sign-in it is.
+		w.Header().Set("Retry-After", "2")
+		send(w, http.StatusServiceUnavailable, object{"error": object{"class": "transient", "code": "identity_unavailable", "message": "identity unavailable", "retry": object{"allowed": true, "afterSeconds": 2, "maxAttempts": 3}}})
 	case errors.Is(err, context.Canceled):
 		problem(w, 408, "request", "request_canceled")
 	case errors.Is(err, frontend.ErrJobsBusy):
@@ -815,6 +817,9 @@ func (i *instance) resolveViewer(r *http.Request) (*frontend.Viewer, string, err
 		return nil, "", frontend.ErrUnauthorized
 	}
 	v, _, err := resolver.ResolveDevice(r.Context(), token, requestDevice(r))
+	if errors.Is(err, frontend.ErrIdentityUnavailable) {
+		return nil, "", err
+	}
 	if err != nil || v == nil {
 		return nil, "", frontend.ErrUnauthorized
 	}
@@ -1722,6 +1727,9 @@ func (i *instance) serveMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	viewer, err := scopes.GrantScopeCurrent(r.Context(), scope, frontend.Device{ID: deviceID})
+	if frontend.SignInUnanswered(w, err) {
+		return
+	}
 	if err != nil || viewer == nil {
 		http.NotFound(w, r)
 		return

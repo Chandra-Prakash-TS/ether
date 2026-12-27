@@ -20,6 +20,7 @@ import (
 type Request struct {
 	RowLocale        string
 	Token            string
+	policyUnanswered bool   // the viewer's rules could not be read
 	ClientID         string // X-Plex-Client-Identifier
 	Product          string // X-Plex-Product
 	AppName          string // X-Plex-App-Name

@@ -326,7 +326,7 @@ func nonNil(v []string) []string {
 func (i *instance) views(w http.ResponseWriter, r *http.Request) {
 	v, _, err := i.viewer(r)
 	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
+		refused(w, err)
 		return
 	}
 	if i.host.Experience == nil {
@@ -428,7 +428,7 @@ func (i *instance) logSectionError(stage string, placement frontend.Placement, v
 func (i *instance) sections(w http.ResponseWriter, r *http.Request) {
 	v, credential, err := i.viewer(r)
 	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
+		refused(w, err)
 		return
 	}
 	if i.host.Experience == nil {
@@ -976,7 +976,7 @@ func (i *instance) detail(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", "X-Silo-Source-Offers")
 	v, credential, err := i.viewer(r)
 	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
+		refused(w, err)
 		return
 	}
 	if id := r.PathValue("id"); frontend.IsCatchUpGUID(id) {
@@ -1572,7 +1572,7 @@ func addLastPlayedFacts(out map[string]any, source *frontend.PlaybackSourceHisto
 func (i *instance) homeCapabilities(w http.ResponseWriter, r *http.Request) {
 	v, _, err := i.viewer(r)
 	if err != nil || v == nil {
-		http.Error(w, "Unauthorized", 401)
+		refused(w, err)
 		return
 	}
 	reply(w, 200, map[string]any{"state": "available", "allowed": true, "section_item_limit_max": maxSectionItemLimit, "row_item_limit_max": maxSectionItemLimit, "include_items_max": maxLayoutIncludedSections, "collection_rows": true})

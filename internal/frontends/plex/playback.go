@@ -4860,6 +4860,10 @@ func (s *Server) handlePart(w http.ResponseWriter, r *http.Request) {
 	if anonymousContinuation {
 		if confirm := s.brokerRuntime(); confirm != nil {
 			viewer, err := confirm.ConfirmAdmission(ctx, pr.User, pr.ClientCaps(0).Remote)
+			if errors.Is(err, frontend.PlaybackPolicyUnavailable) {
+				writePolicyUnanswered(w)
+				return
+			}
 			if err != nil || viewer == nil || viewer.ID != pr.User.ID || !s.pluginAwarePlayable(ctx, viewer, title) {
 				writeHTTPError(w, http.StatusForbidden)
 				return
@@ -5148,7 +5152,7 @@ func (s *Server) handlePartSelect(w http.ResponseWriter, r *http.Request) {
 			}
 			binding, rerr := s.resolveIssuedStream(ctx, pr.User, pr.ClientID, sid)
 			if rerr != nil && !streamMiss(rerr) {
-				writeHTTPError(w, http.StatusUnauthorized)
+				writeStreamRefusal(w, rerr)
 				return
 			}
 			if rerr != nil || binding.Info.Type != "audio" || binding.Key != key {
@@ -5167,7 +5171,7 @@ func (s *Server) handlePartSelect(w http.ResponseWriter, r *http.Request) {
 			} else {
 				binding, rerr := s.resolveIssuedStream(ctx, pr.User, pr.ClientID, sid)
 				if rerr != nil && !streamMiss(rerr) {
-					writeHTTPError(w, http.StatusUnauthorized)
+					writeStreamRefusal(w, rerr)
 					return
 				}
 				if rerr != nil || binding.Info.Type != "subtitle" || binding.Key != key || (audio != nil && audio.Key != binding.Key) {
@@ -5274,8 +5278,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	binding, rerr := s.resolveIssuedStream(r.Context(), pr.User, pr.ClientID, id)
 	if rerr != nil {
-		if errors.Is(rerr, frontend.ErrUnauthorized) {
-			writeHTTPError(w, http.StatusUnauthorized)
+		if !streamMiss(rerr) {
+			writeStreamRefusal(w, rerr)
 			return
 		}
 		status := http.StatusNotFound

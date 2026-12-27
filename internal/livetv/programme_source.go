@@ -163,7 +163,8 @@ func (p *scheduleBroadcastPlanner) openProgrammeSources(parent context.Context, 
 	none := p.s.knownUnavailable(ctx, programme.Item.Key)
 	p.sourceMu.Lock()
 	first := caps
-	if !recovering && !state.smallFirst && len(state.excluded[programme.Item.Key]) == 0 {
+	next := programme.Start.After(p.s.o.Now()) // the whole of it is still to play
+	if !recovering && !state.smallFirst && len(state.excluded[programme.Item.Key]) == 0 && (p.format.Height > 1080 || !next) {
 		first.BroadcastBitrateKbps = max(caps.BroadcastBitrateKbps, p.firstKbps)
 		first.MaxBitrateKbps = first.BroadcastBitrateKbps
 	}
@@ -531,12 +532,13 @@ func (p *scheduleBroadcastPlanner) readyUHDCopy(ctx context.Context, c Channel, 
 	return ready.ChannelReadyRelease(ctx, &p.user, programme.Item.Key, caps)
 }
 
-// openBestCopy opens an upcoming programme's best copy, chosen as for a movie
-// and without the ordinary channel limit on its size. nil means that there is
-// no time for it, or that it did not open: the ordinary copy is used.
+// openBestCopy opens an upcoming programme's best copy for a 4K channel, chosen
+// as for a movie and without the ordinary channel limit on its size. nil means
+// that there is no time for it, or that it did not open: the ordinary copy is
+// used, as on every smaller channel, whose picture gains little from 30 Mbps.
 func (p *scheduleBroadcastPlanner) openBestCopy(parent context.Context, c Channel, programme Programme, plan broadcastPlan, plannedAt []time.Time) *programmeSourceResult {
 	spare := min(bestCopyMost, programme.Start.Sub(p.s.o.Now())-bestCopyReserve)
-	if spare < bestCopyLeast || programme.Item.Key == 0 || programme.Item.BreakReleaseID != "" ||
+	if p.format.Height <= 1080 || spare < bestCopyLeast || programme.Item.Key == 0 || programme.Item.BreakReleaseID != "" ||
 		p.s.knownUnavailable(parent, programme.Item.Key) || !p.s.allowed(parent, &p.user, c, &programme) {
 		return nil
 	}

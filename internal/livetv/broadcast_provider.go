@@ -31,6 +31,7 @@ type providerBroadcastPlanner struct {
 	runner                transcode.ContinuousRunner
 	mu                    sync.Mutex
 	lastAired             map[string]time.Duration
+	clockAnew             map[string]bool // see oldForItsWholeTime
 	firstAired            bool
 	startupOutage         bool
 	startupFailures       []TuneInputFailure
@@ -149,6 +150,7 @@ const (
 
 var (
 	errSteadyFirstFrame  = errors.New("live input produced no picture in time")
+	errDecoderStalled    = errors.New("decoder stalled")
 	errSteadyStarved     = errors.New("live input stopped delivering pictures")
 	errSteadyChangeStorm = errors.New("live input repeatedly changed without delivering pictures")
 )
@@ -422,6 +424,12 @@ func (p *providerBroadcastPlanner) failed(err error) time.Time {
 		failover = failover || h.Failed
 	}
 	failover = failover || tapped && steadyFailover(err) || errors.Is(err, errSteadyChangeStorm)
+	if (errors.Is(err, errSteadyFirstFrame) || errors.Is(err, errDecoderStalled)) && a.decoder.oldForItsWholeTime(now) {
+		if p.clockAnew == nil {
+			p.clockAnew = map[string]bool{}
+		}
+		p.clockAnew[a.src.ID] = true
+	}
 	if a.src.ID == p.leftFor && !p.leftAt.IsZero() && a.decoder.sinceDecoded(now) == 0 && now.Sub(p.leftAt) >= openingGap {
 		// The place is free by now and the backup still brings nothing: back to
 		// the input that was only silent. Once; then the ladder decides again.
@@ -1001,6 +1009,7 @@ type providerBroadcastDecoder struct {
 	frame      time.Duration
 	passed     bool
 	skipped    int
+	onlyOld    atomic.Bool // what it decoded so far was on air before
 	decodedAt  atomic.Int64
 	aired      atomic.Int64
 	healthOnce sync.Once
@@ -1076,13 +1085,16 @@ func (d *providerBroadcastDecoder) next(ctx context.Context) (transcode.RawFrame
 			// A source whose clock restarted far below the floor is new media.
 			d.planner.mu.Lock()
 			floor, seen := d.planner.lastAired[d.sourceID]
+			anew := d.planner.clockAnew[d.sourceID]
 			d.planner.mu.Unlock()
-			if seen && frame.SourcePTS <= floor && floor-frame.SourcePTS < steadyClockReset && time.Duration(d.skipped)*d.frame < steadyReplayLimit {
+			if seen && !anew && frame.SourcePTS <= floor && floor-frame.SourcePTS < steadyClockReset && time.Duration(d.skipped)*d.frame < steadyReplayLimit {
 				d.skipped++
+				d.onlyOld.Store(true)
 				frame.ReleaseVideo()
 				continue
 			}
 			d.passed = true
+			d.onlyOld.Store(false)
 			details := ""
 			if source, ok := d.currentDecoder().(interface{ Diagnostics() string }); ok {
 				details = source.Diagnostics()
@@ -1094,6 +1106,14 @@ func (d *providerBroadcastDecoder) next(ctx context.Context) (transcode.RawFrame
 		d.decodedPairs.Add(1)
 		return frame, nil
 	}
+}
+
+// oldForItsWholeTime reports an opening whose time ran out while pictures still
+// came, all with times that were on air before: the provider starts its clock anew
+// at every opening, and the next one is taken as it comes. A playlist that stands
+// still, or a line that repeats its end and falls silent, is none.
+func (d *providerBroadcastDecoder) oldForItsWholeTime(now time.Time) bool {
+	return d.onlyOld.Load() && !d.starved(now) && d.inputHealth != nil && d.inputHealth().Kind == "ts"
 }
 
 func (d *providerBroadcastDecoder) Aired(frame transcode.RawFrame) {
@@ -1109,6 +1129,7 @@ func (d *providerBroadcastDecoder) Aired(frame transcode.RawFrame) {
 		d.planner.lastAired = map[string]time.Duration{}
 	}
 	d.planner.lastAired[d.sourceID] = frame.SourcePTS
+	delete(d.planner.clockAnew, d.sourceID)
 	if d.provider.sourceID != "" {
 		d.planner.provider.set(d.provider)
 	}

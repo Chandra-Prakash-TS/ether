@@ -1412,7 +1412,7 @@ func (b *broadcast) step(now time.Time) bool {
 				b.replacing = nil
 			default:
 				if b.replacing.lastFrameAt.IsZero() && now.Sub(b.replacing.started) >= broadcastStartup {
-					b.noteFailure(current, fmt.Errorf("decoder stalled"), now)
+					b.noteFailure(current, errDecoderStalled, now)
 					b.closeInput(b.replacing)
 					b.replacing = nil
 				}
@@ -1822,10 +1822,10 @@ func (b *broadcast) step(now time.Time) bool {
 				b.current.stalledNoted = true
 				b.stallSince = b.current.lastFrameAt
 				b.logHealth("stall", now, time.Time{})
-				b.noteFailure(current, fmt.Errorf("decoder stalled"), now)
+				b.noteFailure(current, errDecoderStalled, now)
 			}
 		} else {
-			b.noteFailure(current, fmt.Errorf("decoder stalled"), now)
+			b.noteFailure(current, errDecoderStalled, now)
 			b.closeInput(b.current)
 			b.current = nil
 			if pl, ok := b.planner.(interface{ commitReplacement() }); ok {

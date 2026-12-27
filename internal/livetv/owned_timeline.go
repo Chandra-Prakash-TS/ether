@@ -613,14 +613,17 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		// Playlist sources have no persistent socket. Use the last new
 		// media received unless the producer has transport health.
 		quiet := now.Sub(t.lastIngestAt) >= 2*t.target
-		sending := !quiet
+		sending, encoderOnly := !quiet, false
 		if t.inputHealth != nil {
 			if health, ok := t.inputHealth(); ok {
 				quiet = liveInputOutage(health, t.target)
 				sending = !quiet && !health.Stalled
+				// The producer also ends when Ether's own encoder stops.
+				encoderOnly = sending
 			}
 		}
 		elapsed := now.Sub(t.lastAt)
+		inputFailed := t.inputFailed
 		outputLate := (t.guardOutputDeadline || t.changingProducer) && (t.slating > 0 || elapsed >= 5*t.target/4)
 		outputLate = outputLate || t.passthroughOutputDeadline && (t.slating > 0 || elapsed >= t.target+passthroughCutGrace)
 		outputLate = outputLate || t.copyOutputDeadline && (t.slating > 0 || elapsed >= t.target+250*time.Millisecond)
@@ -634,8 +637,9 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			// late. A player waits for it. Slate changes the picture
 			// format twice, and some players never show a picture again.
 			outputLate = false
+			inputFailed = inputFailed && !encoderOnly
 		}
-		for (t.inputFailed || quiet || outputLate) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
+		for (inputFailed || quiet || outputLate) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
 			if !t.publishSlateLocked() {
 				break
 			}

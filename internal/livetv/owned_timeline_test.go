@@ -302,6 +302,7 @@ func TestALateSegmentIsAwaitedWhileTheProviderSends(t *testing.T) {
 	encoded := func(tl *ownedTimeline) { tl.setRelayOutputDeadline(true, false, false) }
 	replaced := func(tl *ownedTimeline) { tl.producerChanging() }
 	passthrough := func(tl *ownedTimeline) { tl.passthroughOutputDeadline = true }
+	ended := func(tl *ownedTimeline) { tl.noteInputFailure() }
 	for _, tc := range []struct {
 		name   string
 		mode   func(*ownedTimeline)
@@ -316,6 +317,9 @@ func TestALateSegmentIsAwaitedWhileTheProviderSends(t *testing.T) {
 		{"encoded, the provider sends", encoded, &sending, 6 * time.Second},
 		{"encoded, the provider is silent", encoded, &silent, 2500 * time.Millisecond},
 		{"another producer starts, the provider sends", replaced, &sending, 6 * time.Second},
+		{"Ether's encoder ended, the provider sends", ended, &sending, 6 * time.Second},
+		{"Ether's encoder ended, the provider is silent", ended, &silent, 2 * time.Second},
+		{"passed on, the provider refuses", ended, nil, 2 * time.Second},
 		{"passed on, no new segment listed", passthrough, nil, 4 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

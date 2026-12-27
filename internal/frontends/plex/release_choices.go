@@ -630,8 +630,11 @@ func (s *Server) prepareReleaseChoice(ctx context.Context, pr *Request, key fron
 		return s.openReleaseChoice(ctx, pr, t, caps, selector, nil, releaseChoiceWait)
 	}
 	ik := s.playIdentityFor(pr, key)
+	if ps := s.playWhatGaveWay(ctx, pr, t, caps, selector); ps != nil {
+		return ps, nil
+	}
 	ready := s.readyInstead(ik, selector)
-	pressed := s.pickedPresses.began(pressKey{ik, selector}, 0, time.Now())
+	pressed := s.pickedPresses.began(pressKey{ik, selector}, 0, pr.SessionID, time.Now())
 	defer s.pickedPresses.end(pressKey{ik, selector})
 	pickCtx, cancel := s.withPickedPatience(ctx, pr, key, caps, pressed, len(ready) > 0)
 	defer cancel()
@@ -652,6 +655,9 @@ func (s *Server) playNearestVersion(ctx context.Context, pr *Request, t *fronten
 	if !frontend.IsPlaybackProbe(ctx) {
 		ctx = frontend.WithExplicitPlay(ctx)
 	}
+	if ctx.Err() == nil {
+		s.noteSilentPick(pr, t.Key, caps, selector, err)
+	}
 	if ps := s.openCopyInstead(ctx, pr, t, caps, selector, pressed, ready, err); ps != nil {
 		return ps, nil
 	}
@@ -659,7 +665,35 @@ func (s *Server) playNearestVersion(ctx context.Context, pr *Request, t *fronten
 		return nil, err
 	}
 	s.log.Info("plex: listed release unavailable, playing auto version", "key", t.Key, "selector", selector, "err", err)
-	return s.prepareForRelease(ctx, pr.User, t.Key, caps, "", false)
+	ps, err := s.prepareForRelease(ctx, pr.User, t.Key, caps, "", false)
+	if err == nil {
+		s.pickedPresses.remember(pressKey{s.playIdentityFor(pr, t.Key), selector}, "", pr.SessionID, time.Now())
+	}
+	return ps, err
+}
+
+// playWhatGaveWay opens what took over when this press asked before, or nil.
+func (s *Server) playWhatGaveWay(ctx context.Context, pr *Request, t *frontend.Title, caps frontend.ClientCaps, selector string) *frontend.PlaySession {
+	k := pressKey{s.playIdentityFor(pr, t.Key), selector}
+	copy, ok := s.pickedPresses.instead(k, pr.SessionID, time.Now())
+	if !ok {
+		return nil
+	}
+	if !frontend.IsPlaybackProbe(ctx) {
+		ctx = frontend.WithExplicitPlay(ctx)
+	}
+	var ps *frontend.PlaySession
+	var err error
+	if copy == "" {
+		ps, err = s.prepareForRelease(ctx, pr.User, t.Key, caps, "", false)
+	} else {
+		ps, err = s.openReleaseChoice(ctx, pr, t, caps, releaseChoicePrefix+copy, nil, releaseChoiceWait)
+	}
+	if err != nil {
+		s.pickedPresses.forget(k)
+		return nil
+	}
+	return ps
 }
 
 // maxCopiesInstead is how many other copies of the picked resolution may fail to
@@ -669,6 +703,9 @@ const maxCopiesInstead = 2
 // copyInsteadWait is what all of them together may take. The viewer waits, and
 // Auto is still to come.
 var copyInsteadWait = 6 * time.Second
+
+// silentCopyWait is what one of them gets to send something in a title whose copies hang.
+const silentCopyWait = 1500 * time.Millisecond
 
 // openCopyInstead opens another copy when the picked release failed with err.
 // It returns nil when none opens in time, whatever the reason: Auto comes next
@@ -681,17 +718,35 @@ func (s *Server) openCopyInstead(ctx context.Context, pr *Request, t *frontend.T
 	for _, row := range ready {
 		atHand[row.Release.ID] = true
 	}
+	// Copies of this title sent nothing before: one more gets a moment, at best one that
+	// is at hand. Then Auto opens several beside each other.
+	silent := s.copySilent(pr, t.Key, caps)
+	triedOne := false
 	dead := make(map[string]bool)
 	try := func(id string, languages []string) *frontend.PlaySession {
 		wait := releaseChoiceWait
+		if s.releaseSilent(t.Key, id) {
+			return nil
+		}
 		if len(ready) > 0 && !atHand[id] {
 			if wait = min(wait, pickedSilentWait-pressed.Took(time.Now())); wait <= 0 {
 				return nil
 			}
 		}
+		if silent && (triedOne || len(ready) > 0 && !atHand[id]) {
+			return nil
+		}
+		triedOne = true
+		ctx := ctx
+		if silent {
+			var end context.CancelFunc
+			ctx, end = s.limitPress(ctx, pr, t.Key, caps, frontend.NewPickedPress(time.Now()), silentCopyWait, wait)
+			defer end()
+		}
 		ps, other := s.openReleaseChoice(ctx, pr, t, caps, releaseChoicePrefix+id, languages, wait)
 		if other == nil {
 			s.log.Info("plex: listed release unavailable, playing another copy", "key", t.Key, "selector", selector, "copy", id, "err", err)
+			s.pickedPresses.remember(pressKey{s.playIdentityFor(pr, t.Key), selector}, id, pr.SessionID, time.Now())
 			return ps
 		}
 		dead[id] = true

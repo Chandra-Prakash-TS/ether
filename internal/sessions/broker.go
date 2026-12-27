@@ -1344,15 +1344,17 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		openCtx := prepareCtx
 		givesWay := play && allowListedLookup && !req.Intent.KeepVersion && prepareExact && versionHandle != "" &&
 			!autoRelease && !core.IsAutoVersionSelector(selector)
+		var picked core.Release
 		if givesWay {
-			picked := b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered)).Release
+			picked = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered)).Release
 			picked.ID = release
 			var endPatience context.CancelFunc
 			openCtx, endPatience = b.withPickPatience(prepareCtx, v, title, req, picked)
 			defer endPatience()
 		}
 		ps, err = b.prepareSurface(openCtx, playback, v, req.Item, req.Caps, release, prepareExact)
-		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && !req.Intent.KeepVersion && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) {
+		if err != nil && !errors.Is(err, core.ErrPrepareSlow) && allowListedLookup && !req.Intent.KeepVersion && prepareExact && versionHandle != "" && !autoRelease && !core.IsAutoVersionSelector(selector) &&
+			!(givesWay && b.titleSilent(v, req)) { // copies of it hang: Auto comes next and waits for each only briefly
 			offered = b.listedVersionOffer(req.Item, release, versionDeliveryFacts(chosen, offered))
 			audio := req.Intent.AudioLanguage
 			if track, _ := selectedOfferedAudio(&req.Intent, offered.PlaybackFacts()); track != nil {
@@ -1372,6 +1374,7 @@ func (b *Broker) plan(ctx context.Context, req frontend.PlanRequest, play bool) 
 		}
 		if err != nil && givesWay && ctx.Err() == nil && (openCtx.Err() != nil || core.VersionGivesWay(err)) {
 			// One press ends in an error only when nothing plays at all.
+			b.noteSilentPick(v, req, picked, err)
 			autoCtx := core.WithAutomaticVersion(ctx)
 			if b.videoOff(req.Caps) {
 				autoCtx = b.withVideoCopyAdmission(autoCtx, req, title, clientCap)

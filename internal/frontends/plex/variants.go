@@ -1238,8 +1238,15 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 	var ready []frontend.ReleaseVariant
 	var pressed *frontend.PickedPress
 	if givesWay {
+		if _, again := s.pickedPresses.instead(pressKey{ik, selector}, pr.SessionID, time.Now()); again {
+			if t, _ := s.metadataTitle(ctx, pr, key); t != nil {
+				if ps := s.playWhatGaveWay(ctx, pr, t, caps, selector); ps != nil {
+					return ps, nil
+				}
+			}
+		}
 		ready = s.readyInstead(ik, selector)
-		pressed = s.pickedPresses.began(pressKey{ik, selector}, 0, time.Now())
+		pressed = s.pickedPresses.began(pressKey{ik, selector}, 0, pr.SessionID, time.Now())
 		defer s.pickedPresses.end(pressKey{ik, selector})
 		var cancel context.CancelFunc
 		playCtx, cancel = s.withPickedPatience(playCtx, pr, key, caps, pressed, len(ready) > 0)
@@ -1254,7 +1261,7 @@ func (s *Server) prepareIssuedVersion(ctx context.Context, pr *Request, key fron
 		fellBack(release, err)
 		return s.prepareForRelease(ctx, pr.User, key, caps, "", false)
 	}
-	if err != nil && givesWay && slot && release != selector {
+	if err != nil && givesWay && slot && release != selector && !s.copySilent(pr, key, caps) {
 		// Plex clients can send a quality slot for the main Play action.
 		// Open its listed copy first, then try another copy within that
 		// slot while preserving the Media and Part IDs the client selected.

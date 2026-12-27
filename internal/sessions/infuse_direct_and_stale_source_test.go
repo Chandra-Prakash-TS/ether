@@ -691,6 +691,9 @@ func TestStaleMediaSourcePlaysOnAndForgedHandlesAreRejected(t *testing.T) {
 				if stRec.Code != http.StatusOK && stRec.Code != http.StatusPartialContent {
 					t.Fatalf("%s static stream = %d %s", name, stRec.Code, stRec.Body.String())
 				}
+				if err := broker.StopProtocol(ctx, protocol); err != nil { // a version changed during the film is another matter
+					t.Fatal(err)
+				}
 			}
 
 			// Foreign-device, cross-item, raw release ID, and unknown handles still 404.

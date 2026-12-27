@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"time"
 
@@ -132,11 +133,14 @@ func pickedSlotFor(release string, chosen *core.ReleaseVariant, offered core.Rel
 // of them delivers.
 func (b *Broker) withPickPatience(ctx context.Context, v *core.User, title *core.Title, req frontend.PlanRequest, picked core.Release) (context.Context, context.CancelFunc) {
 	pressed := frontend.NewPickedPress(time.Now())
-	source, ok := b.deps.Playback.(interface {
-		SourceArriving(*core.User, core.RatingKey, core.ClientCaps) (arriving, disk bool)
-	})
+	source, ok := b.deps.Playback.(sourceArrival)
 	var silent time.Duration
-	if ok && b.otherVersionReady(ctx, v, title, req, picked) {
+	silence, knows := b.deps.Playback.(frontend.SilentCopies)
+	switch {
+	case !ok:
+	case knows && silence.CopySilent(v, req.Item, req.Caps):
+		silent = frontend.SilentTitleWait
+	case b.otherVersionReady(ctx, v, title, req, picked):
 		silent = frontend.PickedSilentWait
 	}
 	return pressed.Limit(ctx, silent, frontend.PickedVersionWait, func() (arriving, disk bool) {
@@ -145,6 +149,29 @@ func (b *Broker) withPickPatience(ctx context.Context, v *core.User, title *core
 		}
 		return source.SourceArriving(v, req.Item, req.Caps)
 	})
+}
+
+// titleSilent reports that a copy of the title sends nothing.
+func (b *Broker) titleSilent(v *core.User, req frontend.PlanRequest) bool {
+	silence, ok := b.deps.Playback.(frontend.SilentCopies)
+	return ok && silence.CopySilent(v, req.Item, req.Caps)
+}
+
+// noteSilentPick notes a picked copy that was given up because it sent nothing. Auto does
+// not wait as long for each of the others then.
+func (b *Broker) noteSilentPick(v *core.User, req frontend.PlanRequest, picked core.Release, err error) {
+	silence, ok := b.deps.Playback.(frontend.SilentCopies)
+	source, looks := b.deps.Playback.(sourceArrival)
+	if !ok || !looks || !errors.Is(err, context.Canceled) {
+		return
+	}
+	if arriving, disk := source.SourceArriving(v, req.Item, req.Caps); !arriving && !disk {
+		silence.NoteReleaseSilent(v, req.Item, req.Caps, picked)
+	}
+}
+
+type sourceArrival interface {
+	SourceArriving(*core.User, core.RatingKey, core.ClientCaps) (arriving, disk bool)
 }
 
 // otherVersionReady reports a listed version that can take over for the picked one at once.

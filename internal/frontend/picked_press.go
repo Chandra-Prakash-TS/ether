@@ -16,7 +16,22 @@ const (
 	PickedVersionWait = 10 * time.Second
 	// PickedSilentWait is what they get when one is, unless a copy delivers by then.
 	PickedSilentWait = 4 * time.Second
+	// SilentTitleWait is what they get once another copy of the title sent nothing.
+	SilentTitleWait = 3 * time.Second
 )
+
+// SilentCopies is what the playback manager knows of copies that send nothing. It keeps a
+// note for each of them for two minutes, whoever tried it.
+type SilentCopies interface {
+	// CopySilent is for the title: a picked version then gets SilentTitleWait.
+	CopySilent(*core.User, core.RatingKey, core.ClientCaps) bool
+	// ReleaseSilent is for one copy: it does not take over for a picked version. A press
+	// on that copy itself always asks it.
+	ReleaseSilent(core.RatingKey, string) bool
+	// NoteReleaseSilent also ends what this viewer's app still prepares of it: the next
+	// press asks it anew.
+	NoteReleaseSilent(*core.User, core.RatingKey, core.ClientCaps, core.Release)
+}
 
 // ReadyInstead reports that another listed version of a title can take over for a picked
 // one at once: its copy is known to be at hand and not known to be broken. A picture much

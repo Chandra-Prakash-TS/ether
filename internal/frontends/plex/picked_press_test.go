@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -59,6 +61,25 @@ type slowEngine struct {
 	hangs, slow map[string]bool
 	asleep      map[string]bool // own files on a disk that has to wake up first
 	links       map[string]bool // a debrid service takes its time to name the address
+	mute        map[string]bool // they open and then send nothing
+}
+
+// slowSource says what it sends. One that is mute sends nothing.
+type slowSource struct {
+	*issue94Source
+	mute bool
+}
+
+func (s slowSource) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	if s.mute {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	n, err := s.ReadAt(p, off)
+	if progress := core.SourceProgressFrom(ctx); progress != nil {
+		progress.Received(n)
+	}
+	return n, err
 }
 
 func (e slowEngine) Open(ctx context.Context, id string, nzb []byte) (core.MediaSource, error) {
@@ -88,14 +109,21 @@ func (e slowEngine) Open(ctx context.Context, id string, nzb []byte) (core.Media
 			}
 		}
 	}
-	return e.issue94Engine.Open(ctx, id, nzb)
+	src, err := e.issue94Engine.Open(ctx, id, nzb)
+	if err != nil {
+		return nil, err
+	}
+	return slowSource{src.(*issue94Source), e.mute[id]}, nil
 }
 
 // No press ends in an error, or takes longer than an ordinary first play may (5 s from
 // the press, the queue included), while a good copy lies ready. A picked copy that
 // delivers keeps its time, and with nothing ready it has all of it.
 func TestAPressIsNeverSlowerThanAFirstPlayWhileACopyLiesReady(t *testing.T) {
-	const firstPlay = 5 * time.Second
+	const (
+		firstPlay  = 5 * time.Second
+		silentPlay = 10 * time.Second // while Auto's own copy hangs too
+	)
 	auto := mobileSlotRelease("uhd-auto", "Fjord.Harbor.1999.2160p.UHD.BluRay.REMUX.DV.HEVC.DTS-HD.MA.5.1-AAA", 57)
 	cut := mobileSlotRelease("uhd-cut", "Fjord.Harbor.1999.Directors.Cut.2160p.UHD.BluRay.REMUX.DV.HEVC.TrueHD.7.1-BBB", 66)
 	cut2 := mobileSlotRelease("uhd-cut2", "Fjord.Harbor.1999.Directors.Cut.2160p.UHD.BluRay.REMUX.DV.HEVC.TrueHD.7.1-CCC", 65)
@@ -104,6 +132,7 @@ func TestAPressIsNeverSlowerThanAFirstPlayWhileACopyLiesReady(t *testing.T) {
 	broken := map[string]error{"uhd-cut": core.ErrArticleMissing, "uhd-cut2": core.ErrArticleMissing, "uhd-theatrical": core.ErrArticleMissing}
 	cuts := map[string]bool{"uhd-cut": true, "uhd-cut2": true, "uhd-theatrical": true}
 	isAuto := map[string]bool{"uhd-auto": true}
+	all := map[string]bool{"uhd-auto": true, "uhd-cut": true, "uhd-cut2": true, "uhd-theatrical": true}
 	for _, tc := range []struct {
 		name               string
 		dead               map[string]error
@@ -111,24 +140,35 @@ func TestAPressIsNeverSlowerThanAFirstPlayWhileACopyLiesReady(t *testing.T) {
 		asleep, links      map[string]bool
 		mute               map[string]bool // they open and then send nothing
 		plays              string          // "": what was picked
+		well               bool            // everything sends again at the second press, 5 s after the first
 		atLeast, notAfter  time.Duration
 	}{
-		{"healthy", nil, nil, nil, isAuto, nil, nil, nil, "", 0, firstPlay},
-		{"all the cuts are broken", broken, nil, nil, isAuto, nil, nil, nil, "uhd-auto", 0, firstPlay},
-		{"all the cuts hang", nil, cuts, nil, isAuto, nil, nil, nil, "uhd-auto", 0, firstPlay},
-		{"one is broken and the next ones hang", map[string]error{"uhd-cut": core.ErrArticleMissing}, cuts, nil, isAuto, nil, nil, nil, "uhd-auto", 0, firstPlay},
-		{"only a smaller picture is ready", map[string]error{"uhd-auto": core.ErrArticleMissing}, cuts, nil, map[string]bool{"hd": true}, nil, nil, nil, "hd", 0, firstPlay},
-		{"it delivers slowly", nil, nil, cuts, isAuto, nil, nil, nil, "", firstPlay, pickedVersionWait},
-		{"nothing is known to be ready", nil, cuts, nil, nil, nil, nil, nil, "uhd-auto", 0, 20 * time.Second},
-		{"its disk sleeps", nil, nil, nil, isAuto, cuts, nil, nil, "", 12 * time.Second, 15 * time.Second},
-		{"its disk sleeps and nothing is known to be ready", nil, nil, nil, nil, cuts, nil, nil, "", 12 * time.Second, 15 * time.Second},
-		{"a debrid service is slow with the link", nil, nil, nil, isAuto, nil, cuts, nil, "", 2 * time.Second, 7 * time.Second},
-		{"all the cuts open and send nothing", nil, nil, nil, isAuto, nil, nil, cuts, "uhd-auto", 0, firstPlay},
+		{"healthy", nil, nil, nil, isAuto, nil, nil, nil, "", false, 0, firstPlay},
+		{"all the cuts are broken", broken, nil, nil, isAuto, nil, nil, nil, "uhd-auto", false, 0, firstPlay},
+		{"all the cuts hang", nil, cuts, nil, isAuto, nil, nil, nil, "uhd-auto", false, 0, firstPlay},
+		{"one is broken and the next ones hang", map[string]error{"uhd-cut": core.ErrArticleMissing}, cuts, nil, isAuto, nil, nil, nil, "uhd-auto", false, 0, firstPlay},
+		{"only a smaller picture is ready", map[string]error{"uhd-auto": core.ErrArticleMissing}, cuts, nil, map[string]bool{"hd": true}, nil, nil, nil, "hd", false, 0, firstPlay},
+		{"it delivers slowly", nil, nil, cuts, isAuto, nil, nil, nil, "", false, firstPlay, pickedVersionWait},
+		{"nothing is known to be ready", nil, cuts, nil, nil, nil, nil, nil, "uhd-auto", false, 0, 20 * time.Second},
+		{"its disk sleeps", nil, nil, nil, isAuto, cuts, nil, nil, "", false, 12 * time.Second, 15 * time.Second},
+		{"its disk sleeps and nothing is known to be ready", nil, nil, nil, nil, cuts, nil, nil, "", false, 12 * time.Second, 15 * time.Second},
+		{"a debrid service is slow with the link", nil, nil, nil, isAuto, nil, cuts, nil, "", false, 2 * time.Second, 7 * time.Second},
+		{"all the cuts open and send nothing", nil, nil, nil, isAuto, nil, nil, cuts, "uhd-auto", false, 0, firstPlay},
+		{"every large copy hangs", nil, all, nil, nil, nil, nil, nil, "hd", false, 0, silentPlay},
+		{"every large copy hangs and the good one is ready", nil, all, nil, map[string]bool{"hd": true}, nil, nil, nil, "hd", false, 0, silentPlay},
+		{"every large copy opens and sends nothing", nil, nil, nil, nil, nil, nil, all, "hd", false, 0, silentPlay},
+		{"all the cuts hang and are well at the next press", nil, cuts, nil, isAuto, nil, nil, nil, "uhd-auto", true, 0, firstPlay},
+		{"nothing is known to be ready and all are well at the next press", nil, cuts, nil, nil, nil, nil, nil, "uhd-auto", true, 0, 20 * time.Second},
+		{"all the cuts send nothing and are well at the next press", nil, nil, nil, isAuto, nil, nil, cuts, "uhd-auto", true, 0, firstPlay},
 	} {
-		for row, picked := range map[string]string{"version": "uhd-cut2", "file": "uhd-cut"} {
+		for row, picked := range map[string]string{"auto": "uhd-auto", "version": "uhd-cut2", "file": "uhd-cut"} {
+			if row == "auto" && !tc.hangs["uhd-auto"] && !tc.mute["uhd-auto"] {
+				continue
+			}
 			for _, queue := range []bool{true, false} {
 				t.Run(fmt.Sprintf("%s/%s/queue %t", tc.name, row, queue), func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) {
+						hangs, mute := maps.Clone(tc.hangs), maps.Clone(tc.mute)
 						cfg := config.Defaults(t.TempDir())
 						cfg.Cache.DisableSpeculation = true
 						cfg.Cache.DetailWarmup = "off"
@@ -138,10 +178,11 @@ func TestAPressIsNeverSlowerThanAFirstPlayWhileACopyLiesReady(t *testing.T) {
 							d.DisableEnrichment = true
 						})
 						tr := &issue94Transcoder{newFakeTranscoder(core.Decision{})}
-						mgr, err := playback.New(playback.Deps{State: f.state, Catalog: f.catalog, Resolver: rs, Engine: slowEngine{hangs: tc.hangs, slow: tc.slow, asleep: tc.asleep, links: tc.links}, Transcoder: tr,
+						mgr, err := playback.New(playback.Deps{State: f.state, Catalog: f.catalog, Resolver: rs,
+							FetchNZB: func(_ context.Context, r core.Release) ([]byte, error) { return []byte(r.ID), nil }, Engine: slowEngine{hangs: hangs, slow: tc.slow, asleep: tc.asleep, links: tc.links, mute: mute}, Transcoder: tr,
 							SelectProfile: func(c core.ClientCaps, u *core.User, _ string) core.QualityProfile { return rs.ProfileFor(c, u) },
 							NativeProbe: func(ctx context.Context, source core.MediaSource) (*core.MediaInfo, error) {
-								if tc.mute[source.ReleaseID()] {
+								if mute[source.ReleaseID()] {
 									<-ctx.Done()
 									return nil, ctx.Err()
 								}
@@ -150,6 +191,9 @@ func TestAPressIsNeverSlowerThanAFirstPlayWhileACopyLiesReady(t *testing.T) {
 									case <-ctx.Done():
 										return nil, ctx.Err()
 									case <-time.After(2 * time.Second):
+									}
+									if p := core.SourceProgressFrom(ctx); p != nil {
+										p.Received(1000)
 									}
 								}
 								return mobileSlotProbe(source.ReleaseID()), nil
@@ -194,7 +238,9 @@ func TestAPressIsNeverSlowerThanAFirstPlayWhileACopyLiesReady(t *testing.T) {
 								index = i
 							}
 						}
-						if index < 1 {
+						if row == "auto" {
+							index = 0
+						} else if index < 1 {
 							for i, r := range rows {
 								t.Logf("row %d: %s, file %s, %s", i, r.ID, r.Release.ID, r.Availability)
 							}
@@ -202,10 +248,21 @@ func TestAPressIsNeverSlowerThanAFirstPlayWhileACopyLiesReady(t *testing.T) {
 						}
 
 						for press := range 2 {
+							plays := tc.plays
+							if press > 0 && tc.well {
+								clear(hangs)
+								clear(mute)
+								plays = ""
+							}
+							// An app names each playback; the queue, the decision and the stream share the name.
+							headers := append(slices.Clone(headers), "X-Plex-Session-Identifier", fmt.Sprintf("press-%d", press))
 							pressed := time.Now()
 							if queue {
 								uri := url.QueryEscape("server://" + f.srv.identity().MachineIdentifier + "/com.plexapp.plugins.library" + path)
 								f.request(t, http.MethodPost, "/playQueues?type=video&mediaIndex="+strconv.Itoa(index)+"&uri="+uri, headerMap(headers...))
+								if took := time.Since(pressed); took > 4*time.Second && tc.plays == "hd" {
+									t.Errorf("press %d: the queue took %s", press, took)
+								}
 							}
 							rec = f.get(t, "/video/:/transcode/universal/decision?"+url.Values{"path": {path}, "mediaIndex": {strconv.Itoa(index)}, "partIndex": {"0"},
 								"session": {fmt.Sprintf("press-%d", press)}, "protocol": {"hls"}, "directPlay": {"1"}, "directStream": {"1"}}.Encode(), headers...)
@@ -214,12 +271,28 @@ func TestAPressIsNeverSlowerThanAFirstPlayWhileACopyLiesReady(t *testing.T) {
 							if !ok || rec.Code >= 400 || strings.Contains(rec.Body.String(), fmt.Sprintf(`generalDecisionCode="%d"`, codeGeneralError)) {
 								t.Fatalf("press %d: nothing plays after %s: HTTP %d %.300s", press, took, rec.Code, rec.Body.String())
 							}
-							want := cmp.Or(tc.plays, picked)
+							// The app asks for the version it picked once more, for the stream.
+							asked := time.Now()
+							f.get(t, "/video/:/transcode/universal/start.m3u8?"+url.Values{"path": {path}, "mediaIndex": {strconv.Itoa(index)}, "partIndex": {"0"},
+								"session": {fmt.Sprintf("press-%d", press)}, "protocol": {"hls"}, "directPlay": {"0"}, "directStream": {"1"}}.Encode(), headers...)
+							if again := time.Since(asked); again > time.Second && plays != "" && plays != picked {
+								t.Errorf("press %d: the stream waits another %s", press, again)
+							}
+							want := cmp.Or(plays, picked)
+							// A picked version is asked again first, for up to SilentTitleWait.
+							if press > 0 && row == "auto" && took > firstPlay {
+								t.Errorf("press %d: takes %s though the first one found a copy", press, took)
+							}
+							t.Logf("press %d: %s after %s", press, ps.Resolution.Release.ID, took)
 							if got := ps.Resolution.Release.ID; got != want || took < tc.atLeast || took > tc.notAfter {
 								t.Errorf("press %d: plays %s after %s, want %s after %s to %s", press, got, took, want, tc.atLeast, tc.notAfter)
 							}
 							mgr.Stop(ps.ID)
-							time.Sleep(30 * time.Second)
+							if tc.well {
+								time.Sleep(5 * time.Second)
+							} else {
+								time.Sleep(30 * time.Second)
+							}
 						}
 					})
 				})

@@ -373,10 +373,27 @@ func (m *Manager) titleHasBroken(key core.RatingKey) bool {
 	return broken
 }
 
-// NoteReleaseSilent notes a copy that was given up because it sent nothing, like one that
-// ran out of its time here.
-func (m *Manager) NoteReleaseSilent(key core.RatingKey, release core.Release) {
+// NoteReleaseSilent notes a picked copy that was given up because it sent nothing, like one
+// that ran out of its time here. What a queue began to open of it ends too: the next press
+// would wait for the same silent open instead of asking the copy again.
+func (m *Manager) NoteReleaseSilent(user *core.User, key core.RatingKey, caps core.ClientCaps, release core.Release) {
 	m.noteTransientAttemptFailure(key, nil, &core.Resolution{Release: release}, core.ErrPlaybackSourceTimeout)
+	if user == nil || caps.ClientID == "" {
+		return
+	}
+	id := identity{userID: user.ID, clientID: caps.ClientID, key: key, surface: m.playbackSurface(string(caps.Protocol)), variant: release.ID, exact: true}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.warm[id]
+	if e == nil || !e.arrival.nothingRead(time.Now()) {
+		return
+	}
+	select {
+	case <-e.done:
+	default:
+		m.removeWarmLocked(id)
+		e.cancelOpening()
+	}
 }
 
 // ReleaseSilent reports that this copy sent nothing in the last minutes.

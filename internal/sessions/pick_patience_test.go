@@ -17,6 +17,16 @@ type hangingPick struct {
 	opensAfter time.Duration
 	arrives    bool
 	disk       bool // it is an own file, and its disk wakes up meanwhile
+	silent     bool // a copy of the title sent nothing a moment ago
+	noted      bool
+}
+
+func (p *hangingPick) CopySilent(*core.User, core.RatingKey, core.ClientCaps) bool {
+	return p.silent || p.noted
+}
+func (p *hangingPick) ReleaseSilent(core.RatingKey, string) bool { return p.noted }
+func (p *hangingPick) NoteReleaseSilent(_ *core.User, _ core.RatingKey, _ core.ClientCaps, r core.Release) {
+	p.noted = r.ID == "picked"
 }
 
 func (p *hangingPick) SourceArriving(*core.User, core.RatingKey, core.ClientCaps) (arriving, disk bool) {
@@ -54,6 +64,7 @@ func TestAPickedVersionHasItsTimeAndThenGivesWay(t *testing.T) {
 		{"it hangs and nothing is known to be ready", "unknown", 0, false, false, "fallback-release", frontend.PickedVersionWait},
 		{"it hangs and only a much smaller one is ready", "small", 0, false, false, "fallback-release", frontend.PickedVersionWait},
 		{"it hangs and only a broken one is there", "broken", 0, false, false, "fallback-release", frontend.PickedVersionWait},
+		{"it hangs like another one before", "silent", 0, false, false, "fallback-release", frontend.SilentTitleWait},
 		{"it delivers slowly", "ready", 7 * time.Second, true, false, "picked", 7 * time.Second},
 		{"it opens", "ready", time.Second, false, false, "picked", time.Second},
 		{"its disk sleeps", "ready", 12 * time.Second, false, true, "picked", 12 * time.Second},
@@ -66,7 +77,7 @@ func TestAPickedVersionHasItsTimeAndThenGivesWay(t *testing.T) {
 				ctx := t.Context()
 				active := func(_ context.Context, id int64) (*core.Viewer, error) { return &core.Viewer{ID: id}, nil }
 				bus := NewEventBus(nil, active)
-				playback := &hangingPick{&sourceChangedPlayback{fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4}, exactRelease: "picked"}, tc.opensAfter, tc.arrives, tc.disk}
+				playback := &hangingPick{sourceChangedPlayback: &sourceChangedPlayback{fakePlayback: &fakePlayback{sessions: map[string]*core.PlaySession{}, limit: 4}, exactRelease: "picked"}, opensAfter: tc.opensAfter, arrives: tc.arrives, disk: tc.disk, silent: tc.other == "silent"}
 				slot := core.ReleaseVariant{ID: core.VersionSelectorPrefix + "eyJrIjoiYWx0ZXJuYXRpdmUiLCJvIjoxfQ", Availability: core.VersionFetch, Release: core.Release{ID: "fallback-release", Info: core.ReleaseInfo{Height: 1080}}}
 				if tc.other != "unknown" {
 					slot.Availability = core.VersionCached
@@ -112,11 +123,32 @@ func TestAPickedVersionHasItsTimeAndThenGivesWay(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				press := func() (frontend.PlayPlan, error) {
+					return broker.Plan(ctx, frontend.PlanRequest{Viewer: viewer, Device: device, Protocol: "jellyfin", Item: item, Version: handle, ResolvedRelease: "picked",
+						Intent: frontend.PlayIntent{ExactVersion: true, AllowVersionFallback: true, ViewerPlay: true, Options: core.DecideOptions{DirectPlay: true}}})
+				}
 				pressed := time.Now()
-				plan, err := broker.Plan(ctx, frontend.PlanRequest{Viewer: viewer, Device: device, Protocol: "jellyfin", Item: item, Version: handle, ResolvedRelease: "picked",
-					Intent: frontend.PlayIntent{ExactVersion: true, AllowVersionFallback: true, ViewerPlay: true, Options: core.DecideOptions{DirectPlay: true}}})
+				plan, err := press()
 				if took := time.Since(pressed); err != nil || plan.ReleaseID != tc.plays || took != tc.after {
 					t.Fatalf("plays %q after %s, want %s after %s: %v", plan.ReleaseID, took, tc.plays, tc.after, err)
+				}
+				gaveUp := tc.plays != "picked" && !tc.disk
+				if playback.noted != gaveUp {
+					t.Errorf("noted as silent: %t, want %t", playback.noted, gaveUp)
+				}
+				if !gaveUp {
+					return
+				}
+				pressed = time.Now()
+				plan, err = press()
+				if took := time.Since(pressed); err != nil || plan.ReleaseID != tc.plays || took != frontend.SilentTitleWait {
+					t.Errorf("the second press plays %q after %s: %v", plan.ReleaseID, took, err)
+				}
+				time.Sleep(5 * time.Second)
+				playback.opensAfter = time.Second
+				plan, err = press()
+				if err != nil || plan.ReleaseID != "picked" {
+					t.Errorf("it opens again, but the third press plays %q: %v", plan.ReleaseID, err)
 				}
 			})
 		})

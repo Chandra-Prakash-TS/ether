@@ -155,11 +155,6 @@
   "query": "shape=landscape&_vpcb=0&_ls=1.3&_hg=1"
  },
  {
-  "id": "wide-original",
-  "title": "andor",
-  "query": "shape=landscape&_vpcb=0&_ls=1.3&_art=original"
- },
- {
   "id": "wide-no-logo",
   "title": "andor-nologo",
   "query": "shape=landscape&_vpcb=0&_ls=1.3"
@@ -240,14 +235,14 @@
   "query": "rdm=3&sm=hidden&bdm=0&lsh=strong&lba=1&lbr=.12&mc=1"
  },
  {
-  "id": "tall-quality-notch",
-  "title": "andor-scored",
-  "query": "rdm=3&sm=hidden&quality=4k,dv"
+  "id": "tall-no-logo",
+  "title": "andor-nologo",
+  "query": "rdm=3&sm=hidden&bdm=0"
  },
  {
-  "id": "tall-original",
-  "title": "andor-scored",
-  "query": "rdm=3&uoa=1&sm=hidden&bdm=0"
+  "id": "tall-no-logo-long",
+  "title": "long",
+  "query": "rdm=3&sm=hidden&bdm=0"
  },
  {
   "id": "tall-soft-shade",

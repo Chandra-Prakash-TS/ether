@@ -1,7 +1,20 @@
 #!/bin/sh
-# Starts PostersPlus behind fixture_server.py on a network with no way out.
-# Run it on a machine with Docker, from a copy of this folder that also holds
-# titles.json and art/. "./up.sh down" removes everything it made.
+# Compares imported PostersPlus designs with the original. PostersPlus runs as a
+# black box, settings in and picture out: its source is never read, copied or
+# imported. It has no way out to the internet and needs no keys, since
+# fixture_server.py answers in place of the services it asks.
+#
+# On a machine with Docker, in a copy of this folder:
+#   1. put <art>-wide.png (1000x563), <art>-tall.png (500x750) and <art>-logo.png
+#      in art/ for every "art" in titles.json;
+#   2. ./up.sh
+#   3. docker exec posters-look-fake python /rig/render.py   (designs.json -> out/)
+#   4. ./up.sh down   removes the containers and their network.
+# Then, in the repository, with those pictures as <dir>/ref/<id>.png beside
+# designs.json, titles.json and art/:
+#   ETHER_POSTERPLUS_FIDELITY=<dir> go test ./internal/overlays -run PostersPlusFidelity -v
+# The numbers find what to look at; whether a design looks the same is decided by
+# looking.
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 hosts="api.themoviedb.org image.tmdb.org api.mdblist.com mdblist.com v3-cinemeta.strem.io images.metahub.space live.metahub.space upload.wikimedia.org commons.wikimedia.org"

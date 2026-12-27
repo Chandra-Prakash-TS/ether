@@ -572,7 +572,7 @@ func (l *wideLook) paintDetails(dst *image.RGBA) {
 // badgeTone is the badge's own colour for a card: the picked colour lifted to
 // a light plate for dark letters or, where that would sink into the art
 // behind it, the same colour dark for light letters.
-func badgeTone(pick, behind rgbf, saturation float64) (rgbf, bool) {
+func badgeTone(pick rgbf, behind, saturation float64) (rgbf, bool) {
 	hi, lo := pick.maxMin()
 	at := func(value float64) rgbf {
 		if hi == lo {
@@ -587,16 +587,16 @@ func badgeTone(pick, behind rgbf, saturation float64) (rgbf, bool) {
 	}
 	contrast := func(a, b float64) float64 { return (max(a, b) + .05) / (min(a, b) + .05) }
 	light := at(min(1, max(1.85*hi, hi+.34)))
-	dark := contrast(light.luminance(), behind.luminance()) < 1.38 || behind.luminance() > .8
+	dark := contrast(light.luminance(), behind) < 1.38 || behind > .8
 	if dark {
 		light = at(.45 * hi)
 	}
 	return light, dark
 }
 
-// badgePick is the colour the art itself has behind the badge, and the art's
-// average there.
-func badgePick(art *image.RGBA, badge image.Rectangle) (pick, behind rgbf) {
+// badgePick is the colour the art itself has behind the badge, and how bright
+// the art is there.
+func badgePick(art *image.RGBA, badge image.Rectangle) (pick rgbf, behind float64) {
 	badge = badge.Intersect(art.Bounds())
 	step := max(1, badge.Dy()/16)
 	var samples []densitySample
@@ -616,15 +616,12 @@ func badgePick(art *image.RGBA, badge image.Rectangle) (pick, behind rgbf) {
 			}
 			for i := range c {
 				c[i] /= n
-				behind[i] += c[i]
 			}
+			behind += c.luminance()
 			samples = append(samples, densitySample{c: c, w: 1})
 		}
 	}
-	for i := range behind {
-		behind[i] /= float64(max(1, len(samples)))
-	}
-	return densest(samples, .086, .22, .043, 1.55, .63), behind
+	return densest(samples, .086, .22, .043, 1.55, .63), behind / float64(max(1, len(samples)))
 }
 
 // badgeColor is the glass badge's colour and whether its letters are light.
@@ -637,12 +634,13 @@ func (l *wideLook) badgeColor(art *artColors) (rgbf, bool) {
 		// A tinted card gives its badge the colour of its band.
 		pick, _ = art.pair(0, 1)
 		saturation *= .9
-	case hi < .06 || (hi-lo)/hi < .13:
-		// The art has no colour behind the badge: the whole picture's then.
-		pick = art.leading()
-		if hi, lo := pick.maxMin(); hi-lo < .05 {
-			grey := pick.luma()
-			pick = rgbf{grey, grey, grey}
+	case hi < .06 || hi > .5 && (hi-lo)/hi < .13 && (hi-lo)/hi > .04:
+		// Black, or a pale wash: the art's colour is elsewhere. Without any the
+		// badge is white on black, and stays as pale as the wash.
+		if first, _ := art.pair(0, 1); first != neutralArt {
+			pick = first
+		} else if hi < .06 {
+			pick = rgbf{1, 1, 1}
 		}
 	}
 	c, dark := badgeTone(pick, behind, saturation)

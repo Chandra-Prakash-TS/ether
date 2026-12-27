@@ -663,6 +663,7 @@ func mapPostersPlusDesign(params map[string]string) postersPlusImport {
 		} else {
 			d.LogoSize = "medium"
 			m.row("Textless artwork with title logo", "ready", "")
+			m.row("The typed title where there is no logo", "adjusted", "font") // theirs changes with the genre
 			anchor := "center"
 			if m.flag("logo_bottom_anchor", "false") {
 				anchor = "bottom"

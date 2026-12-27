@@ -805,7 +805,7 @@ func (s *Service) loadClearlogo(ctx context.Context, t *core.Title, lang string,
 		return nil
 	}
 	size := 500
-	if width > 1000 {
+	if width >= 1000 {
 		size = 1280
 	}
 	failed := false

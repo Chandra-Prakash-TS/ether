@@ -255,6 +255,7 @@ type decodeProbeCache struct {
 	nonblocking          bool
 	analysis             func(context.Context) (context.Context, func() bool)
 	observed             map[decodeKey]decodeObservation
+	unfinished           map[decodeKey]decodeProbeFunc // checks to make again
 	skipStored           map[decodeKey]bool
 	queue                []decodeKey
 	running              bool
@@ -516,6 +517,17 @@ func (c *decodeProbeCache) checkObserved() {
 	}
 }
 
+// observeUnfinishedLocked asks again for the checks that did not come to an end, once
+// their pause is over. The next film may be a long time away.
+func (c *decodeProbeCache) observeUnfinishedLocked() {
+	for k, probe := range c.unfinished {
+		if !c.now().Before(c.retries[k].at) {
+			delete(c.unfinished, k)
+			c.observeLocked(k, probe, true)
+		}
+	}
+}
+
 func (c *decodeProbeCache) observeLocked(key decodeKey, probe decodeProbeFunc, force bool) {
 	if _, known := c.results[key]; !known && len(c.results) >= maxDecodeVerdicts {
 		return
@@ -747,6 +759,12 @@ func (c *decodeProbeCache) work() {
 				c.retries[k] = retry
 			}
 			c.logResult(k, ok, reason)
+			if c.nonblocking && !ok && capabilityMethod(reason) == unfinishedTone {
+				if c.unfinished == nil {
+					c.unfinished = make(map[decodeKey]decodeProbeFunc)
+				}
+				c.unfinished[k] = probe
+			}
 		}
 		close(c.pending[k])
 		delete(c.pending, k)

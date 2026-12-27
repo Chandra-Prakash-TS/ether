@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
@@ -294,6 +295,101 @@ func TestQSVToneMapLazyValidationFallbackAndPersistence(t *testing.T) {
 			t.Fatalf("toneMapPaths unexpectedly included qsv: %v", toneMapPaths(f, hw))
 		}
 	})
+}
+
+// vpp_qsv leaves the picture HDR on an old driver and reports no error. A film takes it
+// only after a check has seen its colours; until then a way that would say so, or the
+// processor for this one step.
+func TestQSVTakesNoSilentWayBeforeACheck(t *testing.T) {
+	info := mustParse(t, "mkv_hevc_hdr10.json")
+	opts := allow()
+	opts.MaxHeight = 720
+	hw := core.HWAccel{Name: AccelQSV, Encoders: []string{"h264_qsv"}}
+	all := []string{"vpp_qsv", "hwdownload", "hwupload", "scale_d3d11", "tonemap_d3d11", "tonemap_opencl"}
+	for name, tc := range map[string]struct {
+		without []string
+		ok      bool
+		reason  string // of the check
+		want    qsvToneMapMethod
+	}{
+		"not checked":                    {want: qsvToneMapOpenCLUpload},
+		"not checked, no OpenCL":         {without: []string{"tonemap_opencl"}, want: qsvToneMapD3D11},
+		"not checked, only vpp":          {without: []string{"tonemap_opencl", "tonemap_d3d11"}},
+		"the check ran out of time":      {reason: unfinishedTone + ": vpp: unexpected output colour; opencl-upload: killed", want: qsvToneMapOpenCLUpload},
+		"out of time, only vpp":          {without: []string{"tonemap_opencl", "tonemap_d3d11"}, reason: unfinishedTone},
+		"the check saw vpp convert":      {ok: true, reason: "vpp: synthetic 10-bit PQ -> 8-bit SDR BT.709 probe passed", want: qsvToneMapVPP},
+		"the check saw that nothing did": {reason: noToneMethod + ": vpp: unexpected output colour"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newQSVToneMapCache(nil, "", "", "", nil)
+			c.cancel()
+			t.Cleanup(c.close)
+			c.nonblocking = true
+			f := qsvHDRTestFeatures(c)
+			f.goos = "windows"
+			f.hwaccels = map[string]bool{"qsv": true, "d3d11va": true, "opencl": true}
+			for _, filter := range all {
+				f.filters[filter] = !slices.Contains(tc.without, filter)
+			}
+			if tc.reason != "" {
+				k, _ := sourceQSVToneMapKey(hw, f)
+				for _, k.height = range []int{1080, 2160} {
+					c.results[k.capabilityKey()], c.reasons[k.capabilityKey()] = tc.ok, tc.reason
+					c.retries[k.capabilityKey()] = capabilityRetry{at: time.Now().Add(time.Hour)}
+				}
+			}
+			s := baseSpec(info, Decide(info, plexWeb, opts, Policy{}))
+			s.Accel, s.Features = hw, f
+			if got := qsvToneMethodAt(f, hw, false, 2160); got != tc.want {
+				t.Fatalf("the HDR is taken out by %q, want %q", got, tc.want)
+			}
+			args := strings.Join(buildArgs(s), " ")
+			if !strings.Contains(args, "-c:v h264_qsv") || strings.Contains(args, "tonemap=1") != (tc.want == qsvToneMapVPP) ||
+				strings.Contains(args, "tonemapx=") != (tc.want == qsvToneMapNone) {
+				t.Fatalf("wrong command for %q: %s", tc.want, args)
+			}
+			if tc.want == qsvToneMapNone && !strings.Contains(args, "-hwaccel qsv") {
+				t.Fatalf("only the tone mapping goes to the processor: %s", args)
+			}
+		})
+	}
+}
+
+// A check that ran out of time beside a film is made again when nobody watches, not
+// only when the next HDR film starts.
+func TestAnUnfinishedToneCheckIsMadeAgain(t *testing.T) {
+	c := newDecodeProbeCache(nil, "", "", t.TempDir(), nil)
+	defer c.close()
+	c.nonblocking = true
+	now := time.Now()
+	c.now = func() time.Time { return now }
+	st := &hardwareState{feat: features{decode: c}}
+	key := decodeKey{operation: "hdr-to-sdr", accel: AccelQSV}
+	attempts := 0
+	c.mu.Lock()
+	c.observeLocked(key, func(context.Context) (bool, string) {
+		if attempts++; attempts == 1 {
+			return false, unfinishedTone + ": opencl-upload: context deadline exceeded"
+		}
+		return true, "opencl-upload: sample passed"
+	}, false)
+	c.mu.Unlock()
+	c.checkObserved()
+	c.wg.Wait()
+	if hasObservedHardwareFormats(st) {
+		t.Fatal("it is made again without a pause")
+	}
+	c.mu.Lock()
+	now = c.retries[key].at
+	c.mu.Unlock()
+	if !hasObservedHardwareFormats(st) {
+		t.Fatal("it is not made again")
+	}
+	c.checkObserved()
+	c.wg.Wait()
+	if !c.results[key] || hasObservedHardwareFormats(st) {
+		t.Fatalf("the second check: %v %q", c.results[key], c.reasons[key])
+	}
 }
 
 func TestQSVHDRPreservingDownscaleAndHEVCProbe(t *testing.T) {

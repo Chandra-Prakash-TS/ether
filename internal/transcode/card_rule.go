@@ -16,7 +16,9 @@ import (
 //
 // What a card can't do at all is no failure: a format that its driver has no
 // decoder for (driverHasNoDecoder), a missing encoder or filter, one chip that
-// hangs the machine (main10Unsafe), and the owner's number of streams.
+// hangs the machine (main10Unsafe), and the owner's number of streams. And a way
+// that can give a wrong picture without an error is only taken after a check has
+// seen its picture (qsvToneMapKey.unchecked).
 
 const toneStepFallback = "hardware tone mapping failed; the processor does this step"
 

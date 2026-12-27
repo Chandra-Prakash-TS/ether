@@ -74,6 +74,10 @@ func (d hwDetector) probeVAAPIDeinterlace(ctx context.Context, device string) bo
 // out failed on this card.
 const noToneMethod = "no way on this card"
 
+// unfinishedTone begins the result of a check that ran out of time or found the card
+// in use. It says nothing about the card and is made again when nobody watches.
+const unfinishedTone = "the check did not come to an end"
+
 type vaapiToneMethod string
 
 const (
@@ -349,6 +353,8 @@ func newVAAPIToneMapper(cache *decodeProbeCache, d hwDetector, f features, hw co
 		}
 		// Which way this card takes is not known yet. Try the likely one: a
 		// stream whose card refuses it gets this one step from the processor.
+		// Each of them ends with an error where it can't convert: tonemap_vaapi
+		// asks the driver first (see qsvToneMapKey.unchecked for one that doesn't).
 		likely := candidates[0]
 		if i := slices.IndexFunc(candidates, func(m vaapiToneMethod) bool { return m != vaapiToneVPP }); i > 0 && f.drmGraphics(hw).Vendor == "amd" {
 			likely = candidates[i] // Mesa has no HDR in its video processing
@@ -412,8 +418,6 @@ func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffpro
 		return "", "no folder for the check"
 	}
 	defer os.RemoveAll(tmp)
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
 	sample, out := filepath.Join(tmp, "hdr.mkv"), filepath.Join(tmp, "sdr.mkv")
 	inputW, inputH, outputW, outputH, fps := 320, 240, 160, 120, 30.0
 	if key.probeHeight != 0 {
@@ -451,22 +455,25 @@ func probeVAAPIToneMap(ctx context.Context, d hwDetector, hw core.HWAccel, ffpro
 		args = append(args, "-y", out)
 		if err := d.testRun(ctx, args); err != nil {
 			if errors.Is(err, errCalibrationDeferred) {
-				return "", "the card was in use"
+				return "", unfinishedTone + ": the card was in use"
 			}
 			inconclusive = inconclusive || ctx.Err() != nil || passingTrouble(err.Error())
 			d.log.Debug("VAAPI HDR probe failed", "device", hw.Device, "method", method, "err", err)
 			continue
 		}
 		var stdout bytes.Buffer
-		err := d.runner.Run(ctx, Command{Path: ffprobe, Args: []string{"-v", "error", "-select_streams", "v:0",
+		look, cancel := context.WithTimeout(ctx, hardwareTestLimit(ctx, 8*time.Second))
+		err := d.runner.Run(look, Command{Path: ffprobe, Args: []string{"-v", "error", "-select_streams", "v:0",
 			"-show_entries", "stream=pix_fmt,color_range,color_space,color_transfer,color_primaries", "-of", "csv=p=0", out}, Stdout: &stdout})
+		inconclusive = inconclusive || look.Err() != nil
+		cancel()
 		if err == nil && strings.HasPrefix(strings.TrimSpace(stdout.String())+",", wantPixel+",tv,bt709,bt709,bt709,") {
 			d.log.Debug("VAAPI HDR probe passed", "device", hw.Device, "method", method, "source", key.source, "encoder", key.encoder, "tenBit", key.tenBit)
 			return method, ""
 		}
 	}
 	if inconclusive || ctx.Err() != nil {
-		return "", "the check did not come to an end"
+		return "", unfinishedTone
 	}
 	return "", noToneMethod + ": synthetic HDR to SDR encode or BT.709 output validation failed"
 }

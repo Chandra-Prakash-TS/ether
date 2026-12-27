@@ -241,7 +241,20 @@ func (c *qsvToneMapCache) methodAt(hw core.HWAccel, f features, wait bool, heigh
 	case capabilityMethod(reason) == noToneMethod:
 		return qsvToneMapNone
 	}
-	return k.candidates()[0] // not known yet: see newVAAPIToneMapper
+	return k.unchecked()
+}
+
+// unchecked is the way to take while nothing is known about this card: the first
+// one that ends with an error where it can't convert. vpp_qsv says nothing where the
+// driver is too old for it, and the picture stays HDR. So a check has to have seen
+// its colours; until then the processor does this one step.
+func (k qsvToneMapKey) unchecked() qsvToneMapMethod {
+	for _, method := range k.candidates() {
+		if method != qsvToneMapVPP {
+			return method
+		}
+	}
+	return qsvToneMapNone
 }
 
 // candidates are the ways to try, the best one first. A key has at least one.
@@ -279,10 +292,12 @@ func (c *qsvToneMapCache) probe(ctx context.Context, k qsvToneMapKey) (qsvToneMa
 	}
 	defer os.RemoveAll(dir)
 
-	ctx, cancel := context.WithTimeout(ctx, qsvToneMapProbeTimeout)
-	defer cancel()
-
+	// Each step has its own limit: on a slow or busy card the first ones would
+	// otherwise leave no time for the last.
+	unfinished := false
 	runFFmpeg := func(args []string) (string, bool) {
+		ctx, cancel := context.WithTimeout(ctx, hardwareTestLimit(ctx, qsvToneMapProbeTimeout))
+		defer cancel()
 		var stderr bytes.Buffer
 		err := c.runner.Run(ctx, Command{
 			Path:       c.ffmpeg,
@@ -295,6 +310,7 @@ func (c *qsvToneMapCache) probe(ctx context.Context, k qsvToneMapKey) (qsvToneMa
 			detail = detail[len(detail)-400:]
 		}
 		if err != nil {
+			unfinished = unfinished || ctx.Err() != nil || passingTrouble(detail)
 			if detail == "" {
 				detail = err.Error()
 			}
@@ -337,6 +353,9 @@ func (c *qsvToneMapCache) probe(ctx context.Context, k qsvToneMapKey) (qsvToneMa
 	}
 	sampleArgs = append(sampleArgs, "-y", sample)
 	if detail, ok := runFFmpeg(sampleArgs); !ok {
+		if unfinished {
+			return qsvToneMapNone, unfinishedTone + ": " + detail
+		}
 		return qsvToneMapNone, "synthetic PQ sample encode failed: " + detail
 	}
 
@@ -368,7 +387,8 @@ func (c *qsvToneMapCache) probe(ctx context.Context, k qsvToneMapKey) (qsvToneMa
 			failures = append(failures, string(candidate)+": "+detail)
 			continue
 		}
-		if reason, valid := c.verifySDROutput(ctx, outPath); !valid {
+		reason, valid := c.verifySDROutput(ctx, outPath)
+		if !valid {
 			failures = append(failures, string(candidate)+": "+reason)
 			continue
 		}
@@ -382,13 +402,15 @@ func (c *qsvToneMapCache) probe(ctx context.Context, k qsvToneMapKey) (qsvToneMa
 		return qsvToneMapNone, "no QSV hardware tone-map filters in FFmpeg build"
 	}
 	said := strings.Join(failures, "; ")
-	if ctx.Err() != nil || passingTrouble(said) {
-		return qsvToneMapNone, "the check did not come to an end: " + said
+	if unfinished || ctx.Err() != nil || passingTrouble(said) {
+		return qsvToneMapNone, unfinishedTone + ": " + said
 	}
 	return qsvToneMapNone, noToneMethod + ": " + said
 }
 
 func (c *qsvToneMapCache) verifySDROutput(ctx context.Context, outPath string) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, hardwareTestLimit(ctx, qsvToneMapProbeTimeout))
+	defer cancel()
 	var stdout bytes.Buffer
 	err := c.runner.Run(ctx, Command{
 		Path:       c.ffprobe,

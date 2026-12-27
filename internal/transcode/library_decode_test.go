@@ -55,9 +55,17 @@ func TestCardConvertsHDROfAChannelsFilm(t *testing.T) {
 	f := features{filters: map[string]bool{"tonemap_vaapi": true, "tonemap_cuda": true}, vaapiToneMap: func(vaapiToneKey) vaapiToneMethod { return way }}
 	film := &core.StreamInfo{Type: "video", Codec: "hevc", Width: 3840, Height: 2160, BitDepth: 10, ColorTransfer: "smpte2084"}
 	for _, way = range []vaapiToneMethod{vaapiToneVPP, vaapiToneOpenCL, ""} {
-		_, ok := gpuLibraryTone(f, AccelVAAPI, []string{"scale_vaapi=w=1:h=1:format=p010le"}, vaapiLibraryTone(f, AccelVAAPI, film))
+		_, ok := gpuLibraryTone(f, AccelVAAPI, []string{"scale_vaapi=w=1:h=1:format=p010le"}, cardProcessingTone(f, core.HWAccel{Name: AccelVAAPI}, AccelVAAPI, film))
 		if ok != (way == vaapiToneVPP) {
 			t.Fatalf("the card's way is %q, and its video processing converts HDR: %v", way, ok)
+		}
+	}
+	intel := core.HWAccel{Name: AccelQSV, Encoders: []string{"h264_qsv"}}
+	for _, way := range []qsvToneMapMethod{qsvToneMapVPP, qsvToneMapOpenCL, qsvToneMapNone} {
+		filters, ok := gpuLibraryTone(f, AccelQSV, []string{"vpp_qsv=w=1:h=1:format=p010le"},
+			cardProcessingTone(qsvHDRTestFeatures(staticQSVToneMapper{m: way}), intel, AccelQSV, film))
+		if ok != (way == qsvToneMapVPP) || strings.Contains(filters[0], "tonemap=1") != ok {
+			t.Fatalf("Quick Sync's way is %q, and its video processing converts HDR: %v %v", way, ok, filters)
 		}
 	}
 	if _, ok := gpuLibraryTone(f, "cuda", []string{"scale_cuda=w=1:h=1:format=p010le"}, false); !ok {

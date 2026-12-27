@@ -717,6 +717,7 @@ func hasObservedHardwareFormats(st *hardwareState) bool {
 	for _, device := range st.devices() {
 		if c, ok := device.feat.decode.(*decodeProbeCache); ok {
 			c.mu.Lock()
+			c.observeUnfinishedLocked()
 			pending := len(c.observed) != 0
 			c.mu.Unlock()
 			if pending {

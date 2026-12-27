@@ -405,8 +405,6 @@ type Manager struct {
 	qsvModeMu     sync.Mutex
 	qsvModeFailed map[qsvModeFailure]bool
 
-	liveDecodeSpeeds liveDecodeSpeeds
-
 	// subtitleSlotsCh bounds concurrent StreamSubtitle readers.
 	subtitleSlotsCh    chan struct{}
 	pgsIndexes         pgsIndexCache

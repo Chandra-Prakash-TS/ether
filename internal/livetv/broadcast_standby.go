@@ -121,12 +121,9 @@ func (d *standbyDecoder) StarvingErrors() (time.Duration, bool) {
 
 func (d *standbyDecoder) PictureAway() time.Duration { return pictureAway(d.sb.decoder) }
 
-func (d *standbyDecoder) RetrySlowLiveVideo() (bool, bool) {
+func (d *standbyDecoder) RetrySlowLiveVideo() bool {
 	source, ok := d.sb.decoder.(slowLiveVideoRetrier)
-	if !ok {
-		return false, false
-	}
-	return source.RetrySlowLiveVideo()
+	return ok && source.RetrySlowLiveVideo()
 }
 
 func (d *standbyDecoder) Diagnostics() string {

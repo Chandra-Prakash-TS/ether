@@ -18,8 +18,6 @@ const (
 	onDemandSteadyCores  = 2.0
 	onDemandBurst        = 30 * time.Second // fills its buffer at full speed first
 	parkedDecoderAfter   = 2 * time.Second
-	aloneFor             = 10 * time.Second // longer than Live TV times a decoder
-	switchOverlap        = 3 * time.Second  // a channel that is left may run on so long beside the next
 )
 
 // unmeasuredCost discounts the model until this server is measured: the model
@@ -57,14 +55,11 @@ type channelLedger struct {
 	grants   map[*ChannelGrant]struct{}
 	decoders map[*decoderCharge]struct{}
 	onDemand map[*onDemandCharge]struct{}
-	cards    int       // commands outside Live TV that use a graphics card
-	ended    time.Time // when other work was last seen to end
 }
 
 type decoderCharge struct {
 	cores    float64
 	lastTake time.Time // when a picture was last taken, or the decoder started
-	started  time.Time
 }
 
 type onDemandCharge struct {
@@ -144,7 +139,7 @@ func (l *channelLedger) relieve() {
 func (l *channelLedger) addDecoder(f RawFormat) *decoderCharge {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	d := &decoderCharge{cores: l.cost() * channelInputCores * channelScale(f.Height, f.FPSNum, f.FPSDen), lastTake: l.now(), started: l.now()}
+	d := &decoderCharge{cores: l.cost() * channelInputCores * channelScale(f.Height, f.FPSNum, f.FPSDen), lastTake: l.now()}
 	l.decoders[d] = struct{}{}
 	l.relieveLocked()
 	return d
@@ -156,48 +151,9 @@ func (l *channelLedger) decoderTook(d *decoderCharge) {
 	l.mu.Unlock()
 }
 
-// alone reports that one channel's input is all that was converted lately.
-func (l *channelLedger) alone() bool {
-	if l == nil {
-		return false
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	now := l.now()
-	if len(l.onDemand) > 0 || l.cards > 0 || !l.ended.IsZero() && now.Sub(l.ended) < aloneFor {
-		return false
-	}
-	running := 0
-	for d := range l.decoders {
-		if now.Sub(d.lastTake) < aloneFor {
-			running++
-		}
-	}
-	return running <= 1
-}
-
-// addCard counts a command outside Live TV that uses a graphics card.
-func (l *channelLedger) addCard() func() {
-	l.mu.Lock()
-	l.cards++
-	l.mu.Unlock()
-	return sync.OnceFunc(func() {
-		l.mu.Lock()
-		l.cards--
-		l.ended = l.now()
-		l.mu.Unlock()
-	})
-}
-
 func (l *channelLedger) removeDecoder(d *decoderCharge) {
 	l.mu.Lock()
 	delete(l.decoders, d)
-	now := l.now()
-	for other := range l.decoders {
-		if now.Sub(d.lastTake) < aloneFor && now.Sub(other.started) > switchOverlap {
-			l.ended = now
-		}
-	}
 	l.mu.Unlock()
 }
 
@@ -215,7 +171,6 @@ func (l *channelLedger) addOnDemand(c Command, threads int) func() {
 	return sync.OnceFunc(func() {
 		l.mu.Lock()
 		delete(l.onDemand, o)
-		l.ended = l.now()
 		l.mu.Unlock()
 	})
 }

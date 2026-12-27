@@ -105,7 +105,7 @@ func (d *providerBroadcastDecoder) awayLeave() time.Duration {
 }
 
 type slowLiveVideoRetrier interface {
-	RetrySlowLiveVideo() (requested, hardwareTrial bool)
+	RetrySlowLiveVideo() bool // asks for another decoder
 }
 
 // pull is the next picture of the current decoder, splicing a live-edge
@@ -131,13 +131,13 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 		if !failed && d.cand == nil {
 			if epoch := d.slowVideo.Swap(0); epoch == d.decodeEpoch.Load()+1 {
 				if source, ok := d.cur.dec.(slowLiveVideoRetrier); ok {
-					d.slowPending, d.hardwareTrial = source.RetrySlowLiveVideo()
+					d.slowPending = source.RetrySlowLiveVideo()
 				}
 			}
 			if d.slowPending && (d.slowAttempts == 0 || time.Since(d.lastCandidate) >= spliceRetryAfter) {
 				d.lastCandidate = time.Now()
 				d.slowAttempts++
-				d.slowPending = !d.hardwareTrial && d.slowAttempts < 2
+				d.slowPending = d.slowAttempts < 2
 				open := d.reopen
 				if d.reopenSlow != nil {
 					open = func() (transcode.Decoder, error) { return d.reopenSlow(d.lastDecodedPTS) }
@@ -260,9 +260,6 @@ func (d *providerBroadcastDecoder) switchPump(failed bool, starved time.Duration
 	reason := "stream change"
 	if d.cand.forSlowVideo && !failed {
 		reason = "decoder could not keep up with live video"
-		if d.hardwareTrial {
-			reason = "CPU could not keep up with live video"
-		}
 	}
 	if failed && d.pictureBack {
 		reason = "the picture was away"

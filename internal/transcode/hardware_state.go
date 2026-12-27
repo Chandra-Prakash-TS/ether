@@ -36,9 +36,9 @@ type hardwareState struct {
 	// unsettled marks a result that is good for work now but is detected again
 	// at the next start: no graphics card found, the configured one missing, or
 	// a test that ended without an answer.
-	unsettled         bool
-	alternatives      []*hardwareState
-	liveSpeedIdentity *hardwareState // shared by copies retaining this device snapshot
+	unsettled    bool
+	alternatives []*hardwareState
+	original     *hardwareState // shared by copies retaining this device snapshot
 }
 
 var emptyHardwareState = &hardwareState{
@@ -599,7 +599,7 @@ func (m *Manager) hardwareChecksIdle() bool {
 
 func (m *Manager) currentHardwareContains(st *hardwareState) bool {
 	return slices.ContainsFunc(m.currentHardware().devices(), func(device *hardwareState) bool {
-		return device == st || st.liveSpeedIdentity != nil && device.liveSpeedIdentity == st.liveSpeedIdentity
+		return device == st || st.original != nil && device.original == st.original
 	})
 }
 
@@ -1027,7 +1027,7 @@ func (m *Manager) makeHardwareState(ctx context.Context, detector hwDetector, ff
 		hw:      hw,
 		feat:    feat,
 	}
-	st.liveSpeedIdentity = st
+	st.original = st
 	if decode != nil && decode.nonblocking {
 		until, limited := ctx.Value(quietUntilKey{}).(time.Time)
 		decode.analysis = func(ctx context.Context) (context.Context, func() bool) {
@@ -1064,8 +1064,5 @@ func (m *Manager) loadHardwareMeasurements(ctx context.Context, st *hardwareStat
 		} else {
 			decode.loadStoredHardwareVerdicts(ctx, st.hw)
 		}
-	}
-	if err := m.liveDecodeSpeeds.load(ctx, st, decode); err != nil && ctx.Err() == nil {
-		m.log.Warn("Live video decoder speeds could not be loaded", "err", err)
 	}
 }

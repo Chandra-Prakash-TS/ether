@@ -633,10 +633,6 @@ func (r hardwareRunner) startUsing(ctx context.Context, c Command, start func(Co
 			return &processorProcess{Process: p, count: count}, err
 		}
 	}
-	if res != nil && r.channels != nil && !c.channelWork {
-		free, uncount := release, r.channels.addCard()
-		release = func() { uncount(); free() }
-	}
 	p, err := start(c)
 	if res == nil {
 		return p, err
@@ -678,9 +674,6 @@ func (r hardwareRunner) Run(ctx context.Context, c Command) (err error) {
 		return err
 	}
 	defer res.release()
-	if res != nil && r.channels != nil {
-		defer r.channels.addCard()()
-	}
 	return r.runReserved(ctx, c, res)
 }
 

@@ -16,7 +16,7 @@ func TestSlowStretchLeavesTheChannelOnTheCard(t *testing.T) {
 	d := &liveHardwareDecoder{manager: &Manager{}, request: DecoderRequest{LiveDecode: state}}
 	for _, dec := range []*continuousDecoder{{}, {hardwareFault: make(chan struct{})}} {
 		d.current.Store(dec)
-		if requested, trial := d.RetrySlowLiveVideo(); requested || trial || state.FallbackReason() != "" {
+		if d.RetrySlowLiveVideo() || state.FallbackReason() != "" {
 			t.Fatal("a slow decoder asked for another one")
 		}
 	}

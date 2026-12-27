@@ -34,8 +34,8 @@ func (d *rateLiveDecoder) Next(ctx context.Context) (transcode.RawFrame, error) 
 	return frame, err
 }
 
-func (d *rateLiveDecoder) RetrySlowLiveVideo() (bool, bool) {
-	return d.requestCPU != nil && d.requestCPU(), false
+func (d *rateLiveDecoder) RetrySlowLiveVideo() bool {
+	return d.requestCPU != nil && d.requestCPU()
 }
 
 func TestSteadyBroadcastKeepsCadenceThroughOneSlowHardwareSwap(t *testing.T) {

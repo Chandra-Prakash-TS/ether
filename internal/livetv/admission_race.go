@@ -352,12 +352,9 @@ func (d *admissionDecoder) StarvingErrors() (time.Duration, bool) {
 
 func (d *admissionDecoder) PictureAway() time.Duration { return pictureAway(d.Decoder) }
 
-func (d *admissionDecoder) RetrySlowLiveVideo() (bool, bool) {
+func (d *admissionDecoder) RetrySlowLiveVideo() bool {
 	source, ok := d.Decoder.(slowLiveVideoRetrier)
-	if !ok {
-		return false, false
-	}
-	return source.RetrySlowLiveVideo()
+	return ok && source.RetrySlowLiveVideo()
 }
 
 func (d *admissionDecoder) Diagnostics() string {

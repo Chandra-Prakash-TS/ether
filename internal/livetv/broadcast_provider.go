@@ -1038,7 +1038,6 @@ type providerBroadcastDecoder struct {
 	changePictures int64         // accepted pictures at the previous distinct change
 	slowVideo      atomic.Uint64 // decode epoch + 1, or zero when idle
 	slowPending    bool
-	hardwareTrial  bool
 	decodeEpoch    atomic.Uint64
 	slowAttempts   int
 	lastDecodedPTS time.Duration

@@ -106,7 +106,7 @@ strip any client-supplied console header.
 
 - Viewer portal and shared assets: exact `/ether/me`, `/ether/api/me`,
   `/ether/api/bootstrap` and `/ether/favicon.svg`, plus prefixes
-  `/ether/api/me/` and `/ether/assets/`.
+  `/ether/me/`, `/ether/api/me/` and `/ether/assets/`.
 - MCP and OAuth: exact `/ether/mcp`, `/ether/oauth/register`,
   `/ether/oauth/token`, `/.well-known/oauth-protected-resource`,
   `/.well-known/oauth-protected-resource/ether/mcp` and
@@ -183,7 +183,7 @@ spec:
   routes:
     - match: >-
         Host(`ether.example.com`) &&
-        (Path(`/ether/me`) || Path(`/ether/api/me`) || PathPrefix(`/ether/api/me/`) ||
+        (Path(`/ether/me`) || PathPrefix(`/ether/me/`) || Path(`/ether/api/me`) || PathPrefix(`/ether/api/me/`) ||
         Path(`/ether/api/bootstrap`) || Path(`/ether/favicon.svg`) || PathPrefix(`/ether/assets/`) ||
         PathPrefix(`/ether/v1/kind-media/`) ||
         Path(`/ether/mcp`) || Path(`/ether/oauth/register`) || Path(`/ether/oauth/token`) ||

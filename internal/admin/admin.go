@@ -723,6 +723,8 @@ func (h *Handler) routes() *route.Mux {
 	mux.HandleFunc("GET /api/me/season", h.handleMeSeason)
 	mux.HandleFunc("GET /api/me/season/prefs", h.handleMeSeasonPrefs)
 	mux.HandleFunc("GET /api/me/watch-together", h.handleMeWatchTogether)
+	mux.HandleFunc("GET /api/me/web-player", h.portalWebPlayer)
+	mux.HandleFunc("POST /api/me/web-player", h.portalWebPlayer)
 	mux.HandleFunc("PUT /api/me/season/prefs", h.handleMeSeasonPrefs)
 	api("GET /api/season", h.handleSeason)
 	mux.HandleFunc("GET /api/me/favorite-episode-alert", h.portalFavoriteEpisodeAlert)

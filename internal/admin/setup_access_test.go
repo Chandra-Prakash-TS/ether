@@ -117,6 +117,7 @@ func TestProxyConsoleAdmission(t *testing.T) {
 		{"portal apps tab", "/ether/me/apps", "10.12.0.10:80", "", 200},
 		{"portal account tab", "/ether/me/account", "10.12.0.10:80", "", 200},
 		{"portal help tab", "/ether/me/help", "10.12.0.10:80", "", 200},
+		{"portal account screen", "/ether/me/account/password", "10.12.0.10:80", "", 200},
 		{"unknown portal tab", "/ether/me/unknown", "10.12.0.10:80", "", 403},
 		{"portal API", "/ether/api/me", "10.12.0.10:80", "", 401},
 		{"portal API subtree", "/ether/api/me/devices", "10.12.0.10:80", "", 401},

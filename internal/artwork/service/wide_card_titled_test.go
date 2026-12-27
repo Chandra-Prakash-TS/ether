@@ -16,6 +16,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/overlays"
 	"github.com/braedonsaunders/ether/internal/tmdb"
 )
@@ -379,8 +380,9 @@ func (s studioWideOverlays) LandscapeCard(context.Context, *core.User, *core.Tit
 	return s.card, "image/jpeg", nil
 }
 
-// The owner's own design for wide cards is what apps get, and a design that
-// cannot be drawn leaves the plain card.
+// The owner's own design for wide cards is what rows of them get. A big picture
+// on top asks without the design's version and gets the plain card, as does a
+// design that cannot be drawn, which nothing may keep.
 func TestReadWideCardUsesTheStudioDesign(t *testing.T) {
 	ctx := context.Background()
 	key := core.MovieKey(713)
@@ -390,14 +392,23 @@ func TestReadWideCardUsesTheStudioDesign(t *testing.T) {
 	images := newFixtureRemoteCache(1<<20, &http.Client{Transport: imageTransport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"image/png"}}, Body: io.NopCloser(bytes.NewReader(clean))}, nil
 	})})
-	for name, card := range map[string][]byte{"drawn": []byte("studio card"), "failed": nil} {
+	for name, tc := range map[string]struct {
+		card []byte
+		hero bool
+	}{"drawn": {card: []byte("studio card")}, "failed": {}, "hero": {card: []byte("studio card"), hero: true}} {
+		card := tc.card
 		spy := &spyDiscoveryOverlays{delegate: overlays.New(nil, overlays.Options{CacheDir: t.TempDir()})}
 		source := Source{
 			Catalog:    catalog,
 			Visibility: experience.Visibility{Policy: &artworkPolicy{viewer: viewer}},
-			Discovery:  &frontend.DiscoveryFeatures{Overlays: studioWideOverlays{spy, card}},
-			Images:     images,
-			ImageURL:   func(path, size string) string { return "https://fixture.invalid/" + size + path },
+			Discovery: &frontend.DiscoveryFeatures{
+				Overlays: studioWideOverlays{spy, card},
+				SelectArtworkFn: func(_ context.Context, _ *core.User, t *core.Title, _ string) frontend.DiscoveryArtworkSelection {
+					return frontend.DiscoveryArtworkSelection{Title: t, WideCardVersion: "a1"}
+				},
+			},
+			Images:   images,
+			ImageURL: func(path, size string) string { return "https://fixture.invalid/" + size + path },
 		}
 		req := frontend.ArtworkRequest{Viewer: viewer, Item: key, Device: core.Device{Language: "en-US"}}
 		listed, _, err := source.List(ctx, req)
@@ -408,12 +419,20 @@ func TestReadWideCardUsesTheStudioDesign(t *testing.T) {
 		if i < 0 {
 			t.Fatal("no backdrop listed")
 		}
-		data, _, err := source.Read(ctx, req, frontend.WideCardArtwork(listed[i]), frontend.ArtworkTransform{})
+		if tc.hero {
+			listed[i].WideVersion = ""
+		}
+		read := kitimages.TrackCachePolicy(ctx)
+		data, _, err := source.Read(read, req, frontend.WideCardArtwork(listed[i]), frontend.ArtworkTransform{})
 		if err != nil {
 			t.Fatal(name, err)
 		}
-		if card != nil && !bytes.Equal(data, card) || card == nil && spy.wideCardCalls != 1 {
+		plain := card == nil || tc.hero
+		if !plain && !bytes.Equal(data, card) || plain && spy.wideCardCalls != 1 {
 			t.Fatalf("%s: got %d bytes, plain cards %d", name, len(data), spy.wideCardCalls)
+		}
+		if kitimages.NoStore(read) != (card == nil) {
+			t.Fatalf("%s: must not be kept = %v", name, kitimages.NoStore(read))
 		}
 	}
 }

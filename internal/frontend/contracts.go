@@ -757,6 +757,9 @@ type Image struct {
 	// ThumbHash is padded base64 of the cached source's standard ThumbHash;
 	// empty means the background computation has not completed.
 	ThumbHash string
+	// WideVersion, on a backdrop, is the version of the owner's design of the
+	// title's wide card. WideCardArtwork carries it to the image request.
+	WideVersion string
 }
 
 // SameImage compares stable authorization identity, excluding optional metadata.

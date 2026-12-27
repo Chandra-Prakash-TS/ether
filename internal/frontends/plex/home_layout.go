@@ -765,6 +765,9 @@ const (
 	wideShelfParam          = "etherWide"
 	cleanBackdropShelfParam = "etherClean"
 	wideCardImageParam      = "wideCard"
+	// wideDesignParam goes with wideCardImageParam: the version of the owner's
+	// design of the card. Without it the card is the plain one.
+	wideDesignParam = "wideDesign"
 )
 
 func (s *Server) wideCardOverlaysAvailable() bool {
@@ -772,7 +775,7 @@ func (s *Server) wideCardOverlaysAvailable() bool {
 	return d != nil && d.Overlays != nil
 }
 
-func appendWideCardParam(raw string) string {
+func appendWideCardParam(raw, design string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || !strings.HasPrefix(raw, "/library/metadata/") {
 		return raw
@@ -786,25 +789,29 @@ func appendWideCardParam(raw string) string {
 		return raw
 	}
 	q.Set(wideCardImageParam, "1")
+	if design != "" {
+		q.Set(wideDesignParam, design)
+	}
 	u.RawQuery = q.Encode()
 	return u.String()
 }
 
 // heroCardMetadata appends wideCard=1 to movie and show hero backdrop URLs
 // (Art and Image[type="background"]) while leaving portrait poster fields
-// (Thumb and Image[type="coverPoster"]) intact.
+// (Thumb and Image[type="coverPoster"]) intact. The owner's design is for
+// cards in rows; the big picture has only the title on it.
 func heroCardMetadata(items []model.Metadata) {
 	for i := range items {
 		m := &items[i]
 		if m.Type != "movie" && m.Type != "show" {
 			continue
 		}
-		m.Art = appendWideCardParam(m.Art)
+		m.Art = appendWideCardParam(m.Art, "")
 		if len(m.Image) > 0 {
 			images := slices.Clone(m.Image)
 			for j := range images {
 				if images[j].Type == "background" {
-					images[j].URL = appendWideCardParam(images[j].URL)
+					images[j].URL = appendWideCardParam(images[j].URL, "")
 				}
 			}
 			m.Image = images
@@ -820,14 +827,14 @@ func wideCardMetadata(items []model.Metadata) {
 		if m.Type != "movie" && m.Type != "show" {
 			continue
 		}
-		m.Thumb = appendWideCardParam(m.Thumb)
-		m.Art = appendWideCardParam(m.Art)
+		m.Thumb = appendWideCardParam(m.Thumb, m.WideCardVersion)
+		m.Art = appendWideCardParam(m.Art, m.WideCardVersion)
 		if len(m.Image) > 0 {
 			images := slices.Clone(m.Image)
 			for j := range images {
 				switch images[j].Type {
 				case "coverPoster", "background", "coverArt":
-					images[j].URL = appendWideCardParam(images[j].URL)
+					images[j].URL = appendWideCardParam(images[j].URL, m.WideCardVersion)
 				}
 			}
 			m.Image = images

@@ -893,9 +893,24 @@ func (s *Service) Version(ctx context.Context, u *core.User, t *core.Title, lang
 // VersionWithReleaseLabel shares the evaluated frame with row metadata.
 func (s *Service) VersionWithReleaseLabel(ctx context.Context, u *core.User, t *core.Title, lang string) (string, string) {
 	cfg, _ := s.resolvedSettings(ctx)
+	return s.artworkVersion(ctx, u, t, cfg, lang)
+}
+
+// WideCardVersion identifies the saved design's picture of the title's wide
+// card. It is empty when the design has none.
+func (s *Service) WideCardVersion(ctx context.Context, u *core.User, t *core.Title, lang string) string {
+	cfg, err := s.resolvedSettings(ctx)
+	if err != nil || !cfg.hasWideCard(t) {
+		return ""
+	}
+	version, _ := s.artworkVersion(ctx, u, t, cfg.forLandscape(), lang)
+	return version
+}
+
+func (s *Service) artworkVersion(ctx context.Context, u *core.User, t *core.Title, cfg Settings, lang string) (string, string) {
 	ctx = context.WithValue(ctx, previewSettingsKey{}, cfg)
 	p, b := s.Paths(ctx, u, t, lang)
-	ownerStamp := s.OwnerArtworkVersion(ctx, t, studioArtworkKind(t, false))
+	ownerStamp := s.OwnerArtworkVersion(ctx, t, studioArtworkKind(t, cfg.landscapeTarget))
 	if t.Type == core.TypeEpisode && !cfg.BadgesOnEpisodes() {
 		raw, _ := json.Marshal([]string{s.stillPath(ctx, t), b, clearlogoPath(t), ownerStamp})
 		hash := sha256.Sum256(raw)
@@ -929,9 +944,8 @@ func (s *Service) VersionWithReleaseLabel(ctx context.Context, u *core.User, t *
 		if len(plan.Elements.ratingIcons) > 0 {
 			parts = append(parts, plan.Elements.ratingIcons)
 		}
-		if cfg.hasWideCard(t) {
-			// The version also stands for the title's wide card.
-			parts = append(parts, s.presentation(versionCtx, u, t, cfg.forLandscape(), lang).Elements, wideLookRendererVersion)
+		if cfg.usesLandscapeLook() {
+			parts = append(parts, wideLookRendererVersion)
 		}
 	} else if len(plan.Elements.ratingIcons) > 0 {
 		parts = append(parts, plan.legacyMarks())
@@ -1501,6 +1515,10 @@ func (s *Service) LandscapeCard(ctx context.Context, u *core.User, t *core.Title
 		artworkIsTextless = false
 		if s.skipTitleLayers(ctx, t, ownerKind) {
 			cfg = withoutTitleLayers(cfg)
+		} else if wantStudio && evalCfg.usesLandscapeLook() && ownerKind == "backdrop" && !logoHidden && evalCfg.ArtworkMode == ArtworkModeTextless {
+			// A backdrop of the owner's own takes the title, as on the plain card.
+			artworkIsTextless = true
+			logoBytes = s.loadClearlogo(ctx, t, art.Logos, lang, width)
 		}
 	}
 	if err != nil && artworkIsTextless && fallbackPath != "" && fallbackPath != path {

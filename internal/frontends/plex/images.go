@@ -226,6 +226,9 @@ func (s *Server) serveItemImage(w http.ResponseWriter, r *http.Request, key fron
 		if s.serveWideCardArtwork(w, r, key, requestedWidth) {
 			return
 		}
+		if r.URL.Query().Has(wideDesignParam) {
+			kitimages.MarkNoStore(r.Context())
+		}
 	}
 	if element == "thumb" || element == "poster" {
 		switch key.Kind() {
@@ -893,7 +896,7 @@ func (s *Server) handlePhotoTranscode(w http.ResponseWriter, r *http.Request) {
 			if inner.Has("collection") || inner.Has("ranked") || inner.Has("collectionCard") || inner.Has("studio") || inner.Has(wideCardImageParam) {
 				r = r.Clone(r.Context())
 				q := r.URL.Query()
-				for _, name := range []string{"collection", "ranked", "rankshape", rankedStyleParam, "rv", "collectionCard", "studio", wideCardImageParam} {
+				for _, name := range []string{"collection", "ranked", "rankshape", rankedStyleParam, "rv", "collectionCard", "studio", wideCardImageParam, wideDesignParam} {
 					if v := inner.Get(name); v != "" {
 						q.Set(name, v)
 					}

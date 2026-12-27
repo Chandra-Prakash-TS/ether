@@ -208,6 +208,7 @@ func (s *Server) decorateDiscoveryMetadata(ctx context.Context, pr *Request, t, 
 			}
 		}
 	}
+	m.WideCardVersion = selected.WideCardVersion
 	if selected.BackdropVersion != "" {
 		m.Art = discoveryArtworkURL(t.Key, "backdrop", selected.BackdropVersion, pr.Language)
 		for i := range m.Image {

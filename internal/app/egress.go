@@ -141,8 +141,50 @@ func (a *App) detectEgress(ctx context.Context, wan interface {
 	return ip.String()
 }
 
-// runEgress refreshes this node's Default and enabled managed-route addresses
-// concurrently (clustered only).
+// probeEgressAddresses measures Default outbound egress once and, when at
+// least one managed service route is active, measures the shared managed proxy
+// once concurrently and assigns that result to every active route.
+func probeEgressAddresses(ctx context.Context, policy egress.Policy, detect func(context.Context, egress.Capability) string) (string, map[string]string) {
+	probes := egressProbeRoutes(policy)
+	routes := make(map[string]string, len(probes))
+	if len(probes) == 0 {
+		return detect(ctx, egress.CapDirect), routes
+	}
+	type result struct {
+		isDirect bool
+		ip       string
+	}
+	results := make(chan result, 2)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		results <- result{isDirect: true, ip: detect(ctx, egress.CapDirect)}
+	}()
+	go func() {
+		defer wg.Done()
+		results <- result{ip: detect(ctx, probes[0].capability)}
+	}()
+	wg.Wait()
+	close(results)
+	direct := ""
+	proxyIP := ""
+	for r := range results {
+		if r.isDirect {
+			direct = r.ip
+		} else {
+			proxyIP = r.ip
+		}
+	}
+	for _, r := range probes {
+		// Keep configured routes visible when the proxy probe fails.
+		routes[r.name] = proxyIP
+	}
+	return direct, routes
+}
+
+// runEgress refreshes this node's Default address and (at most once) the
+// shared managed proxy address concurrently (clustered only).
 func (a *App) runEgress(ctx context.Context) {
 	if !a.clustered() {
 		return
@@ -160,37 +202,10 @@ func (a *App) runEgress(ctx context.Context) {
 		gen := a.egress.generation()
 		dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		policy := egress.Current()
-		type result struct {
-			route string
-			ip    string
-		}
-		probes := egressProbeRoutes(policy)
-		results := make(chan result, len(probes)+1)
-		var wg sync.WaitGroup
-		probe := func(route string, capability egress.Capability) {
-			defer wg.Done()
+		direct, routes := probeEgressAddresses(dctx, policy, func(ctx context.Context, capability egress.Capability) string {
 			wan := remote.NewWANDetector(policy.ProbeClient(capability, 10*time.Second), log)
-			results <- result{route: route, ip: a.detectEgress(dctx, wan)}
-		}
-		wg.Add(len(probes) + 1)
-		go probe("default", egress.CapDirect)
-		for _, route := range probes {
-			go probe(route.name, route.capability)
-		}
-		go func() {
-			wg.Wait()
-			close(results)
-		}()
-		direct := ""
-		routes := make(map[string]string)
-		for result := range results {
-			if result.route == "default" {
-				direct = result.ip
-			} else {
-				// Keep configured routes visible when their probe fails.
-				routes[result.route] = result.ip
-			}
-		}
+			return a.detectEgress(ctx, wan)
+		})
 		cancel()
 		if ctx.Err() != nil {
 			return

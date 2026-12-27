@@ -3124,9 +3124,9 @@ export function createFakeServer(opts: FakeOptions = {}) {
           hardwareEncoderWorking: true,
           acceptRemoteTranscodes: false,
           weight: state.config.server.clusterWeight || 1,
-          egressIp: "203.0.113.7",
+          egressIp: "198.51.100.20",
           egressDirectIp: "203.0.113.7",
-          egressRoutes: { debrid: "198.51.100.20" },
+          egressRoutes: { livetv: "198.51.100.20", debrid: "198.51.100.20" },
           diagnostics: {
             sampledAt: nowIso,
             readyExisting: true,
@@ -3196,7 +3196,7 @@ export function createFakeServer(opts: FakeOptions = {}) {
           weight: 2,
           egressIp: "203.0.113.7",
           egressDirectIp: "203.0.113.7",
-          egressRoutes: { indexers: "198.51.100.20", livetv: "192.0.2.55", stremio: "" },
+          egressRoutes: {},
           diagnostics: {
             sampledAt: nowIso,
             readyExisting: true,

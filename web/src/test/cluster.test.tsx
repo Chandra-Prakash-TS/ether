@@ -7,10 +7,11 @@ import type { Descriptor } from "../lib/extend";
 
 const destinations = () =>
   destinationsFrom(consoleDescriptors.filter((d) => d.kind === "page") as Descriptor<PageMeta>[]);
-import type { ClusterControl, ClusterStatus } from "../lib/types";
+import type { ClusterControl, ClusterNode, ClusterStatus } from "../lib/types";
 import {
   CLUSTER_POLL_MS,
   clusterWarnings,
+  nodeEgressEntries,
   tokenState,
   transcodeLabel,
   managerURL,
@@ -223,16 +224,17 @@ describe("Server › Cluster", () => {
     expect(within(den).getByText(/VideoToolbox/)).toBeInTheDocument();
     expect(within(den).getByLabelText("den weight")).toHaveTextContent("1");
     expect(within(den).getByText("Default · 203.0.113.7")).toBeInTheDocument();
-    expect(within(den).getByText("Debrid · 198.51.100.20")).toBeInTheDocument();
+    expect(within(den).getByText("Live TV, Debrid · 198.51.100.20")).toBeInTheDocument();
 
     const attic = rowOf(nodes, "attic");
     expect(within(attic).queryByText("Leader")).toBeNull();
     expect(within(attic).getByLabelText("attic streams")).toHaveTextContent("2");
     expect(within(attic).getByLabelText("attic weight")).toHaveTextContent("2");
     expect(within(attic).getByText("Default · 203.0.113.7")).toBeInTheDocument();
-    expect(within(attic).getByText("Indexers · 198.51.100.20")).toBeInTheDocument();
-    expect(within(attic).getByText("Live TV · 192.0.2.55")).toBeInTheDocument();
-    expect(within(attic).getByText("Stremio · Unknown")).toBeInTheDocument();
+    expect(within(attic).queryByText(/Live TV/)).toBeNull();
+    expect(within(attic).queryByText(/Debrid/)).toBeNull();
+    expect(within(attic).queryByText(/Indexers/)).toBeNull();
+    expect(within(attic).queryByText(/Stremio/)).toBeNull();
     expect(within(attic).getByRole("link", { name: "attic" })).toBeInTheDocument();
 
     const garage = rowOf(nodes, "garage");
@@ -244,7 +246,11 @@ describe("Server › Cluster", () => {
 
     // Different public addresses among live nodes are called out.
     fireEvent.click(screen.getByRole("tab", { name: "Overview" }));
-    expect(screen.getByText(/Debrid:/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /These computers reach debrid from different public addresses .* One debrid account can be limited when it is used from more than one address\./,
+      ),
+    ).toBeInTheDocument();
 
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
       "Overview",
@@ -554,7 +560,9 @@ describe("cluster helpers", () => {
         },
         now,
       )[0],
-    ).toBe("Debrid: 198.51.100.2: b; 203.0.113.1: a");
+    ).toBe(
+      "These computers reach debrid from different public addresses (198.51.100.2: b; 203.0.113.1: a). One debrid account can be limited when it is used from more than one address.",
+    );
     expect(
       clusterWarnings(
         {
@@ -568,6 +576,58 @@ describe("cluster helpers", () => {
     ).toBe(
       "Nodes reach providers from different public addresses (198.51.100.2: b; 203.0.113.1: a); a debrid account can be limited when it is used from more than one address",
     );
+  });
+
+  it("groups egress routes by measured IP in canonical order", () => {
+    const node = (caps: Omit<ClusterNode["caps"], "transcode"> & { transcode?: boolean }): ClusterNode => ({
+      id: "n",
+      name: "n",
+      live: true,
+      leader: false,
+      version: "1",
+      lastSeen: "",
+      addrs: [],
+      load: 0,
+      startedAt: "",
+      incarnation: "b",
+      caps: { transcode: false, ...caps },
+    });
+
+    expect(
+      nodeEgressEntries(
+        node({
+          egressDirectIp: "203.0.113.1",
+          egressRoutes: {
+            debrid: "198.51.100.20",
+            indexers: "198.51.100.20",
+            livetv: "198.51.100.20",
+          },
+        }),
+      ),
+    ).toEqual([
+      { key: "default", label: "Default", ip: "203.0.113.1" },
+      { key: "indexers,livetv,debrid", label: "Indexers, Live TV, Debrid", ip: "198.51.100.20" },
+    ]);
+
+    expect(
+      nodeEgressEntries(
+        node({
+          egressDirectIp: "203.0.113.1",
+          egressRoutes: { stremio: "", usenet: "" },
+        }),
+      ),
+    ).toEqual([
+      { key: "default", label: "Default", ip: "203.0.113.1" },
+      { key: "stremio,usenet", label: "Stremio, Usenet", ip: "Unknown" },
+    ]);
+
+    expect(nodeEgressEntries(node({ egressDirectIp: "203.0.113.1", egressRoutes: {} }))).toEqual([
+      { key: "default", label: "Default", ip: "203.0.113.1" },
+    ]);
+
+    expect(nodeEgressEntries(node({ egressIp: "198.51.100.20" }))).toEqual([
+      { key: "legacy", label: "Unknown", ip: "198.51.100.20" },
+    ]);
   });
 
   it("builds safe links to peer managers", () => {

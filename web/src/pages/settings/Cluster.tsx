@@ -111,7 +111,7 @@ const EGRESS_ROUTE_ORDER = [
   "plextv",
 ] as const;
 
-function nodeEgressEntries(n: ClusterNode): Array<{ key: string; label: string; ip: string }> {
+export function nodeEgressEntries(n: ClusterNode): Array<{ key: string; label: string; ip: string }> {
   const caps = n.caps;
   if (!caps) return [];
   const hasCurrent = Boolean(caps.egressDirectIp) || caps.egressRoutes != null;
@@ -132,17 +132,37 @@ function nodeEgressEntries(n: ClusterNode): Array<{ key: string; label: string; 
     { key: "default", label: t("Default"), ip: caps.egressDirectIp || t("Unknown") },
   ];
   const routes = caps.egressRoutes ?? {};
+  const ordered: string[] = [];
   const seen = new Set<string>();
   for (const route of EGRESS_ROUTE_ORDER) {
     if (Object.prototype.hasOwnProperty.call(routes, route)) {
       seen.add(route);
-      entries.push({ key: route, label: labels[route] ?? route, ip: routes[route] || t("Unknown") });
+      ordered.push(route);
     }
   }
   for (const route of Object.keys(routes).sort()) {
     if (!seen.has(route)) {
-      entries.push({ key: route, label: labels[route] ?? route, ip: routes[route] || t("Unknown") });
+      ordered.push(route);
     }
+  }
+  const grouped = new Map<string, { keys: string[]; labels: string[] }>();
+  for (const route of ordered) {
+    const rawIp = routes[route] ?? "";
+    const existing = grouped.get(rawIp);
+    const label = labels[route] ?? route;
+    if (existing) {
+      existing.keys.push(route);
+      existing.labels.push(label);
+    } else {
+      grouped.set(rawIp, { keys: [route], labels: [label] });
+    }
+  }
+  for (const [rawIp, group] of grouped) {
+    entries.push({
+      key: group.keys.join(","),
+      label: group.labels.join(", "),
+      ip: rawIp || t("Unknown"),
+    });
   }
   return entries;
 }
@@ -394,7 +414,12 @@ export function runtimeFresh(at: string, now = Date.now()): boolean {
 
 function translateClusterWarning(w: string): string {
   const m = /^nodes use different public addresses for debrid \(([^)]*)\)/.exec(w);
-  if (m) return `${t("Debrid")}: ${m[1] ?? ""}`;
+  if (m) {
+    return t(
+      "These computers reach debrid from different public addresses ({detail}). One debrid account can be limited when it is used from more than one address.",
+      { detail: m[1] ?? "" },
+    );
+  }
   return w.charAt(0).toUpperCase() + w.slice(1);
 }
 
@@ -1669,7 +1694,7 @@ function Nodes({
                   {nodeEgressEntries(n).map((entry) => (
                     <span
                       key={entry.key}
-                      className="block max-sm:break-all sm:whitespace-nowrap font-mono text-xs text-fg-muted"
+                      className="block break-words font-mono text-xs text-fg-muted"
                       title={`${entry.label}: ${entry.ip}`}
                     >
                       {entry.label} · {entry.ip}

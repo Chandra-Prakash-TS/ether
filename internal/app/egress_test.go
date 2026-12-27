@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/braedonsaunders/ether/internal/cluster"
@@ -63,6 +64,81 @@ func TestEgressWarningUsesEffectiveDebridRoute(t *testing.T) {
 	}
 	if w := egressWarning(liveTVOnly); w != "" {
 		t.Fatalf("Live TV-only node triggered Debrid warning: %q", w)
+	}
+	serverOnly := []cluster.Node{
+		{ID: "main", Name: "main", Live: true, Caps: cluster.Caps{EgressDirectIP: "203.0.113.1"}},
+		{ID: "srv", Name: "srv", Live: true, Caps: cluster.Caps{Roles: config.NodeRoles{config.RoleServer}, EgressDirectIP: "198.51.100.44"}},
+	}
+	if w := egressWarning(serverOnly); w != "" {
+		t.Fatalf("server-only node triggered Debrid warning: %q", w)
+	}
+}
+
+func TestProbeEgressAddressesUsesSingleProxyProbe(t *testing.T) {
+	record := func(policy egress.Policy, proxyIP string) (string, map[string]string, []egress.Capability) {
+		var mu sync.Mutex
+		var calls []egress.Capability
+		direct, routes := probeEgressAddresses(context.Background(), policy, func(_ context.Context, cap egress.Capability) string {
+			mu.Lock()
+			calls = append(calls, cap)
+			mu.Unlock()
+			if cap == egress.CapDirect {
+				return "203.0.113.1"
+			}
+			return proxyIP
+		})
+		return direct, routes, calls
+	}
+
+	direct, routes, calls := record(egress.Policy{Enabled: true, Indexers: true, LiveTV: true, Debrid: true}, "198.51.100.20")
+	if len(calls) != 2 {
+		t.Fatalf("expected 2 probes (direct + single proxy), got %d: %v", len(calls), calls)
+	}
+	directCalls, proxyCalls := 0, 0
+	for _, c := range calls {
+		if c == egress.CapDirect {
+			directCalls++
+		} else {
+			proxyCalls++
+		}
+	}
+	if directCalls != 1 || proxyCalls != 1 {
+		t.Fatalf("expected 1 direct and 1 proxy probe, got %v", calls)
+	}
+	if direct != "203.0.113.1" {
+		t.Fatalf("direct IP = %q, want 203.0.113.1", direct)
+	}
+	for _, name := range []string{"indexers", "livetv", "debrid"} {
+		if routes[name] != "198.51.100.20" {
+			t.Fatalf("routes[%q] = %q, want 198.51.100.20", name, routes[name])
+		}
+	}
+
+	direct, routes, calls = record(egress.Policy{Enabled: true, Indexers: true, Debrid: true}, "")
+	if len(calls) != 2 || direct != "203.0.113.1" || len(routes) != 2 {
+		t.Fatalf("failed proxy probe unexpected result: calls=%v direct=%q routes=%#v", calls, direct, routes)
+	}
+	for _, name := range []string{"indexers", "debrid"} {
+		v, ok := routes[name]
+		if !ok || v != "" {
+			t.Fatalf("failed proxy probe routes[%q] = (%q, %v), want (\"\", true)", name, v, ok)
+		}
+	}
+
+	for _, tc := range []struct {
+		name   string
+		policy egress.Policy
+	}{
+		{name: "disabled", policy: egress.Policy{Enabled: false, Debrid: true}},
+		{name: "enabled without routes", policy: egress.Policy{Enabled: true}},
+	} {
+		direct, routes, calls = record(tc.policy, "198.51.100.20")
+		if len(calls) != 1 || calls[0] != egress.CapDirect {
+			t.Fatalf("%s: expected 1 direct probe, got %v", tc.name, calls)
+		}
+		if direct != "203.0.113.1" || routes == nil || len(routes) != 0 {
+			t.Fatalf("%s: unexpected result direct=%q routes=%#v", tc.name, direct, routes)
+		}
 	}
 }
 

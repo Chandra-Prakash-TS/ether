@@ -60,9 +60,6 @@ func (m *Manager) watchHardwareSource(parent *Manager, current *hardwareState) {
 			}
 			old := m.state.Swap(next)
 			m.retired = append(m.retired, old)
-			// The owner's facts say which cards are set aside.
-			clear(m.hwFailed)
-			clear(m.hwAside)
 			m.mu.Unlock()
 			current = source
 			verdicts = nextVerdicts

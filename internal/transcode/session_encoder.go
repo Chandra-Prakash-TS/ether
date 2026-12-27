@@ -1606,16 +1606,10 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}()
 		start := func() (Process, error) {
 			curSpec := spec
-			initCheck := hardwareInitCheckFor(args)
 			var marked []string
 			marked, r.levels = withLevels(args)
 			return startHardwareCommand(launchCtx, s.m.runner, Command{Path: runHW.ffmpeg, Args: marked, Dir: runDir, Stdout: stdout,
 				hardwareOwner: curSpec.hardwareOwner, hardwareReservation: curSpec.hardwareReservation, hardwareLoad: curSpec.hardwareLoad(), hardwareDevice: curSpec.Accel.Device, hardwareTry: true, hardwareWait: &hardwareWait,
-				hardwareRejectedParameters: func() bool {
-					stderr.Flush()
-					diagnostics := r.stderr.String()
-					return initCheck.vaapiMapFailed(diagnostics) || skipHardwareCooldown(curSpec, diagnostics)
-				},
 				Stderr: curSpec.Features.vaapiVulkan.watch(args, stderr), Background: !s.liveInput && !curSpec.Decision.EncodesVideo(s.info)})
 		}
 		launchAttempted = true
@@ -1697,16 +1691,6 @@ func (s *Session) startRunAttemptLocked(ctx context.Context, seg int, bigProbe, 
 		}
 		if warm == nil && err != nil && spec.usesHardwarePipeline() && ctx.Err() == nil {
 			switch {
-			case errors.Is(err, errHardwareCoolingDown):
-				// The card rests after another stream's failure. That is no second one.
-				if spec.hardwareReservation != nil {
-					hardwareRecovery = true
-				} else {
-					if busy == nil {
-						busy = make(map[hardwareRoute]bool)
-					}
-					busy[routeFor(spec.Accel)] = true
-				}
 			case errors.Is(err, errHardwareCapacity):
 				if spec.hardwareReservation != nil {
 					if capacityBusy == nil {
@@ -2022,7 +2006,7 @@ func (s *Session) featuresForLocked(st *hardwareState) features {
 		return features{}
 	}
 	f := st.feat
-	f.softwareToneMapOnly = s.softwareToneMapOnly || s.toneOnProcessor
+	f.softwareToneMapOnly, f.noToneScale = s.softwareToneMapOnly || s.tone.convert, s.tone.scale
 	if len(s.deniedFilters) == 0 {
 		return f
 	}

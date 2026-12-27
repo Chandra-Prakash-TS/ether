@@ -20,7 +20,6 @@ import (
 
 const (
 	hardwareQueueWait = 2 * time.Second
-	hardwareCooldown  = 15 * time.Second
 	// Units are half a 1080p 8-bit encode. A UHD 8-bit encode occupies
 	// the integrated budget and Main10 uses twice the units per pixel.
 	integratedEncodeBudget = 8
@@ -31,7 +30,6 @@ const (
 var errHardwareCapacity = fmt.Errorf("graphics processor busy: %w", ErrTooManyTranscodes)
 var errVAAPIUHDDecodeBusy = fmt.Errorf("UHD VA-API decoder busy: %w", errHardwareCapacity)
 var errHardwareHangs = fmt.Errorf("an earlier check of the graphics processor has not ended: %w", errHardwareCapacity)
-var errHardwareCoolingDown = fmt.Errorf("graphics processor recovering after a failure: %w", errHardwareCapacity)
 
 type hardwareLoad struct {
 	width, height int
@@ -153,7 +151,6 @@ type hardwareSlotKey struct {
 
 type hardwareDeviceState struct {
 	used  int
-	until time.Time
 	slots map[hardwareSlotKey]map[*hardwareReservation]struct{}
 	// left is a check that the driver doesn't let go of. While it lives no other check of
 	// the device begins, or they would pile up. Films may still use it.
@@ -277,8 +274,7 @@ func (g *hardwareCapacity) otherLoad(device string, c Command) int {
 	return g.devices[device].usage(c.hardwareSlot(device)).otherWeight
 }
 
-// A device cooling down after a failure is unavailable even when idle.
-// Only healthy devices with no room contribute to a capacity refusal.
+// hardwareDenial says why a device has no room for a command.
 type hardwareDenial struct {
 	device         string
 	budget, weight int
@@ -291,11 +287,6 @@ func (d hardwareDenial) String() string {
 		d.usage.otherWeight+d.usage.ownWeight, d.budget, d.weight)
 }
 
-func (g *hardwareCapacity) availability(c Command, log *slog.Logger) (available, contended bool) {
-	denial := g.denial(c, log)
-	return denial == nil, denial != nil && denial.cause != errHardwareCoolingDown
-}
-
 func (g *hardwareCapacity) denial(c Command, log *slog.Logger) *hardwareDenial {
 	device, budget, weight := hardwareCommand(c)
 	if budget == 0 {
@@ -306,9 +297,6 @@ func (g *hardwareCapacity) denial(c Command, log *slog.Logger) *hardwareDenial {
 	key := c.hardwareSlot(device)
 	usage := st.usage(key)
 	err := usage.refusal(budget, weight, c.hardwareLoad.amdUHDDecode && hasHardwareDecode(c.Args), c.checksCard())
-	if st != nil && time.Now().Before(st.until) {
-		err = errHardwareCoolingDown
-	}
 	g.mu.Unlock()
 	if err != nil {
 		usage.logDecision(log, key.owner, device, budget, weight, err)
@@ -358,17 +346,13 @@ func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Log
 			g.mu.Unlock()
 			return nil, errHardwareHangs
 		}
-		cooling := time.Until(state.until)
 		used := state.used
 		key := hardwareSlotKey{owner: c.hardwareOwner}
 		usage := state.usage(key)
 		// Concurrent UHD VA-API inputs from different viewers can hang VCN
 		// even when their downscaled outputs fit the encode budget.
 		refusal := usage.refusal(budget, weight, uhdDecode, c.checksCard())
-		if cooling > 0 && c.hardwareTry {
-			refusal = errHardwareCoolingDown
-		}
-		if cooling <= 0 && refusal == nil {
+		if refusal == nil {
 			res := &hardwareReservation{gate: g, state: state, device: device, key: key, weight: weight, uhdDecode: uhdDecode, brief: c.hardwareBrief || c.hardwareProbe, log: log}
 			if key.owner.session == "" {
 				res.key = hardwareSlotKey{standalone: res}
@@ -397,37 +381,15 @@ func (g *hardwareCapacity) acquire(ctx context.Context, c Command, log *slog.Log
 		changed := g.changed
 		g.mu.Unlock()
 		if !queued {
-			log.Info("Waiting for the graphics processor", "device", device, "requested", weight, "running", used, "limit", budget, "coolingDown", cooling > 0)
+			log.Info("Waiting for the graphics processor", "device", device, "requested", weight, "running", used, "limit", budget)
 			queued = true
 		}
-		if cooling >= queueLimit {
-			return nil, errHardwareCapacity
+		select {
+		case <-wait.Done():
+		case <-changed:
 		}
-		waitForHardware(wait, changed, cooling)
 	}
 }
-
-func waitForHardware(ctx context.Context, changed <-chan struct{}, cooling time.Duration) {
-	var ready <-chan time.Time
-	if cooling > 0 {
-		timer := time.NewTimer(cooling)
-		defer timer.Stop()
-		ready = timer.C
-	}
-	select {
-	case <-ctx.Done():
-	case <-changed:
-	case <-ready:
-	}
-}
-
-// judgesCard reports work whose failure lets the card rest. Ether's own tests and
-// measurements try what a card may not do, and nobody's film waits for that rest.
-func (c Command) judgesCard() bool { return !c.checksCard() && !c.Background }
-
-// coolDown takes nothing from anybody: a run that failed says nothing about the
-// next one (card_rule.go).
-func (r *hardwareReservation) coolDown() {}
 
 func (r *hardwareReservation) leaveBehind(gone <-chan struct{}) {
 	r.gate.mu.Lock()
@@ -453,9 +415,6 @@ func (r *hardwareReservation) release() {
 }
 
 func (r *hardwareReservation) refusalLocked(c Command, device string, budget, weight int, usage hardwareUsage) error {
-	if time.Now().Before(r.state.until) {
-		return errHardwareCoolingDown
-	}
 	if r.device != device || r.released || (r.borrowed != 0 && r.key.owner.session == "") {
 		return errHardwareCapacity
 	}
@@ -586,8 +545,6 @@ func (p *processorProcess) PID() int { return processPID(p.Process) }
 
 func (p *processorProcess) CPUTime() (user, system time.Duration) { return processCPUTime(p.Process) }
 
-func (p *processorProcess) hardwareTimedOut() { coolDownHardwareProcess(p.Process) }
-
 // endedWithoutAnswer tells a failure that says nothing about the hardware from
 // one that FFmpeg reported: the time limit, a signal, or no start at all.
 func endedWithoutAnswer(ctx context.Context, err error) bool {
@@ -688,12 +645,9 @@ func (r hardwareRunner) startUsing(ctx context.Context, c Command, start func(Co
 		release()
 		return nil, err
 	}
-	wrapped := &hardwareProcess{Process: p, reservation: res, done: make(chan struct{}), judges: c.judgesCard()}
+	wrapped := &hardwareProcess{Process: p, reservation: res, done: make(chan struct{})}
 	go func() {
 		<-p.Done()
-		if wrapped.judges && !wrapped.stopping.Load() && p.Err() != nil && !killedFromOutside(p.Err()) && (c.hardwareRejectedParameters == nil || !c.hardwareRejectedParameters()) {
-			res.coolDown()
-		}
 		release()
 		close(wrapped.done)
 	}()
@@ -738,9 +692,6 @@ func (r hardwareRunner) runReserved(ctx context.Context, c Command, res *hardwar
 	if left, ok := errors.AsType[*leftBehind](err); ok && res != nil {
 		res.leaveBehind(left.gone)
 	}
-	if res != nil && err != nil && c.judgesCard() && (errors.Is(context.Cause(ctx), errDownloadStalled) || ctx.Err() == context.DeadlineExceeded || ctx.Err() == nil) {
-		res.coolDown()
-	}
 	return err
 }
 
@@ -748,8 +699,6 @@ type hardwareProcess struct {
 	Process
 	reservation *hardwareReservation
 	done        chan struct{}
-	stopping    atomic.Bool
-	judges      bool
 }
 
 func (p *hardwareProcess) Done() <-chan struct{} { return p.done }
@@ -758,7 +707,6 @@ func (p *hardwareProcess) Stop() {
 	select {
 	case <-p.Process.Done():
 	default:
-		p.stopping.Store(true)
 		p.Process.Stop()
 	}
 	<-p.done
@@ -784,25 +732,11 @@ func processCPUTime(p Process) (user, system time.Duration) {
 	return 0, 0
 }
 
-// Mark a watchdog stop before stopping so another session cannot immediately
-// start work on the affected device.
-func coolDownHardwareProcess(p Process) {
-	if p, ok := p.(interface{ hardwareTimedOut() }); ok {
-		p.hardwareTimedOut()
-	}
-}
-
 func startHardwareCommand(ctx context.Context, r Runner, c Command) (Process, error) {
 	if guarded, ok := r.(hardwareRunner); ok {
 		return guarded.start(ctx, c)
 	}
 	return r.Start(c)
-}
-
-func (p *hardwareProcess) hardwareTimedOut() {
-	if p.judges {
-		p.reservation.coolDown()
-	}
 }
 
 // highCPULoad is where the processor has no room left for another conversion, in percent.
@@ -812,47 +746,17 @@ func (m *Manager) hasHardwareFallbackCPU() bool {
 	return m.opts.cpuLoad != nil && m.opts.cpuLoad() < highCPULoad
 }
 
-// The existing bounded QSV rate-control and software-decode retries handle
-// unsupported parameters, before a hardware encoder has produced frames.
-// skipHardwareCooldown reports whether a non-zero exit from a hardware ffmpeg
-// run should skip pausing the GPU gate. Parameter/decode retries and
-// non-encoder/source failures (e.g. upstream network resets) retry on hardware
-// immediately without cooling down the device or dropping the node from the pool.
-// One that was killed on Windows says nothing: only its own stream leaves the card.
-func skipHardwareCooldown(s runSpec, stderr string) bool {
-	if strings.TrimSpace(stderr) == "" {
-		return true
-	}
-	if (hardwareInitCheck{device: true}).failed(stderr) {
-		return false
-	}
-	return safeHardwareParameterRetry(s, stderr) || rateControlFailure(s, stderr) || qsvEncodeFailed(s, stderr) || !looksLikeEncoderFailure(stderr, s)
-}
-
 // rateControlFailure reports an encode that the encoder's own rate control
 // stopped: the device worked, but the run's rate settings could not be met.
 // FFmpeg's QSV wrapper fails with "Invalid FrameType:0" when the Intel BRC
 // returns an empty picture instead of overflowing the VBV buffer (#1741).
 // That is a property of this run's rate plan and source, not a device fault,
-// so it must not cool down the GPU or mark it unhealthy for other sessions.
+// so nothing but this session leaves the GPU.
 func rateControlFailure(s runSpec, stderr string) bool {
 	if (hardwareInitCheck{device: true}).failed(stderr) {
 		return false
 	}
 	return s.Accel.Name == AccelQSV && strings.Contains(strings.ToLower(stderr), "invalid frametype")
-}
-
-func safeHardwareParameterRetry(s runSpec, stderr string) bool {
-	lower := strings.ToLower(stderr)
-	if strings.Contains(lower, "-110") || strings.Contains(lower, "timed out") {
-		return false
-	}
-	if decodeInitFailure(stderr, s) {
-		return true
-	}
-	return s.Accel.Name == AccelQSV && (strings.Contains(lower, "invalid video parameters") ||
-		strings.Contains(lower, "unsupported rate control") || strings.Contains(lower, "ratecontrol mode is unsupported") ||
-		strings.Contains(lower, "ratecontrol mode is not supported"))
 }
 
 // Render nodes are Linux paths. Accept them on any host so the device key

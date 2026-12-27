@@ -494,9 +494,6 @@ func (s *httpSession) runProgressiveMuxAttempt(p *progressiveMux, spec runSpec) 
 			empty := p.written == 0
 			p.mu.Unlock()
 			if empty {
-				if !inputGone(s.req.InputLease) {
-					coolDownHardwareProcess(proc)
-				}
 				cancel()
 				proc.Stop()
 				return errors.New("transcode: HTTP startup stalled")

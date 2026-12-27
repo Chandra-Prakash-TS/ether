@@ -304,10 +304,15 @@ func TestBuildArgsVAAPI(t *testing.T) {
 		"scale_vaapi=w=1920:h=1080:format=p010le,hwdownload,format=p010le,format=yuv420p10le,tonemapx=",
 		"format=nv12,hwupload", "-c:v h264_vaapi")
 	mustNotContain(t, args, "scale=1920:1080", "tonemap_vaapi=")
-	if !toneStepFailed(args, "[Parsed_scale_vaapi_0 @ 0x1] Failed to create processing pipeline config: 12") {
-		t.Error("the stream doesn't go on without the card's scaling when that fails")
+	// It still does so for a stream whose HDR it failed to take out.
+	s.Features.softwareToneMapOnly = true
+	if again := buildArgs(s); joined(again) != joined(args) {
+		t.Errorf("after a failed tone mapping: %s", joined(again))
 	}
-	s.Features.softwareToneMapOnly = true // it failed for this stream
+	if step := toneStepFailed(args, "[Parsed_scale_vaapi_0 @ 0x1] Failed to create processing pipeline config: 12"); step != toneStepScale {
+		t.Errorf("the card's scaling failed, not %q", step)
+	}
+	s.Features.noToneScale = true
 	args = buildArgs(s)
 	mustContain(t, args, "[0:0]scale=1920:1080,format=yuv420p10le,tonemapx=", "-hwaccel vaapi", "-c:v h264_vaapi")
 	mustNotContain(t, args, "scale_vaapi=")

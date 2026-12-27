@@ -34,6 +34,7 @@ const DefaultVAAPIDevice = "/dev/dri/renderD128"
 type features struct {
 	openCL              *openCLProbe
 	softwareToneMapOnly bool
+	noToneScale         bool // the card could not make an HDR picture smaller for the processor
 	goos                string
 	decode              decodeCapabilities
 	qsvToneMap          qsvToneMapper
@@ -398,13 +399,11 @@ func vaapiRCProbeArgs(encoder, device, rcMode string, main10, scale bool) []stri
 
 // hwDetector confirms hardware encoders.
 type hwDetector struct {
-	runner     Runner
-	ffmpeg     string
-	goos       string
-	log        *slog.Logger
-	background bool
-	// room is what a test takes of the card. Without it a test needs an empty one.
-	room        hardwareLoad
+	runner      Runner
+	ffmpeg      string
+	goos        string
+	log         *slog.Logger
+	background  bool
 	vaapiVulkan *vaapiVulkanState
 	// statDevice reports whether a VAAPI device node exists.
 	statDevice    func(string) bool
@@ -416,8 +415,7 @@ func (d hwDetector) testRun(ctx context.Context, args []string) error {
 	var stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(ctx, hardwareTestLimit(ctx, 20*time.Second))
 	defer cancel()
-	err := d.runner.Run(ctx, Command{Path: d.ffmpeg, Args: args, Stderr: d.vaapiVulkan.watch(args, &stderr), Background: d.background, hardwareProbe: true,
-		hardwareLoad: d.room, hardwareTry: d.room != hardwareLoad{}})
+	err := d.runner.Run(ctx, Command{Path: d.ffmpeg, Args: args, Stderr: d.vaapiVulkan.watch(args, &stderr), Background: d.background, hardwareProbe: true})
 	if err == nil {
 		return nil
 	}

@@ -492,7 +492,6 @@ func (s *Session) poll(r *run, playlist string, exited bool) {
 		}
 		s.preparationLocked("first-segment", t)
 		r.produced++
-		r.cardWorksLocked(s.m)
 		s.cardMadePieceLocked(r)
 		r.maxDone = n
 		r.pollNext = n + 1
@@ -968,12 +967,12 @@ func (s *Session) finish(r *run) {
 		s.endSeg = r.maxDone
 		return
 	}
-	if err != nil && !r.stalled && !s.toneOnProcessor && !s.measuredArchive && r.decodeFallback == "" && toneStepFailed(r.args, stderr) {
-		s.toneOnProcessor = true
+	if step := s.tone.failed(r.args, stderr); step != "" && err != nil && !r.stalled && !s.measuredArchive && r.decodeFallback == "" {
+		s.tone.leaveCard(step)
 		s.releaseContinuationLocked()
-		s.log.Warn("the card could not take the HDR out; the processor does this step", "run", r.seq, "hwaccel", r.spec.Accel.Name, "stderr", tail(stderr, 500))
-		s.emitTranscodeFallback(r.spec.Accel.Name, "software_tonemap", toneStepFallback)
-		if retryErr := s.retryRunHardwareLocked(r.next(), r.spec.BigProbe, toneStepFallback); retryErr != nil {
+		s.log.Warn(step, "run", r.seq, "hwaccel", r.spec.Accel.Name, "stderr", tail(stderr, 500))
+		s.emitTranscodeFallback(r.spec.Accel.Name, "software_tonemap", step)
+		if retryErr := s.retryRunHardwareLocked(r.next(), r.spec.BigProbe, step); retryErr != nil {
 			s.failErr = retryErr
 		}
 		return
@@ -991,7 +990,7 @@ func (s *Session) finish(r *run) {
 		if r.spec.usesHardwarePipeline() {
 			if !s.deferVAAPIRungLocked(r, "VAAPI device failed", err) {
 				if r.hardwareInit.failed(stderr) {
-					s.gpuFailover.rejectFor(s.m, r.spec.Accel, stderr, "hardware device failed")
+					s.gpuFailover.reject(r.spec.Accel, "hardware device failed")
 				} else {
 					s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup timed out")
 				}
@@ -1149,7 +1148,7 @@ func (s *Session) finish(r *run) {
 		if err != nil && r.hw && !s.forceCPU && !killedFromOutside(err) && (looksLikeEncoderFailure(r.stderr.String(), r.spec) || r.produced == 0) {
 			enc, _ := videoEncoder(r.spec.Decision.VideoCodec, r.spec.Accel, r.spec.Features)
 			if looksLikeEncoderFailure(r.stderr.String(), r.spec) {
-				s.gpuFailover.rejectEncoderFailure(s.m, r.spec, r.args, r.stderr.String(), "live hardware encoder failed")
+				s.gpuFailover.rejectEncoderFailure(r.spec, r.args, r.stderr.String(), "live hardware encoder failed")
 			} else {
 				s.gpuFailover.reject(r.spec.Accel, "live hardware encoder failed")
 			}
@@ -1336,7 +1335,7 @@ func (s *Session) finish(r *run) {
 	if s.isDASH() && r.hw && r.produced == 0 && !s.forceCPU && !r.stalled && !s.inputFailed && !killedFromOutside(err) {
 		if !s.deferVAAPIRungLocked(r, "VAAPI DASH startup failed", err) {
 			if looksLikeEncoderFailure(stderr, r.spec) {
-				s.gpuFailover.rejectEncoderFailure(s.m, r.spec, r.args, stderr, "hardware DASH startup failed")
+				s.gpuFailover.rejectEncoderFailure(r.spec, r.args, stderr, "hardware DASH startup failed")
 			} else {
 				s.gpuFailover.reject(r.spec.Accel, "hardware DASH startup failed")
 			}
@@ -1366,7 +1365,7 @@ func (s *Session) finish(r *run) {
 	if !r.stalled && r.hw && !s.forceCPU && !killedFromOutside(err) && looksLikeEncoderFailure(stderr, r.spec) {
 		next := r.next()
 		if !s.deferVAAPIRungLocked(r, "VAAPI encoder failed", err) {
-			s.gpuFailover.rejectEncoderFailure(s.m, r.spec, r.args, stderr, "hardware encoder failed")
+			s.gpuFailover.rejectEncoderFailure(r.spec, r.args, stderr, "hardware encoder failed")
 			log.Warn("hardware encoder failed; retrying", "hwaccel", r.spec.Accel.Name, "segment", next, "rateControl", rateControlFailure(r.spec, stderr))
 		}
 		if retryErr := s.startRunForLocked(next, r.spec.BigProbe, "hardware fallback"); retryErr != nil {
@@ -2013,11 +2012,4 @@ func (s *Session) headerRecoveryDelayLocked() time.Duration {
 		base = s.m.opts.headerRecoveryBase
 	}
 	return base * time.Duration(1<<min(max(0, len(s.headerRestarts)-1), 3))
-}
-
-// cardWorksLocked clears a suspicion against the card that made this run's piece.
-func (r *run) cardWorksLocked(m *Manager) {
-	if r.hw {
-		m.cardWorks(r.spec.Accel)
-	}
 }

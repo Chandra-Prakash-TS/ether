@@ -256,8 +256,8 @@ func TestAKilledConverterStartsAgainOnTheSameCopy(t *testing.T) {
 			if starts, given := fr.startCount(), gaveUp.Load(); starts != 3 || given != 0 {
 				t.Errorf("%d starts, and the copy was given up %d times", starts, given)
 			}
-			if now, aside := argValue(fr.lastStart(), "-c:v"), cardsAside(m); now != card || aside != 0 {
-				t.Errorf("the card was changed: %s, then %s, %d set aside", card, now, aside)
+			if now := argValue(fr.lastStart(), "-c:v"); now != card {
+				t.Errorf("the card was changed: %s, then %s", card, now)
 			}
 
 			kill()
@@ -269,24 +269,8 @@ func TestAKilledConverterStartsAgainOnTheSameCopy(t *testing.T) {
 			} else {
 				waitFor(t, "the third kill in a row counts", func() bool { return gaveUp.Load() > 0 })
 			}
-			if aside := cardsAside(m); aside != 0 {
-				t.Errorf("three kills set %d cards aside", aside)
-			}
 		})
 	}
-}
-
-// cardsAside counts the cards that nobody's film may use for now, by either of the two
-// places that keep them.
-func cardsAside(m *Manager) int {
-	m.mu.Lock()
-	aside := len(m.hwFailed) + len(m.hwSuspect)
-	gate, card := m.hardwareGateLocked(), m.currentHardware().hw
-	m.mu.Unlock()
-	if gate.coolingDown(card) {
-		aside++
-	}
-	return aside
 }
 
 // A channel's converter has its own way back. A kill leaves its card alone, too.
@@ -318,8 +302,8 @@ func TestAKilledChannelLeavesTheCardAlone(t *testing.T) {
 			p.fate = tc.fate
 			p.Stop()
 			waitFor(t, "a new converter for the channel", func() bool { return fr.startCount() > 1 })
-			if now, aside := argValue(fr.lastStart(), "-c:v"), cardsAside(m); (now == card) != tc.stays || aside != 0 {
-				t.Errorf("the channel had %s, then %s; %d cards rest or are set aside", card, now, aside)
+			if now := argValue(fr.lastStart(), "-c:v"); (now == card) != tc.stays {
+				t.Errorf("the channel had %s, then %s", card, now)
 			}
 		})
 	}

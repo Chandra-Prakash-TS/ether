@@ -60,12 +60,15 @@ func namesEncoder(spec runSpec, stderr string) bool {
 	})
 }
 
-const toneStepFallback = "hardware tone mapping failed; the processor does this step"
+const (
+	toneStepTone  = "hardware tone mapping failed; the processor does this step"
+	toneStepScale = "hardware scaling before the tone mapping failed; the processor does this step"
+)
 
-// toneStepFailed reports a run that ended because the card could not take the HDR
-// out of the picture, or could not make it smaller for the processor to do so.
-func toneStepFailed(args []string, stderr string) bool {
-	graph := filterGraph(args)
+// toneStepFailed names the step of a run that ended because the card could not take
+// the HDR out of the picture, or could not make it smaller for the processor to do so.
+func toneStepFailed(args []string, stderr string) string {
+	graph, failed := filterGraph(args), toneStepTone
 	var step []string
 	switch {
 	case hardwareToneGraph(videoPlan{graph: graph, inputArgs: args}):
@@ -74,21 +77,44 @@ func toneStepFailed(args []string, stderr string) bool {
 			step = append(step, "vpp_qsv")
 		}
 	case strings.Contains(graph, "scale_vaapi=") && strings.Contains(graph, "tonemapx="):
-		step = []string{"scale_vaapi"}
+		step, failed = []string{"scale_vaapi"}, toneStepScale
 	default:
-		return false
+		return ""
 	}
 	// Only errors among the last lines say why the run ended. ffmpeg also prints
 	// warnings, and a run may end hours after one for quite another reason.
 	lines := strings.Split(strings.TrimSpace(strings.ToLower(stderr)), "\n")
-	return slices.ContainsFunc(lines[max(0, len(lines)-toneErrorLines):], func(line string) bool {
+	if slices.ContainsFunc(lines[max(0, len(lines)-toneErrorLines):], func(line string) bool {
 		has := func(word string) bool { return strings.Contains(line, word) }
 		return slices.ContainsFunc(step, has) &&
 			slices.ContainsFunc([]string{"error", "fail", "unable", "cannot", "can't", "could not", "not support", "unsupported", "doesn't support", "invalid", "lost", "impossible", "no matching"}, has)
-	})
+	}) {
+		return failed
+	}
+	return ""
 }
 
 const toneErrorLines = 20
+
+// toneSteps are the steps of a stream's HDR work that the card could not do. The
+// processor does them, and the card still decodes and encodes.
+type toneSteps struct {
+	convert bool // taking the HDR out
+	scale   bool // making the picture smaller for the processor
+}
+
+// failed is toneStepFailed for a step that the card still has: none is given up twice.
+func (t toneSteps) failed(args []string, stderr string) string {
+	step := toneStepFailed(args, stderr)
+	if step == toneStepTone && t.convert || step == toneStepScale && t.scale {
+		return ""
+	}
+	return step
+}
+
+func (t *toneSteps) leaveCard(step string) {
+	t.convert, t.scale = true, t.scale || step == toneStepScale
+}
 
 // chosenBy reports that every card of this state is one that the settings ask for.
 // They may name another family or device than at the last start.

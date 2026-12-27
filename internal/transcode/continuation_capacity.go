@@ -326,7 +326,7 @@ func (m *Manager) reserveContinuation(ctx context.Context, root *hardwareState, 
 				}
 				rejection(continuationPlan(picked, reason))
 			}
-			contended = contended || errors.Is(err, errHardwareCapacity) && !errors.Is(err, errHardwareCoolingDown)
+			contended = contended || errors.Is(err, errHardwareCapacity)
 			skip[routeFor(picked.Accel)] = true
 		}
 		if initial && rejectedSpeed > 0 {

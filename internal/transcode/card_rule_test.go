@@ -105,7 +105,7 @@ func TestAWarningIsNoFailureOfTheTone(t *testing.T) {
 		"[vulkan @ 0x1] Unable to open a queue\n" + strings.Repeat("frame dropped\n", 40) + "End of file": false,
 		warning + "[tonemap_vaapi @ 0x1] VAAPI driver doesn't support HDR\nConversion failed!":            true,
 	} {
-		if toneStepFailed(args, said) != failed {
+		if (toneStepFailed(args, said) != "") != failed {
 			t.Errorf("%q counts as a failure of the tone mapping: %v", said, !failed)
 		}
 	}

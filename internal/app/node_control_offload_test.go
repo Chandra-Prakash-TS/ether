@@ -133,12 +133,6 @@ func TestNodeControlAcceptRemoteTranscodesWithWorkingHW(t *testing.T) {
 		t.Fatalf("nodeCaps() = %+v, want AcceptRemoteTranscodes=true HardwareEncoderWorking=true", nc)
 	}
 
-	// One failed run says nothing about the card: the node stays in the pool.
-	tc.RecordHardwareFailure(tc.HWAccel())
-	if obs, _ = tgt.Observe(); !obs.HardwareEncoderWorking || !obs.AcceptRemoteTranscodes {
-		t.Fatalf("after a failed run: %+v", obs)
-	}
-
 	off := false
 	if code := tgt.Apply(context.Background(), nodecontrol.Patch{AcceptRemoteTranscodes: &off}); code != "" {
 		t.Fatalf("Apply(false) = %q, want empty", code)

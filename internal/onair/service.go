@@ -59,7 +59,7 @@ type Options struct {
 	LinkCacheBytes int64
 	WorkingSize    func() (int, int)
 	EncoderOptions func(int, int) ([]string, []string)
-	ReserveEncoder func(ctx context.Context, w, h int, input, video []string, brief bool) (func(error), error)
+	ReserveEncoder func(ctx context.Context, w, h int, input, video []string, brief bool) (func(), error)
 	Artwork        func(context.Context, string) (image.Image, error)
 	ArtworkBytes   func(context.Context, string) ([]byte, string, error)
 	// Render is a seam for verifying that Ensure never executes work inline.
@@ -1420,7 +1420,7 @@ func (s *Service) execute(parent context.Context, j renderJob) (err error) {
 				frames = func(int) *image.RGBA { return still }
 			}
 		}
-		var release func(error)
+		var release func()
 		if len(opts.VideoArgs) > 0 && s.o.ReserveEncoder != nil {
 			release, e = s.o.ReserveEncoder(ctx, opts.Width, opts.Height, opts.InputArgs, opts.VideoArgs, !strings.HasPrefix(j.Doc.Moment, "plugin:"))
 			if e != nil {
@@ -1432,7 +1432,7 @@ func (s *Service) execute(parent context.Context, j renderJob) (err error) {
 		}
 		e = encode.WithOptions(ctx, s.o.FFmpeg(), frames, int(j.Doc.Duration*30), 30, audio, out, opts)
 		if release != nil {
-			release(e)
+			release()
 		}
 		if e != nil && len(opts.VideoArgs) > 0 && ctx.Err() == nil {
 			opts.InputArgs = nil

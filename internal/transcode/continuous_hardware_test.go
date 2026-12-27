@@ -123,12 +123,12 @@ func TestUHDChannelStartsBesideOtherWork(t *testing.T) {
 			m.editTestState(func(st *hardwareState) {
 				st.hw = core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi", "hevc_vaapi"}}
 			})
-			var finish func(error)
+			var finish func()
 			waited := false
 			log := slog.New(onLog(func(r slog.Record) {
 				if strings.HasPrefix(r.Message, "Waiting for the graphics processor") {
 					waited = true
-					finish(nil)
+					finish()
 				}
 			}))
 			gate := &hardwareCapacity{}

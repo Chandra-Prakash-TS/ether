@@ -69,9 +69,6 @@ func TestLiveHardwareFaultTellsWhatFFmpegSaid(t *testing.T) {
 			if !strings.Contains(fallback.SourceVideo, "1920x1080") || !strings.Contains(fallback.FFmpegArgs, "-hwaccel") || strings.Contains(fallback.FFmpegArgs, "secret") || !strings.Contains(log.String(), "hardware="+hw.Name) {
 				t.Errorf("told %+v, log %s", fallback, log.String())
 			}
-			if _, failed := m.hardwareFailedUntil(hw); failed {
-				t.Error("one channel took the card from everybody")
-			}
 		})
 	}
 }
@@ -104,11 +101,4 @@ func cudaChannel() DecoderRequest {
 		Format:     RawFormat{Width: 1280, Height: 720, FPSNum: 25, FPSDen: 1, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"},
 		InputVideo: &core.StreamInfo{Type: "video", Codec: "h264", PixelFormat: "yuv420p", Width: 1920, Height: 1080, FrameRate: 25},
 	}
-}
-
-func (m *Manager) hardwareFailedUntil(hw core.HWAccel) (time.Time, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	fault, failed := m.hwSuspect[routeFor(hw)]
-	return fault.at, failed
 }

@@ -23,7 +23,6 @@ func routeFor(hw core.HWAccel) hardwareRoute {
 // A session tries a failed route at most once. Capacity skips are local to
 // the current start, so future runs can use the preferred device again.
 type hardwareFailover struct {
-	stream           string // what is converted; two different ones tell on a card
 	failed           map[hardwareRoute]bool
 	from             core.HWAccel
 	last             hardwareRoute
@@ -40,36 +39,18 @@ func (f *hardwareFailover) reject(hw core.HWAccel, reason string) {
 	f.from, f.reason, f.diag = hw, reason, fallbackDiagnostics{}
 }
 
-// rejectFor excludes hw for this session and counts the failure against the card,
-// notifying capability listeners immediately if WorkingHardwareEncoder flipped.
-// stderr is what FFmpeg said.
-func (f *hardwareFailover) rejectFor(m *Manager, hw core.HWAccel, stderr, reason string) {
-	f.reject(hw, reason)
-	if m.cardFailed(hw, f.stream, cardGone(stderr)) {
-		go m.notifyChange()
-	}
-}
-
-// rejectEncoderFailure takes a failed encoder route out of this session. A
-// device fault also counts against the card (cardFailed). A run
-// stopped by its own rate control, or an Intel encode that failed after the
-// device opened (MFX_ERR_DEVICE_FAILED, qsvEncodeFailed), showed no device
-// fault: other sessions and later runs keep the GPU, without a recovery
-// cooldown.
+// rejectEncoderFailure takes a failed encoder route out of this session. Other
+// sessions and later runs keep the card.
 // args is the failed command; the fallback problem carries it, redacted,
 // with the source picture and FFmpeg's error.
-func (f *hardwareFailover) rejectEncoderFailure(m *Manager, spec runSpec, args []string, stderr, reason string) {
+func (f *hardwareFailover) rejectEncoderFailure(spec runSpec, args []string, stderr, reason string) {
 	switch {
 	case rateControlFailure(spec, stderr):
 		f.reject(spec.Accel, "hardware encoder could not keep to this video's bitrate limit")
 	case qsvEncodeFailed(spec, stderr):
 		f.reject(spec.Accel, "hardware encoder could not convert this video")
-	case strings.TrimSpace(stderr) == "":
-		// A card that fails makes FFmpeg say so. This one was ended: on Windows
-		// a killed converter looks like that.
-		f.reject(spec.Accel, reason)
 	default:
-		f.rejectFor(m, spec.Accel, stderr, reason)
+		f.reject(spec.Accel, reason)
 	}
 	f.diag = fallbackDiagnosticsFor(spec, args, stderr)
 }
@@ -157,8 +138,7 @@ func hardwareDisplayName(hw core.HWAccel) string {
 
 func (m *Manager) hardwareAvailable(c Command) bool {
 	if runner, ok := m.runner.(hardwareRunner); ok {
-		available, _ := runner.gate.availability(c, runner.log)
-		return available
+		return runner.gate.denial(c, runner.log) == nil
 	}
 	return true
 }
@@ -194,13 +174,6 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 	noteReason := func(reason core.SoftwareEncodeReason) {
 		if softwareReason == "" || reason == core.SoftwareEncodeBusy {
 			softwareReason = reason
-		}
-	}
-	noteDenial := func(denial *hardwareDenial) {
-		if errors.Is(denial.cause, errHardwareCoolingDown) {
-			noteReason(core.SoftwareEncodeFailed)
-		} else {
-			noteReason(core.SoftwareEncodeBusy)
 		}
 	}
 	skip := func(st *hardwareState, reason string) {
@@ -259,9 +232,9 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 		// Check encode capacity before queuing source-specific decode probes.
 		runner, guarded := m.runner.(hardwareRunner)
 		if contended == nil && guarded {
-			if denial := runner.gate.denial(cmd, runner.log); denial != nil {
-				skip(st, "device is busy or cooling down")
-				noteDenial(denial)
+			if runner.gate.denial(cmd, runner.log) != nil {
+				skip(st, "device is busy")
+				noteReason(core.SoftwareEncodeBusy)
 				continue
 			}
 		}
@@ -313,13 +286,13 @@ func (m *Manager) pickRunHardware(root *hardwareState, original runSpec, failed 
 		if guarded {
 			if denial := runner.gate.denial(cmd, runner.log); denial != nil {
 				if contended != nil {
-					*contended = *contended || denial.cause != errHardwareCoolingDown
+					*contended = true
 				}
 				if rejected != nil {
 					rejected(continuationPlan(spec, denial.String()))
 				}
-				skip(st, "device is busy or cooling down")
-				noteDenial(denial)
+				skip(st, "device is busy")
+				noteReason(core.SoftwareEncodeBusy)
 				continue
 			}
 		}

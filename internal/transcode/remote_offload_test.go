@@ -12,21 +12,6 @@ import (
 	"github.com/braedonsaunders/ether/internal/config"
 )
 
-func TestWorkingHardwareEncoderSurvivesFailures(t *testing.T) {
-	var changes atomic.Int32
-	m := newTestManager(t, newFakeRunner(), config.Transcode{HWAccel: "auto", MaxTranscodes: 2}, WithOnChange(func() { changes.Add(1) }))
-	hw := m.HWAccel()
-	if hw.Name == "" || hw.Name == AccelNone || len(hw.Encoders) == 0 || !m.WorkingHardwareEncoder() {
-		t.Fatalf("expected detected hardware encoder under hwAccel=auto, got %+v", hw)
-	}
-	before := changes.Load()
-	m.RecordHardwareFailure(hw)
-	m.RecordHardwareFailure(hw)
-	if !m.WorkingHardwareEncoder() || changes.Load() != before {
-		t.Fatal("failed streams took the card from the other nodes")
-	}
-}
-
 func TestRuntimeHardwareFailureKeepsNodeInPool(t *testing.T) {
 	fr := newFakeRunner()
 	fr.failStart = func(args []string) (string, bool) {

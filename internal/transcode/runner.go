@@ -42,10 +42,9 @@ type Command struct {
 	// The RTX video encoder is a separate process from its audio muxer.
 	audioForHardwareVideo bool
 	// Capability probes deliberately try unsupported profiles and options.
-	hardwareProbe              bool
-	hardwareBackend            string
-	hardwareRejectedParameters func() bool
-	hardwareWait               *time.Duration
+	hardwareProbe   bool
+	hardwareBackend string
+	hardwareWait    *time.Duration
 }
 
 // Process is a started long-running command (an ffmpeg HLS run).

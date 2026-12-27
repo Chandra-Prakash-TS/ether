@@ -173,7 +173,7 @@ func TestHardwareCapacitySharesRetiringPlaybackSlot(t *testing.T) {
 	replacement := opening
 	replacement.hardwareReservation = nil
 	replacement.hardwareLoad.width, replacement.hardwareLoad.height, replacement.hardwareLoad.tenBit = 3840, 2160, true // the full budget
-	if available, _ := gate.availability(replacement, log); !available {
+	if gate.denial(replacement, log) != nil {
 		t.Fatal("outgoing rung blocked the replacement's route")
 	}
 	next, err := gate.acquire(ctx, replacement, log)

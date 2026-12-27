@@ -5,7 +5,6 @@ package transcode
 
 import (
 	"bytes"
-	"cmp"
 	"container/list"
 	"context"
 	"crypto/rand"
@@ -381,33 +380,25 @@ type Manager struct {
 	// result (or failed for good, or the manager closed). With deferred
 	// detection, hwStart starts it once and rtxGOOS is kept for the RTX
 	// setup that starts with it.
-	hwReady         chan struct{}
-	hwReadyOnce     sync.Once
-	lookBegan       atomic.Int64 // when the first detection was asked for
-	hwStart         sync.Once
-	rtxGOOS         string
-	retired         []*hardwareState
-	textCues        textCueStore
-	slotChanged     chan struct{}
-	slotViewers     list.List
-	slotHolders     []*transcodeSlot
-	onSlotChange    []func()
-	onChangeHooks   []func()
-	hwGate          *hardwareCapacity
-	hwFailed        map[hardwareRoute]time.Time
-	hwSuspect       map[hardwareRoute]cardFault // failed one stream, and nothing has worked since
-	hwAside         map[hardwareRoute]cardAside // taken from everybody, see card_aside.go
-	hwLastAside     map[hardwareRoute]time.Time
-	hwWhole         *hardwareState // with the cards that are set aside, or nil
-	hwWholeKeys     *hardwareInputKeys
-	hwDoubt         atomic.Bool // a card is suspect or set aside
-	hwLastWorking   bool
-	hwWorkingKnown  bool
-	hwCooldownTimer *time.Timer
-	subtitleMu      sync.Mutex
-	continuousWG    sync.WaitGroup
-	slateMu         sync.Mutex
-	subtitles       subtitleCache
+	hwReady        chan struct{}
+	hwReadyOnce    sync.Once
+	lookBegan      atomic.Int64 // when the first detection was asked for
+	hwStart        sync.Once
+	rtxGOOS        string
+	retired        []*hardwareState
+	textCues       textCueStore
+	slotChanged    chan struct{}
+	slotViewers    list.List
+	slotHolders    []*transcodeSlot
+	onSlotChange   []func()
+	onChangeHooks  []func()
+	hwGate         *hardwareCapacity
+	hwLastWorking  bool
+	hwWorkingKnown bool
+	subtitleMu     sync.Mutex
+	continuousWG   sync.WaitGroup
+	slateMu        sync.Mutex
+	subtitles      subtitleCache
 
 	// qsvModeFailed holds Quick Sync rate controls whose encode failed on a
 	// device during playback (qsv.go). Guarded by qsvModeMu.
@@ -2282,7 +2273,6 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		log:                     m.log.With("session", id, "initialRelease", req.ReleaseID),
 		created:                 time.Now(),
 		sessionInput: sessionInput{
-			gpuFailover:         hardwareFailover{stream: cmp.Or(req.ReleaseID, req.ActivitySourceID, id)},
 			releaseID:           req.ReleaseID,
 			softSubtitleStream:  softSubtitleStream,
 			rtxTimeline:         enhancementSelected(d),
@@ -2623,7 +2613,6 @@ func (m *Manager) Close() error {
 	m.mu.Lock()
 	if !m.closed {
 		m.closed = true
-		m.stopCooldownTimerLocked()
 		if m.rtxSetup != nil {
 			m.rtxSetup.cancel()
 		}
@@ -2649,12 +2638,8 @@ func (m *Manager) Close() error {
 			}
 		}
 		retired := m.retired
-		aside := m.hwWhole != nil
-		if aside {
-			retired = append(retired, m.hwWhole)
-		}
 		m.retired = nil
-		go m.drainShutdownWorkers(m.shutdownWorkers, legacyHTTP, retired, aside)
+		go m.drainShutdownWorkers(m.shutdownWorkers, legacyHTTP, retired)
 	}
 	workersDone := m.shutdownWorkers
 	lives := make([]*encoderLifetime, 0, len(m.encoders))
@@ -2720,15 +2705,14 @@ func (m *Manager) Close() error {
 	return err
 }
 
-func (m *Manager) drainShutdownWorkers(done chan struct{}, legacyHTTP []*httpSession, retired []*hardwareState, aside bool) {
+func (m *Manager) drainShutdownWorkers(done chan struct{}, legacyHTTP []*httpSession, retired []*hardwareState) {
 	defer close(done)
 	if m.hardwareSourceDone != nil {
 		<-m.hardwareSourceDone
 	}
 	if m.hwDetect != nil {
 		<-m.hwDetect.done
-		if (m.hwDetect.forceDecodeEpoch > m.hwDetect.doneEpoch || aside) &&
-			m.hwDetect.savedKey != "" {
+		if m.hwDetect.forceDecodeEpoch > m.hwDetect.doneEpoch && m.hwDetect.savedKey != "" {
 			m.invalidateHardwareCache(m.hwDetect.savedKey)
 		}
 	}

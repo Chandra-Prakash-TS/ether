@@ -2,44 +2,9 @@ package transcode
 
 import (
 	"slices"
-	"time"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
-
-const hardwareHealthCooldown = 5 * time.Minute
-
-func (g *hardwareCapacity) coolingDown(hw core.HWAccel) bool { return g.rests(hw) > 0 }
-
-// rests is how long new work still stays off hw after a failure.
-func (g *hardwareCapacity) rests(hw core.HWAccel) time.Duration {
-	if g == nil || hw.Name == "" || hw.Name == AccelNone {
-		return 0
-	}
-	device, budget, _ := hardwareCommand(Command{
-		hardwareBackend: hw.Name,
-		hardwareDevice:  hw.Device,
-	})
-	if budget == 0 || device == "" {
-		return 0
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if st := g.devices[device]; st != nil {
-		return time.Until(st.until)
-	}
-	return 0
-}
-
-func (m *Manager) hardwareGateLocked() *hardwareCapacity {
-	if m.hwGate != nil {
-		return m.hwGate
-	}
-	if runner, ok := m.runner.(hardwareRunner); ok {
-		return runner.gate
-	}
-	return nil
-}
 
 // OnChange registers an additional callback invoked (outside m.mu) whenever
 // owner-visible transcoder capability or hardware encoder health changes.
@@ -67,48 +32,11 @@ func (m *Manager) notifyChange() {
 	}
 }
 
-func (m *Manager) stopCooldownTimerLocked() {
-	if m.hwCooldownTimer != nil {
-		m.hwCooldownTimer.Stop()
-		m.hwCooldownTimer = nil
-	}
-}
-
-func (m *Manager) scheduleCooldownTimerLocked(now time.Time) {
-	m.stopCooldownTimerLocked()
-	if m.closed || m.hwLastWorking {
-		return
-	}
-	var delay time.Duration
-	sooner := func(left time.Duration) {
-		if left > 0 && (delay == 0 || left < delay) {
-			delay = left
-		}
-	}
-	for _, until := range m.hwFailed {
-		sooner(until.Sub(now))
-	}
-	if gate := m.hardwareGateLocked(); gate != nil {
-		for _, st := range m.currentHardware().devices() {
-			sooner(gate.rests(st.hw))
-		}
-	}
-	if delay == 0 {
-		return
-	}
-	m.hwCooldownTimer = time.AfterFunc(delay, func() {
-		// Re-check WorkingHardwareEncoder so expiry updates hwLastWorking and
-		// fires onChange hooks, allowing the node to rejoin the pool automatically.
-		m.WorkingHardwareEncoder()
-	})
-}
-
 // workingHardwareEncoder evaluates current hardware encoder usability without
 // mutating tracked health state or invoking onChange callbacks.
 func (m *Manager) workingHardwareEncoder() bool { return len(m.workingHardware()) > 0 }
 
-// workingHardware lists the devices that can encode now: none that has failed
-// and rests.
+// workingHardware lists the devices that can encode now.
 func (m *Manager) workingHardware() []*hardwareState {
 	if m == nil {
 		return nil
@@ -117,25 +45,19 @@ func (m *Manager) workingHardware() []*hardwareState {
 	if st == nil || st.detectErr != "" {
 		return nil
 	}
-	now := m.now()
 	m.mu.Lock()
-	if m.closed || m.cfg.VideoEncodeBlocked() || m.cfg.VideoTranscodingOff() {
-		m.mu.Unlock()
+	off := m.closed || m.cfg.VideoEncodeBlocked() || m.cfg.VideoTranscodingOff()
+	m.mu.Unlock()
+	if off {
 		return nil
 	}
 	var working []*hardwareState
 	for _, dev := range st.devices() {
-		if dev == nil || dev.hw.Name == "" || dev.hw.Name == AccelNone || len(dev.hw.Encoders) == 0 {
-			continue
+		if dev != nil && dev.hw.Name != "" && dev.hw.Name != AccelNone && len(dev.hw.Encoders) != 0 {
+			working = append(working, dev)
 		}
-		if until, failed := m.hwFailed[routeFor(dev.hw)]; failed && now.Before(until) {
-			continue
-		}
-		working = append(working, dev)
 	}
-	gate := m.hardwareGateLocked()
-	m.mu.Unlock()
-	return slices.DeleteFunc(working, func(dev *hardwareState) bool { return gate != nil && gate.coolingDown(dev.hw) })
+	return working
 }
 
 // ToneMapsOnProcessor reports that the processor would decode this film or take
@@ -156,38 +78,24 @@ func (m *Manager) ToneMapsOnProcessor(info core.MediaInfo, d core.Decision) bool
 	})
 }
 
-// refreshHardwareHealth updates tracked hardware health state (pruning expired
-// cooldown entries and arming/disarming the cooldown expiry timer) and reports
-// the current health verdict plus whether it changed since the last observation.
+// refreshHardwareHealth reports whether a hardware encoder works, and whether
+// that has changed since the last observation.
 func (m *Manager) refreshHardwareHealth() (working bool, changed bool) {
 	if m == nil {
 		return false, false
 	}
-	now := m.now()
 	next := m.workingHardwareEncoder()
 	m.mu.Lock()
-	for route, until := range m.hwFailed {
-		if !now.Before(until) {
-			delete(m.hwFailed, route)
-			if m.hwWhole == nil {
-				delete(m.hwAside, route)
-			}
-		}
-	}
 	changed = !m.closed && m.hwWorkingKnown && m.hwLastWorking != next
 	m.hwLastWorking = next
 	m.hwWorkingKnown = true
-	m.scheduleCooldownTimerLocked(now)
 	m.mu.Unlock()
 	return next, changed
 }
 
 // WorkingHardwareEncoder reports whether this manager currently has at least
-// one detected, usable hardware video encoder that is not failed or cooling
-// down. The verdict is based on detected working hardware regardless of whether
-// hwAccel is set to "auto" or an explicit accelerator name. If a previously
-// recorded cooldown has lapsed, tracked health is refreshed and onChange hooks
-// are notified so the node can rejoin the accepting pool automatically.
+// one detected, usable hardware video encoder, whether hwAccel is "auto" or
+// names an accelerator. A change is told to the onChange hooks.
 func (m *Manager) WorkingHardwareEncoder() bool {
 	if m == nil {
 		return false

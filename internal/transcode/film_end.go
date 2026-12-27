@@ -83,8 +83,8 @@ func (s *Session) askProcessorLocked(r *run) bool {
 	return true
 }
 
-// judgeSilentCardLocked sets the card aside once the processor has made a picture where
-// the card found none. A segment with nothing but sound is no picture. When the processor
+// judgeSilentCardLocked leaves the film with the processor once that has made a picture
+// where the card found none. A segment with nothing but sound is no picture. When the processor
 // ends without one, or has begun at another place, the card was right.
 func (s *Session) judgeSilentCardLocked(r *run, ended bool) {
 	card := s.silentCard
@@ -104,7 +104,4 @@ func (s *Session) judgeSilentCardLocked(r *run, ended bool) {
 	}
 	encoder, _ := r.spec.videoEncoder()
 	s.emitTranscodeFallback(card.hw.Name, encoder, "hardware video reader delivered no picture")
-	if s.m.cardFailed(*card.hw, s.gpuFailover.stream, false) {
-		go s.m.notifyChange()
-	}
 }

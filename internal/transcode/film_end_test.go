@@ -90,12 +90,6 @@ func TestFilmEndsWithItsCopyAndTheCardStays(t *testing.T) {
 			if ended != tc.ends {
 				t.Errorf("the film ended: %v", ended)
 			}
-			m.mu.Lock()
-			blamed := len(m.hwSuspect)+len(m.hwFailed) != 0
-			m.mu.Unlock()
-			if blamed {
-				t.Error("one film took the card from everybody")
-			}
 			s.mu.Lock()
 			moved := s.forceCPU
 			s.mu.Unlock()
@@ -182,9 +176,6 @@ func TestTheProcessorLooksWhereACardFoundNothing(t *testing.T) {
 					}
 					if finds == picture {
 						rec.WaitFor(t, events.EventPlaybackTranscodeFallback, time.Minute)
-						if cardsAside(m) != 0 {
-							t.Error("one film took the card from everybody")
-						}
 						if enc := argValue(fr.lastStart(), "-c:v"); enc != "libx264" {
 							t.Errorf("goes on with %s", enc)
 						}
@@ -195,9 +186,6 @@ func TestTheProcessorLooksWhereACardFoundNothing(t *testing.T) {
 						defer s.mu.Unlock()
 						return s.silentCard.hw == nil && !s.forceCPU
 					})
-					if cardsAside(m) != 0 {
-						t.Error("the card is set aside")
-					}
 				})
 			}
 		}

@@ -1,7 +1,6 @@
 package transcode
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -368,13 +367,6 @@ var errLiveHardware = errors.New("transcode: live hardware decoder or video filt
 // liveProcessFault is about one picture: the card decodes it, and a filter can't take it.
 const liveProcessFault = "The graphics hardware could not resize or process this video"
 
-// cardFault reports a failure that others would meet with the card as well.
-// A card that is short of memory is. The fault must have been told.
-func (d *continuousDecoder) cardFault() bool {
-	return d.faultReason != "" && (d.faultReason != liveProcessFault || d.decodeDeviceFault.Load() ||
-		strings.Contains(strings.ToLower(d.faultLine), "cannot allocate memory"))
-}
-
 // Stderr is read by FFmpeg's process waiter. Signal without waiting for any
 // socket, frame consumer, log handler, or process exit.
 func liveHardwareFault(line string) string {
@@ -487,15 +479,6 @@ func (d *liveHardwareDecoder) Next(ctx context.Context) (RawFrame, error) {
 			state.failover.reject(d.accel, reason)
 			state.failover.diag = liveDecodeDiagnostics(d.request, dec.args, dec.said())
 			state.mu.Unlock()
-			// One channel's picture must not take the card away from every film.
-			fault := errors.Is(err, errLiveHardware)
-			if fault && dec.cardFault() && d.life.Value(measuringKey{}) == nil &&
-				d.manager.cardFailed(d.accel, cmp.Or(d.request.Channel, d.request.LiveInputKey, d.request.SessionID), cardGone(dec.said())) {
-				go d.manager.notifyChange()
-			}
-			if !fault || dec.cardFault() {
-				coolDownHardwareProcess(dec.proc)
-			}
 		}
 		if d.delivered {
 			dec.cancel()
@@ -560,5 +543,4 @@ func (d *liveHardwareDecoder) ConfirmLiveVideoRate() {
 	state.mu.Lock()
 	state.misses = 0
 	state.mu.Unlock()
-	d.manager.cardWorks(d.accel)
 }

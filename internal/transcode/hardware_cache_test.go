@@ -558,7 +558,6 @@ func TestHardwareCacheRuntimeDeviceFailureFallsBackDuringSamePlay(t *testing.T) 
 	if hw := m.HWAccel().Name; hw != AccelVideoToolbox || m.HardwareCapabilityKey() != savedKey {
 		t.Fatalf("one stream took the card from everybody: %s", hw)
 	}
-	m.cardFailed(m.HWAccel(), "another stream", false)
 	fr.mu.Lock()
 	sawGPU, sawCPU := false, false
 	for _, args := range fr.starts {
@@ -574,9 +573,6 @@ func TestHardwareCacheRuntimeDeviceFailureFallsBackDuringSamePlay(t *testing.T) 
 	fr.mu.Unlock()
 	if !sawGPU || !sawCPU || probesDuringPlay != 0 {
 		t.Fatalf("same play: GPU tried = %t, CPU tried = %t, probe commands = %d", sawGPU, sawCPU, probesDuringPlay)
-	}
-	if hw := m.HWAccel().Name; hw != AccelVideoToolbox || m.HardwareCapabilityKey() != savedKey {
-		t.Fatalf("two streams took the card from everybody: %s", hw)
 	}
 	if err := session.Close(); err != nil {
 		t.Fatal(err)

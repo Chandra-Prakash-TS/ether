@@ -2,7 +2,6 @@ package transcode
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -146,9 +145,8 @@ func (e *continuousEncoder) recoverFromEncoderFailure(child **continuousChild, t
 	return nil
 }
 
-// judgeHardware takes this encoder off a card that failed. Others are asked to leave
-// it only when FFmpeg reports a fault: a busy machine, a full disk and a kill from
-// outside end a converter too, and say nothing about the card.
+// judgeHardware takes this encoder, and nobody else's, off a card that failed. A kill
+// from outside says nothing about the card: the next converter starts on it again.
 func (e *continuousEncoder) judgeHardware(old *continuousChild, err error, silent bool) {
 	const reason = "live hardware encoder failed"
 	spec := runSpec{Accel: old.accel, Decision: e.req.Decision}
@@ -166,7 +164,7 @@ func (e *continuousEncoder) judgeHardware(old *continuousChild, err error, silen
 	if silent || errors.Is(err, io.EOF) || !looksLikeEncoderFailure(said, spec) || e.ctx.Value(measuringKey{}) != nil {
 		e.gpuFailover.reject(old.accel, reason)
 	} else {
-		e.gpuFailover.rejectEncoderFailure(e.m, spec, nil, said, reason)
+		e.gpuFailover.rejectEncoderFailure(spec, nil, said, reason)
 	}
 	e.gpuFailover.diag = fallbackDiagnosticsFor(runSpec{Accel: old.accel}, nil, err.Error())
 }
@@ -232,7 +230,6 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 		m:                 m,
 		hw:                m.hardware(),
 		slot:              slot,
-		gpuFailover:       hardwareFailover{stream: cmp.Or(r.Channel, r.SessionID)},
 	}
 	enc.index = newContinuousSegmentIndex(enc)
 	if r.DVRCache == nil {
@@ -308,9 +305,6 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 		progressAt := time.Now()
 		stalled := func(feeding bool) bool {
 			next := enc.index.nextSeq()
-			if watched == child && published < next && child.hardware {
-				m.cardWorks(child.accel)
-			}
 			if watched != child || published != next || !feeding {
 				watched, published, progressAt = child, next, time.Now()
 				return false

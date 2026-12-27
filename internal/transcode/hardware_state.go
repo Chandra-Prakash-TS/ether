@@ -261,7 +261,6 @@ type hwDetectWorker struct {
 	confirmQuiet     bool   // such a run is due
 	quietUntil       time.Time
 	forceDecodeEpoch uint64
-	cardAside        bool // the stored result no longer counts
 	startupInputs    hardwareInputKeys
 	startupConfig    config.Transcode
 	savedCompatible  string
@@ -309,18 +308,21 @@ func (m *Manager) scheduleHWDetectLocked(forceDecode bool) bool {
 	return true
 }
 
+// processorOnly is st without any card.
+func (st *hardwareState) processorOnly() *hardwareState {
+	return &hardwareState{ffmpeg: st.ffmpeg, ffprobe: st.ffprobe, doviTool: st.doviTool, version: st.version,
+		hw: core.HWAccel{Name: AccelNone, Encoders: st.feat.processorEncoders()}, feat: st.feat.withoutHardwareFilters(), pending: true}
+}
+
 // Only the state and its published facts change here. The existing playback
 // keeps its encoder snapshot and follows its ordinary fallback path.
 func (m *Manager) invalidateHardwareFactsLocked() {
 	m.hardwareKeys.Store(nil)
 	st := m.currentHardware()
-	if whole := m.forgetAsideLocked(); whole != nil {
-		st = whole
-	}
 	if st.hw.Name == "" || st.hw.Name == AccelNone {
 		return
 	}
-	m.state.Store(st.processorOnly(""))
+	m.state.Store(st.processorOnly())
 	m.retired = append(m.retired, st)
 }
 
@@ -341,7 +343,6 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			m.detecting.Store(false)
 			return
 		case <-quietTick:
-			m.askCardAside(w)
 			if !m.detecting.Load() {
 				if w.confirmQuiet && m.hardwareChecksIdle() {
 					w.confirmQuiet = false
@@ -444,15 +445,13 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 						m.loadHardwareMeasurements(ctx, device, decode)
 					}
 				}
-				if !matched {
-				}
 			}
 			if matched {
 				m.mu.Lock()
 				accepted := !m.closed && epoch == w.epoch && ctx.Err() == nil
 				if accepted {
 					w.doneEpoch, w.attempt = epoch, nil
-					m.storeHardwareKeysLocked(&keys)
+					m.hardwareKeys.Store(&keys)
 					if w.savedCompatible == "" {
 						m.hardwareVerdictRevision.Add(1)
 					}
@@ -505,18 +504,6 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 				next = nil
 			}
 		}
-		if err == nil && next != nil && next.detectErr == "" {
-			m.mu.Lock()
-			missing := m.asideMissingLocked(next)
-			whole := m.hwWhole
-			m.mu.Unlock()
-			if missing {
-				// A card that was set aside still doesn't work. What is known
-				// about it stays, and it is asked again.
-				next.closeExcept(prev, whole)
-				next = nil
-			}
-		}
 		canceled := ctx.Err() != nil
 		cancel()
 		if err != nil || next == nil || canceled {
@@ -550,17 +537,12 @@ func (m *Manager) runHWDetect(w *hwDetectWorker) {
 			w.doneEpoch = epoch
 			w.attempt = nil
 			old := m.state.Swap(next)
-			if whole := m.forgetAsideLocked(); whole != nil {
-				old = whole
-			}
 			m.detecting.Store(false)
 			if next.detectErr == "" {
 				if keys.full != "" {
 					m.hardwareKeys.Store(&keys)
 				}
 				m.graphErr = ""
-				clear(m.hwFailed)
-				m.stopCooldownTimerLocked()
 			}
 			if old != nil && old != emptyHardwareState && old != next {
 				if m.sessionsIdleLocked() {
@@ -716,12 +698,12 @@ func (m *Manager) closeRetiredHardwareIfIdle() {
 		m.mu.Unlock()
 		return
 	}
-	cur, whole := m.currentHardware(), m.hwWhole
+	cur := m.currentHardware()
 	toClose := m.retired
 	m.retired = nil
 	m.mu.Unlock()
 	for _, st := range toClose {
-		st.closeExcept(cur, whole)
+		st.closeExcept(cur)
 	}
 }
 

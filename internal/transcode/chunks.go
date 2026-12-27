@@ -1644,7 +1644,6 @@ func (s *Session) collectChunks(r *run, exited bool) {
 		}
 		done[n] = true
 		r.produced++
-		r.cardWorksLocked(s.m)
 		if n > r.maxDone {
 			r.maxDone = n
 		}

@@ -77,13 +77,58 @@ func TestACrashWithoutAPictureIsAnEmptyRun(t *testing.T) {
 	}
 }
 
+// exitedWith is what is told of a converter that ended with an exit code, as on Windows
+// one does that somebody killed.
+func exitedWith(t *testing.T, code string) error {
+	t.Helper()
+	args := []string{"/bin/sh", "-c", "exit " + code}
+	if runtime.GOOS == "windows" {
+		args = []string{os.Getenv("ComSpec"), "/c", "exit", code}
+	}
+	err := exec.Command(args[0], args[1:]...).Run()
+	if err == nil {
+		t.Fatal("it ended well")
+	}
+	return err
+}
+
+func TestOnlyAConverterThatSaysNothingIsStartedAgain(t *testing.T) {
+	ended := exitedWith(t, "1")
+	for _, c := range []struct {
+		produced int
+		said     string
+		err      error
+		want     bool
+	}{
+		{12, "", ended, true},
+		{0, "", ended, false}, // it never made a piece: that can be the film or the card
+		{12, "[h264_qsv @ 0x1] Error during encoding: device failed (-17)", ended, false},
+		{12, "", errors.New("it could not be started"), false},
+		{12, "", nil, false},
+	} {
+		r := &run{produced: c.produced, stderr: newTailBuffer(4)}
+		r.stderr.add(c.said)
+		if got := r.endedWithoutAWord(c.err); got != c.want {
+			t.Errorf("%d pieces, %q, %v: %v", c.produced, c.said, c.err, got)
+		}
+	}
+}
+
 // Somebody kills the converter of a healthy film, as a machine short of memory does. It
 // goes on twice on the same copy and the same card. The third time in a row the film goes
-// the way of a failed source.
+// the way of a failed source, and on Windows, where nobody knows that it was a kill, the
+// way of a failed card.
 func TestAKilledConverterStartsAgainOnTheSameCopy(t *testing.T) {
-	killed := diedOf(t, "KILL", false)
-	for name, dash := range map[string]bool{"HLS": false, "DASH": true} {
+	for name, tc := range map[string]struct {
+		killed        error
+		dash, windows bool
+	}{
+		"HLS":            {killed: diedOf(t, "KILL", false)},
+		"DASH":           {killed: diedOf(t, "KILL", false), dash: true},
+		"HLS on Windows": {killed: exitedWith(t, "1"), windows: true},
+	} {
 		t.Run(name, func(t *testing.T) {
+			killed, dash := tc.killed, tc.dash
 			fr := newFakeRunner()
 			fr.segGate = make(chan struct{}, 1000)
 			var gaveUp atomic.Int32
@@ -129,6 +174,13 @@ func TestAKilledConverterStartsAgainOnTheSameCopy(t *testing.T) {
 			}
 
 			kill()
+			if tc.windows {
+				waitFor(t, "the third kill in a row counts", func() bool { return fr.startCount() == 4 })
+				if now := argValue(fr.lastStart(), "-c:v"); now != "libx264" || gaveUp.Load() != 0 {
+					t.Errorf("the film goes on with %s, and the copy was given up %d times", now, gaveUp.Load())
+				}
+				return
+			}
 			waitFor(t, "the third kill in a row counts", func() bool { return gaveUp.Load() > 0 })
 			if aside := cardsAside(m); aside != 0 {
 				t.Errorf("three kills set %d cards aside", aside)

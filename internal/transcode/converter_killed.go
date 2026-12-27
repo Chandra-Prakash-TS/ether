@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os/exec"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -20,6 +21,14 @@ const (
 func killedFromOutside(err error) bool {
 	signal := endedBySignal(err)
 	return signal == syscall.SIGKILL || signal == syscall.SIGTERM
+}
+
+// endedWithoutAWord reports a converter that made pieces and then ended with an error it
+// says nothing about. ffmpeg always says why it gives up, so this one was killed or fell
+// over. Windows has no signals: there a killed one only leaves an exit code.
+func (r *run) endedWithoutAWord(err error) bool {
+	var exit *exec.ExitError
+	return r.produced > 0 && errors.As(err, &exit) && strings.TrimSpace(r.stderr.String()) == ""
 }
 
 // dividedByZero reports a converter that crashed so. ffmpeg's DASH writer does on Intel and
@@ -48,7 +57,7 @@ func (s *Session) restartKilledLocked(r *run, err error) bool {
 	// The pieces of a measured archive and of a relayed copy can't be begun again at a
 	// segment: a scene would come twice, or at the wrong place.
 	if s.cur != r || s.liveInput || s.archiveInput || s.measuredArchive || r.spec.RelayCopyStream || s.inputFailed || s.handoff != nil || r.stalled ||
-		r.hardwareFailure != "" || r.decodeFallback != "" || !killedFromOutside(err) || s.clientGoneLocked(now) {
+		r.hardwareFailure != "" || r.decodeFallback != "" || !killedFromOutside(err) && !r.endedWithoutAWord(err) || s.clientGoneLocked(now) {
 		return false
 	}
 	kept := recentKills(s.killedAt, now)

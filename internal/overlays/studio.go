@@ -203,9 +203,7 @@ func marqueePresets() []Preset {
 				Artwork: "textless", Shade: "black", Badge: "on", LogoScale: 1.3, Details: []string{"genre", "year"},
 			}},
 		}}
-		if change != nil {
-			change(&p.Override)
-		}
+		change(&p.Override)
 		return p
 	}
 	line := func(o *StyleOverride) {
@@ -216,7 +214,10 @@ func marqueePresets() []Preset {
 		}
 	}
 	return []Preset{
-		look("marquee", "Marquee", "Title logo on a dark shade, for posters and wide cards", nil),
+		look("marquee", "Marquee", "Title logo on a dark shade, for posters and wide cards", func(o *StyleOverride) {
+			o.Layers.TopShade = nil
+			o.Layers.Logo.Anchor, o.Layers.Logo.Bottom, o.Layers.TitleText.Bottom = "bottom", .056, .056
+		}),
 		look("marquee_tint", "Marquee Tint", "The shade takes the artwork's own colour", func(o *StyleOverride) {
 			line(o)
 			o.Layers.TopShade = nil

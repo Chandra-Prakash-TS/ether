@@ -4,6 +4,7 @@ import {
   PRESTIGE_PALETTE,
   type DesignLayers,
   type InfoLine,
+  type LogoBox,
 } from "./designLayers";
 
 export type ArtworkMode = "" | "original" | "textless" | "textless_only";
@@ -506,19 +507,27 @@ function marqueePresets(): StudioPreset[] {
     ribbonShape: "off",
     qualityStyle: "off",
   };
+  const logo: LogoBox = {
+    maxWidth: 0.75,
+    maxHeight: 0.25,
+    bottom: 0.28,
+    anchor: "center",
+    capHeight: 0.2267,
+  };
+  const titleText = {
+    font: "bebasneue",
+    uppercase: true,
+    maxLines: 2,
+    size: 0.25,
+    lineHeight: 0.832,
+    bottom: 0.28,
+    shadow: 0.0053,
+    height: 0.2267,
+  };
   const layers: DesignLayers = {
     font: "inter",
-    logo: { maxWidth: 0.75, maxHeight: 0.25, bottom: 0.28, anchor: "center", capHeight: 0.2267 },
-    titleText: {
-      font: "bebasneue",
-      uppercase: true,
-      maxLines: 2,
-      size: 0.25,
-      lineHeight: 0.832,
-      bottom: 0.28,
-      shadow: 0.0053,
-      height: 0.2267,
-    },
+    logo,
+    titleText,
     topShade: { height: 0.4, opacity: 0.86, curve: 1, tint: "" },
     bottomShade: { height: 0.5, opacity: 0.88, curve: 1.5, tint: "" },
   };
@@ -551,7 +560,16 @@ function marqueePresets(): StudioPreset[] {
       id: "marquee",
       name: t("Marquee"),
       description: t("Title logo on a dark shade, for posters and wide cards"),
-      override: { ...plain, layers, canvas: { landscapeLook: look } },
+      override: {
+        ...plain,
+        layers: {
+          font: layers.font,
+          logo: { ...logo, anchor: "bottom", bottom: 0.056 },
+          titleText: { ...titleText, bottom: 0.056 },
+          bottomShade: layers.bottomShade,
+        },
+        canvas: { landscapeLook: look },
+      },
     },
     {
       id: "marquee_tint",

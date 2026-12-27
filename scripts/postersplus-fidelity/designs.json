@@ -177,6 +177,11 @@
  {
   "id": "tall-evidence",
   "title": "andor",
+  "query": "rdm=0&sm=hidden&bdm=0&lba=1&lbr=.056&tg=off"
+ },
+ {
+  "id": "tall-logo-middle",
+  "title": "andor",
   "query": "rdm=0&sm=hidden&bdm=0"
  },
  {

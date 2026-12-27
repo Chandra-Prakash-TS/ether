@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"sync"
@@ -45,6 +46,16 @@ func (g *tsGen) stuffing() (out []byte) {
 	return out
 }
 
+// unnamed moves sound and picture to packets the program doesn't name.
+func unnamed(b []byte) []byte {
+	for p := b; len(p) > 0; p = p[tsPacket:] {
+		if id := pid(p); id == 0x100 || id == 0x101 {
+			p[1], p[2] = p[1]&0xe0|0x02, byte(id)
+		}
+	}
+	return b
+}
+
 func without(b []byte, id int) (out []byte) {
 	for ; len(b) > 0; b = b[tsPacket:] {
 		if pid(b) != id {
@@ -62,6 +73,7 @@ func TestAChannelWithoutPicturesKeepsItsSound(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		after   func(g *tsGen, i int) []byte // after four seconds as usual
+		gap     time.Duration                // the longest wait, a second if not said
 		dry     bool                         // nothing more to store
 		stalled bool
 	}{
@@ -80,6 +92,34 @@ func TestAChannelWithoutPicturesKeepsItsSound(t *testing.T) {
 			psi := g.psi()
 			g.videoPID = 0
 			return append(psi, without(without(old, 0), 0x1000)...)
+		}},
+		{name: "one picture spread over ten seconds", gap: 2 * time.Second, after: func(g *tsGen, i int) []byte {
+			if i%250 == 0 {
+				return g.next()
+			}
+			return append(g.sound(1), g.pkt(g.video(), false, nil, make([]byte, 184))...)
+		}},
+		{name: "the program that is named first is empty", after: func(g *tsGen, i int) []byte {
+			psi := g.psi() // names 0x100 and 0x101
+			old := g.next()
+			return append(psi, unnamed(without(without(old, 0), 0x1000))...)
+		}},
+		{name: "the program changes its version", after: func(g *tsGen, i int) []byte {
+			b := g.next()
+			for p := b; len(p) > 0; p = p[tsPacket:] {
+				if pid(p) == 0x1000 {
+					p[payloadAt(p)+6] = 0xc1 | byte(i/260%32)<<1
+				}
+			}
+			return b
+		}},
+		{name: "the picture moves to another place each time", after: func(g *tsGen, i int) []byte {
+			g.videoPID = 0x110 + i/260
+			return g.next()
+		}},
+		{name: "two programs take turns", after: func(g *tsGen, i int) []byte {
+			g.videoPID, g.ac3 = 0x100+i/260%2*0x20, i/260%2 == 1
+			return g.next()
 		}},
 		{name: "only stuffing", after: func(g *tsGen, _ int) []byte { return g.stuffing() }, stalled: true},
 		{name: "no packets to be found", after: func(*tsGen, int) []byte { return noise }, dry: true, stalled: true},
@@ -121,7 +161,7 @@ func TestAChannelWithoutPicturesKeepsItsSound(t *testing.T) {
 					stalled = stalled || d.silence >= d.threshold
 					tap.mu.Unlock()
 				}
-				if dry := longest > time.Second; dry != tc.dry {
+				if dry := longest > max(tc.gap, time.Second); dry != tc.dry {
 					t.Errorf("the reader waited %v for something new", longest)
 				}
 				if stalled != tc.stalled {
@@ -161,5 +201,246 @@ func TestAPauseInsideAPictureLeavesItWhole(t *testing.T) {
 	s.reconnect(false)
 	if len(s.held) != 0 {
 		t.Fatal("the torn picture is kept for the next connection")
+	}
+}
+
+// clockedFeed gives a splicer the provider's bytes at their times.
+type clockedFeed struct {
+	s   *tsSplicer
+	now time.Time
+	out []byte
+}
+
+func (c *clockedFeed) feed(b []byte, after time.Duration) []byte {
+	c.now = c.now.Add(after)
+	c.s.arrive(c.now)
+	at := len(c.out)
+	c.out, _ = c.s.feed(b, c.out, int64(at))
+	return c.out[at:]
+}
+
+func newClockedFeed() *clockedFeed {
+	return &clockedFeed{s: newTSSplicer(), now: time.Unix(1_800_000_000, 0)}
+}
+
+// bigPicture is one picture in pieces of 20 ms, with sound beside it.
+func (g *tsGen) bigPicture(key bool, took time.Duration, packets int) (pieces [][]byte) {
+	var adapt []byte
+	if key {
+		adapt = []byte{0x40}
+	}
+	dts, n := g.dts, int(took/(20*time.Millisecond))
+	first := append(g.psi(), g.pkt(0x100, true, adapt, append(pesHeader(0xe0, dts, dts), make([]byte, 100)...))...)
+	for i := range n {
+		piece := first
+		first = nil
+		if i%2 == 0 {
+			piece = append(piece, g.sound(1)...)
+		}
+		for j := range packets / n {
+			body := make([]byte, 184)
+			body[0], body[1], body[2] = byte(i), byte(j>>8), byte(j)
+			piece = append(piece, g.pkt(0x100, false, nil, body)...)
+		}
+		pieces = append(pieces, piece)
+	}
+	return pieces
+}
+
+// pictures returns the bytes of each picture.
+func pictures(b []byte, id int) (out [][]byte) {
+	for ; len(b) > 0; b = b[tsPacket:] {
+		if pid(b) != id {
+			continue
+		}
+		if b[1]&0x40 != 0 {
+			out = append(out, nil)
+		}
+		if len(out) > 0 {
+			out[len(out)-1] = append(out[len(out)-1], b[payloadAt(b):tsPacket]...)
+		}
+	}
+	return out
+}
+
+// A big picture takes its time on the line, and the line dies before its end.
+// The next connection sends it again: it is in the store whole and once. If
+// it took so long that a part went on, the stream goes on at a keyframe, and
+// never with the second half missing.
+func TestABigPictureCutShort(t *testing.T) {
+	const packets = 11000 // 2 MB
+	for _, tc := range []struct {
+		took, died time.Duration
+		torn       bool
+	}{
+		{900 * time.Millisecond, 300 * time.Millisecond, false},
+		{900 * time.Millisecond, 700 * time.Millisecond, false},
+		{1500 * time.Millisecond, 1200 * time.Millisecond, false},
+		{2500 * time.Millisecond, 2 * time.Second, true},
+	} {
+		t.Run(tc.died.String(), func(t *testing.T) {
+			for _, dedupe := range []bool{false, true} {
+				g := &tsGen{cc: map[int]byte{}, dts: 90000, gop: 25}
+				c := newClockedFeed()
+				for range 26 {
+					c.feed(g.next(), 40*time.Millisecond)
+				}
+				before := g.dts - 3600
+				big := g.bigPicture(false, tc.took, packets)
+				for _, piece := range big[:tc.died/(20*time.Millisecond)] {
+					c.feed(piece, 20*time.Millisecond)
+				}
+				last := pictures(c.out, 0x100)
+				if torn := len(last[len(last)-1]) > 1000; torn != tc.torn {
+					t.Fatalf("a part of the picture is in the store: %v, want %v", torn, tc.torn)
+				}
+				c.s.reconnect(dedupe)
+				was := len(c.out)
+				again := &tsGen{cc: map[int]byte{}, dts: before - 25*3600, gop: 25}
+				for range 26 { // what it has kept comes in a burst
+					c.feed(again.next(), time.Millisecond)
+				}
+				for _, piece := range again.bigPicture(false, tc.took, packets) {
+					c.feed(piece, time.Millisecond)
+				}
+				resent := 0
+				for range 30 {
+					c.feed(again.next(), 40*time.Millisecond)
+				}
+				var want []byte
+				for _, piece := range big {
+					want = append(want, piece...)
+				}
+				whole := pictures(want, 0x100)[0]
+				for _, p := range pictures(c.out[was:], 0x100) {
+					if len(p) > 1000 {
+						resent++
+						if !tc.torn && !bytes.Equal(p[19:], whole[19:]) {
+							t.Fatalf("dedupe %v: %d bytes of the picture, want %d", dedupe, len(p), len(whole))
+						}
+					}
+				}
+				if !tc.torn && resent != 1 {
+					t.Errorf("dedupe %v: the picture is there %d times", dedupe, resent)
+				}
+				for i, p := range scanOut(t, c.out[was:]) {
+					if p.pid == 0x100 && p.pusi {
+						if tc.torn && !p.key {
+							t.Errorf("dedupe %v: packet %d goes on without a keyframe", dedupe, i)
+						}
+						break
+					}
+				}
+				checkOrder(t, c.out)
+			}
+		})
+	}
+}
+
+// checkOrder finds every step back in time and every break in the counters.
+func checkOrder(t *testing.T, b []byte) {
+	t.Helper()
+	dts, cc := map[int]int64{}, map[int]byte{}
+	for i, p := range scanOut(t, b) {
+		if p.hasTS {
+			if last, ok := dts[p.pid]; ok && p.dts <= last {
+				t.Fatalf("packet %d on %#x goes back from %d to %d", i, p.pid, last, p.dts)
+			}
+			dts[p.pid] = p.dts
+		}
+		if last, ok := cc[p.pid]; ok && p.payload && p.cc != (last+1)&0x0f {
+			t.Fatalf("packet %d on %#x: counter %d after %d", i, p.pid, p.cc, last)
+		}
+		cc[p.pid] = p.cc
+	}
+}
+
+// A new connection that brings sound and no picture gives its sound at once, and
+// the picture joins when it comes, at a keyframe. One that brings pictures is
+// entered at their first keyframe, however long that takes.
+func TestAReconnectWithoutPictures(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		dryFirst time.Duration // the old connection's last seconds: sound alone
+		clock    int64         // the new connection's own clock
+		unnamed  bool          // the program names neither, before and after
+		pictures bool          // the new one brings some, but no keyframe for eight seconds
+	}{
+		{name: "sound alone for ten seconds"},
+		{name: "sound alone, before and after", dryFirst: 12 * time.Second},
+		{name: "sound alone, on another clock", dryFirst: 12 * time.Second, clock: 1 << 32},
+		{name: "sound the program doesn't name", unnamed: true},
+		{name: "pictures, the keyframe late", pictures: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := &tsGen{cc: map[int]byte{}, dts: 90000, gop: 25}
+			c := newClockedFeed()
+			sent := func(b []byte) []byte {
+				if tc.unnamed {
+					return unnamed(b)
+				}
+				return b
+			}
+			for range 60 {
+				c.feed(sent(g.next()), 40*time.Millisecond)
+			}
+			for range tc.dryFirst / (40 * time.Millisecond) {
+				c.feed(g.sound(1), 40*time.Millisecond)
+			}
+			c.s.reconnect(false)
+			was := len(c.out)
+			n := &tsGen{cc: map[int]byte{}, dts: g.dts + 90000 + tc.clock, gop: 1 << 30, frame: 1}
+			quiet, longest := time.Duration(0), time.Duration(0)
+			for i := range 250 {
+				var b []byte
+				if i%10 == 0 {
+					b = n.psi()
+				}
+				if tc.pictures {
+					b = append(b, n.next()...)
+				} else {
+					b = append(b, n.sound(1)...)
+				}
+				quiet += 40 * time.Millisecond
+				got := c.feed(sent(b), 40*time.Millisecond)
+				if len(without(got, 0x101)) < len(got) || len(without(got, 0x201)) < len(got) {
+					quiet = 0
+				}
+				longest = max(longest, quiet)
+				if tc.pictures && i == 199 {
+					if len(c.out) != was {
+						t.Fatal("entered before the keyframe")
+					}
+					n.gop, n.frame = 25, 0
+				}
+			}
+			if !tc.pictures && longest > 1200*time.Millisecond {
+				t.Errorf("the reader waited %v for the sound", longest)
+			}
+			if tc.unnamed {
+				checkOrder(t, c.out)
+				return
+			}
+			// The picture is back, in the middle of a group.
+			n.gop, n.frame = 25, 10
+			for range 60 {
+				c.feed(n.next(), 40*time.Millisecond)
+			}
+			first := true
+			shown := 0
+			for _, p := range scanOut(t, c.out[was:]) {
+				if p.pid == 0x100 && p.pusi {
+					if first && !p.key {
+						t.Error("the picture joins without a keyframe")
+					}
+					first = false
+					shown++
+				}
+			}
+			if shown < 40 {
+				t.Errorf("%d pictures after the keyframe", shown)
+			}
+			checkOrder(t, c.out)
+		})
 	}
 }

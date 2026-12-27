@@ -231,6 +231,8 @@ func TestAFirstStartWaitsForTheSecondLongSegment(t *testing.T) {
 		"8 s":                 {piece: 8 * time.Second, pieces: 1}, // the next one comes after the wait
 		"4 s, Apple":          {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Platform: "tvOS"}},
 		"4 s, Chrome's own":   {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Platform: "web", NativeBrowserLiveHLS: true}},
+		"4 s, Vela's web":     {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Platform: "web"}},
+		"4 s, Vela, Android":  {piece: 4 * time.Second, pieces: 2, caps: core.ClientCaps{Platform: "android"}},
 		"4 s, Plex's own web": {piece: 4 * time.Second, pieces: 1, caps: core.ClientCaps{Product: "Plex Web"}},
 		"4 s, Jellyfin":       {piece: 4 * time.Second, pieces: 2, caps: core.ClientCaps{Protocol: "jellyfin", Platform: "Android"}},
 		"2 s, Jellyfin":       {piece: 2 * time.Second, pieces: 1, caps: core.ClientCaps{Protocol: "jellyfin", Platform: "Android"}},

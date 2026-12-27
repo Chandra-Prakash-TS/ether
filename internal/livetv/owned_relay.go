@@ -226,7 +226,7 @@ func (s *Service) newRelayProducer(ss *session, info core.MediaInfo, caps core.C
 			// of media before placing it at the live edge.
 			tl.startMinMedia, tl.startMedia = cut, cut
 		}
-		if opensBeforeItsPlaylist(caps) && !leavesStillPlaylist(caps) && !browserRelayStartup(caps) {
+		if opensBeforeItsPlaylist(caps) && !leavesStillPlaylist(caps) && !browserRelayStartup(caps) && !velaInTheBrowser(caps) {
 			tl.startPair = max(2*cut, 4*time.Second)
 			if began := ss.info.StartedAt; !began.IsZero() {
 				tl.startPairEnd = began.Add(startPairLimit)
@@ -258,6 +258,12 @@ func keyframeRelayOpening(info core.MediaInfo) bool {
 // apps whose patience with that call was measured are named here.
 func opensBeforeItsPlaylist(caps core.ClientCaps) bool {
 	return caps.Protocol == "vela" || caps.Protocol == "jellyfin"
+}
+
+// velaInTheBrowser is Vela's own player on a web page. It skips to the end of what
+// the first playlist holds, so a second segment brings it nothing but a later picture.
+func velaInTheBrowser(caps core.ClientCaps) bool {
+	return caps.Protocol == "vela" && strings.EqualFold(caps.Platform, "web")
 }
 
 func browserRelayStartup(caps core.ClientCaps) bool {

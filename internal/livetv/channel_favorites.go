@@ -7,11 +7,13 @@ import (
 	"github.com/braedonsaunders/ether/internal/favorites"
 )
 
+// ChannelFavorites are the channels a viewer starred. Whoever has never starred one, or
+// taken a star away, has those that the owner marked in the console.
 func (s *Service) ChannelFavorites(ctx context.Context, viewer *core.User) (map[string]bool, error) {
 	if viewer == nil || viewer.ID <= 0 {
 		return nil, nil
 	}
-	ids, err := favorites.ViewerChannelIDs(ctx, s.o.DB, s.o.WaitingLists, viewer.ID, 0)
+	ids, err := s.channelFavorites(ctx, viewer)
 	if err != nil {
 		return nil, err
 	}
@@ -20,4 +22,31 @@ func (s *Service) ChannelFavorites(ctx context.Context, viewer *core.User) (map[
 		out[id] = true
 	}
 	return out, nil
+}
+
+func (s *Service) channelFavorites(ctx context.Context, viewer *core.User) ([]string, error) {
+	ids, err := favorites.ViewerChannelIDs(ctx, s.o.DB, s.o.WaitingLists, viewer.ID, 0)
+	if err != nil || len(ids) > 0 {
+		return ids, err
+	}
+	if chose, err := favorites.ChoseChannels(ctx, s.o.DB, s.o.WaitingLists, viewer.ID); err != nil || chose {
+		return nil, err
+	}
+	return s.OwnerFavorites(ctx, viewer)
+}
+
+// OwnerFavorites are the channels that the owner marked, in the order of the lineup, those
+// that are closed to the viewer whatever is on left out.
+func (s *Service) OwnerFavorites(ctx context.Context, viewer *core.User) ([]string, error) {
+	channels, _, err := s.channelSnapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for i := range channels {
+		if c := &channels[i]; c.Favorite && s.audienceAllowed(ctx, viewer, *c) {
+			ids = append(ids, c.ID)
+		}
+	}
+	return ids, nil
 }

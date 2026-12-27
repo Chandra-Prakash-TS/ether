@@ -43,6 +43,64 @@ func ChannelIDs(ctx context.Context, db *sql.DB, viewerID int64, limit int) ([]s
 	return ids, rows.Err()
 }
 
+// ChoseChannels reports whether a viewer has a list of channels of their own: they starred
+// one or took a star away, also when none is left. Until then the owner's marks are theirs.
+func ChoseChannels(ctx context.Context, db store.Querier, lists core.WaitingLists, viewerID int64) (bool, error) {
+	if lists != nil {
+		for name := range lists.WaitingList(viewerID, core.FavoritesList) {
+			if subject, ok := subjectOf(name); ok && subject.Kind == KindChannel {
+				return true, nil
+			}
+		}
+	}
+	var chose bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM favorites_kind_revisions WHERE viewer_id=? AND kind='channel')
+		OR EXISTS(SELECT 1 FROM favorites_items WHERE viewer_id=? AND kind='channel')`, viewerID, viewerID).Scan(&chose)
+	return chose, err
+}
+
+// AdoptChannels makes the owner's marks a viewer's own list, before their first change of
+// it: one star more or less mustn't take the others away. It does nothing to a list of their
+// own. Callers of ChannelIDs recheck admission, so a channel that is closed to them just now
+// stays in it.
+func (s *Service) AdoptChannels(ctx context.Context, viewerID int64, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	if chose, err := ChoseChannels(ctx, s.o.DB, s.o.Waiting, viewerID); err != nil || chose {
+		return err
+	}
+	tx, err := s.o.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := store.LockKey(ctx, store.DialectOf(s.o.DB), tx, fmt.Sprintf("favorites:viewer:%d", viewerID)); err != nil {
+		return err
+	}
+	if chose, err := ChoseChannels(ctx, tx, nil, viewerID); err != nil || chose {
+		return err
+	}
+	now := s.o.Now()
+	for _, id := range ids {
+		if !valid(Subject{Kind: KindChannel, ID: id}) {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO favorites_items(viewer_id,kind,subject_id,added_at)
+			VALUES(?,'channel',?,?) ON CONFLICT(viewer_id,kind,subject_id) DO NOTHING`, viewerID, id, now.UnixNano()); err != nil {
+			return err
+		}
+	}
+	if err := advanceRevision(ctx, tx, viewerID, KindChannel, now); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.gen.Add(1)
+	return nil
+}
+
 // SyncPlexChannels applies changes since this viewer's last Plex snapshot.
 // Local changes survive an identical snapshot. The snapshot and effective
 // stars commit together under the same viewer lock as other favorite writers.

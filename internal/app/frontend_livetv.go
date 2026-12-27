@@ -963,6 +963,7 @@ func (s surfaceLiveTV) SetChannelFavorite(ctx context.Context, v *core.Viewer, i
 	if s.app.favorites == nil {
 		return core.ErrNotAvailable
 	}
+	everywhere := ctx // one list for all apps, also of channels that this one doesn't show
 	ctx = s.withApp(ctx)
 	allowed, err := s.app.livetv.ChannelPermitted(ctx, viewer, id)
 	if err != nil {
@@ -970,6 +971,13 @@ func (s surfaceLiveTV) SetChannelFavorite(ctx context.Context, v *core.Viewer, i
 	}
 	if !allowed {
 		return core.ErrNotFound
+	}
+	marked, err := s.app.livetv.OwnerFavorites(everywhere, viewer)
+	if err != nil {
+		return err
+	}
+	if err := s.app.favorites.AdoptChannels(ctx, viewer.ID, marked); err != nil {
+		return err
 	}
 	_, err = s.app.favorites.Set(ctx, viewer, favorites.Subject{Kind: favorites.KindChannel, ID: id}, favorite)
 	if errors.Is(err, favorites.ErrForbidden) {

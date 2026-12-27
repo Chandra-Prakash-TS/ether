@@ -24,7 +24,7 @@ func TestAwardIsReadFromTheRatingAnswer(t *testing.T) {
 			t.Errorf("%q: %q, want %q", line, got, want)
 		}
 	}
-	if got := mdblistAward([]byte(`{"keywords":[{"name":"space-opera"},{"name":"primetime-emmy-nominee"},"golden-globe-winner"]}`)); got != AwardGlobeWinner {
+	if got := mdblistAward([]byte(`{"keywords":[{"name":"best-picture-nominee"},{"name":"space-opera"},"best-picture-winner"]}`)); got != AwardOscarWinner {
 		t.Errorf("MDBList: %q", got)
 	}
 

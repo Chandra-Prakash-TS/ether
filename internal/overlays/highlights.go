@@ -25,6 +25,7 @@ type Highlight struct {
 // The facts a badge can pick from.
 const (
 	factAward      = "award"
+	factNominee    = "nominee"
 	factTrending   = "trending"
 	factNewSeason  = "new_season"
 	factNewEpisode = "new_episode"
@@ -36,8 +37,8 @@ const (
 )
 
 // highlightFacts is every such fact in the order a design without an order of
-// its own takes them.
-var highlightFacts = []string{factAward, factTrending, factNewSeason, factNewEpisode, factLeaving, factRelease, factMaker, factNetwork, factStatus}
+// its own takes them: what is news before what is always true.
+var highlightFacts = []string{factAward, factNominee, factTrending, factRelease, factNewSeason, factNewEpisode, factLeaving, factMaker, factNetwork, factStatus}
 
 func validHighlightFacts(facts []string) bool {
 	return len(facts) <= len(highlightFacts) && !slices.ContainsFunc(facts, func(f string) bool { return !slices.Contains(highlightFacts, f) })
@@ -60,7 +61,9 @@ func (v Settings) badgeFacts() []string {
 
 func (v Settings) wantsHighlights() bool {
 	facts := v.badgeFacts()
-	return slices.Contains(facts, factAward) || slices.Contains(facts, factTrending) || slices.Contains(facts, factMaker)
+	return slices.ContainsFunc(facts, func(f string) bool {
+		return f == factAward || f == factNominee || f == factTrending || f == factMaker
+	})
 }
 
 type highlightsKey struct{ service *Service }
@@ -120,6 +123,9 @@ func factLabel(fact string, t *core.Title, f Facts, now time.Time, lang string) 
 			return say(extend.T("Emmy Winner"))
 		case "globe_winner":
 			return say(extend.T("Globe Winner"))
+		}
+	case factNominee:
+		switch f.Highlight.Award {
 		case "oscar_nominee":
 			return say(extend.T("Oscar Nominee"))
 		case "emmy_nominee":

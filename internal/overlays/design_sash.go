@@ -41,22 +41,30 @@ type SashColors struct {
 
 const sashDefaultText = "#e1e1e1"
 
-// Sash tones: "alert" for timely lifecycle news, "prestige" for acclaim,
-// "info" for everything else.
+// Sash tones: "alert" for timely lifecycle news, "prestige" for acclaim and
+// for who made it, "win" and "nominee" for awards, "trending" for a place in
+// the charts, "info" for everything else.
 var sashTones = map[string]SashColors{
 	"alert":    {Hi: "#c83737", Lo: "#911919", Border: "#f06464"},
 	"info":     {Hi: "#3cbeb4", Lo: "#1e8278", Border: "#64dcd2"},
 	"prestige": {Hi: "#a064e6", Lo: "#6437a0", Border: "#be8cff"},
+	"win":      {Hi: "#daaf55", Lo: "#9e8223", Border: "#d4af37"},
+	"nominee":  {Hi: "#aba6b4", Lo: "#6f6f78", Border: "#c0c1c9"},
+	"trending": {Hi: "#5f9beb", Lo: "#3271c2", Border: "#a0dcff"},
 }
 
 func sashTone(label, fact string) string {
 	switch fact {
-	case factAward, factMaker:
+	case factAward:
+		return "win"
+	case factNominee:
+		return "nominee"
+	case factTrending:
+		return "trending"
+	case factMaker, factNetwork:
 		return "prestige"
-	case factNewSeason, factNewEpisode, factLeaving, factStatus:
+	case factRelease, factNewSeason, factNewEpisode, factLeaving, factStatus:
 		return "alert"
-	case factTrending, factRelease, factNetwork:
-		return "info"
 	}
 	switch strings.ToLower(strings.TrimSpace(label)) {
 	case "new season", "new episode", "returning", "ended", "canceled", "cancelled", "in production", "leaving", "last chance":

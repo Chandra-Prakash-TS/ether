@@ -1243,9 +1243,9 @@ export function PosterInspector({
                   {[
                     t("Award"),
                     t("Trending today"),
+                    t("New release"),
                     t("New season"),
                     t("Leaving soon"),
-                    t("New release"),
                     t("Director"),
                     t("Network"),
                   ].join(" · ")}

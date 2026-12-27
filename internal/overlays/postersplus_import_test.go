@@ -223,3 +223,37 @@ func hasPostersPlusRow(got postersPlusImport, name, status string) bool {
 	}
 	return false
 }
+
+// A link's own order of labels, and the kinds it leaves out, are kept as far
+// as Ether knows the facts.
+func TestPostersPlusLabelOrderBecomesTheFacts(t *testing.T) {
+	facts := func(link string) (tall, wide string) {
+		t.Helper()
+		got, err := readPostersPlusDesign(strings.NewReader("shape={shape}&sm=notch" + link))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !*got.Design.Status {
+			tall = "off"
+		} else {
+			tall = strings.Join(got.Design.Layers.Facts, ",")
+		}
+		look := got.Design.Canvas.LandscapeLook
+		if look.Badge == "off" {
+			return tall, "off"
+		}
+		return tall, strings.Join(look.BadgeFacts, ",")
+	}
+	usual := strings.Join(highlightFacts, ",")
+	for link, want := range map[string][2]string{
+		"":                                       {usual, usual},
+		"&sp=wins,director,-trending":            {"award,leaving,maker,network", "award,leaving,maker,network"},
+		"&sp=default2,-trending,director@0":      {"leaving,maker,network,award,nominee,new_release,new_season,new_episode,status", "leaving,maker,network,award,nominee,new_release,new_season,new_episode,status"},
+		"&_sp=trending":                          {usual, "trending"},
+		"&sp=-wins,-trending&_sp=ended,trending": {"off", "status,trending"},
+	} {
+		if tall, wide := facts(link); tall != want[0] || wide != want[1] {
+			t.Errorf("%q: poster %q, wide card %q, want %q", link, tall, wide, want)
+		}
+	}
+}

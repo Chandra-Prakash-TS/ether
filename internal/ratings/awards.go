@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/braedonsaunders/ether/internal/core"
 )
 
-// Awards a rating provider's answer can name, the leading one first.
+// Awards a rating provider's answer can name.
 const (
 	AwardOscarWinner  = "oscar_winner"
 	AwardEmmyWinner   = "emmy_winner"
@@ -19,8 +18,6 @@ const (
 	AwardEmmyNominee  = "emmy_nominee"
 	AwardGlobeNominee = "globe_nominee"
 )
-
-var awardRank = []string{AwardOscarWinner, AwardEmmyWinner, AwardGlobeWinner, AwardOscarNominee, AwardEmmyNominee, AwardGlobeNominee}
 
 // omdbAwards matches how OMDb opens its line on the title's leading award:
 // "Won 6 Oscars. 175 wins & ...", "Nominated for 8 Primetime Emmys. ...".
@@ -42,15 +39,8 @@ func omdbAward(data []byte) string {
 	return name + "_nominee"
 }
 
-// mdblistAwardKeywords are MDBList's keywords for the awards.
-var mdblistAwardKeywords = map[string]string{
-	"oscar-winner": AwardOscarWinner, "best-picture-winner": AwardOscarWinner,
-	"oscar-nominee": AwardOscarNominee, "best-picture-nominee": AwardOscarNominee,
-	"emmy-winner": AwardEmmyWinner, "primetime-emmy-winner": AwardEmmyWinner,
-	"emmy-nominee": AwardEmmyNominee, "primetime-emmy-nominee": AwardEmmyNominee,
-	"golden-globe-winner": AwardGlobeWinner, "golden-globe-nominee": AwardGlobeNominee,
-}
-
+// mdblistAward reads MDBList's keywords for the Oscars. It has none for the
+// Emmys or the Golden Globes.
 func mdblistAward(data []byte) string {
 	var response struct {
 		Keywords []json.RawMessage `json:"keywords"`
@@ -58,16 +48,16 @@ func mdblistAward(data []byte) string {
 	if json.Unmarshal(data, &response) != nil {
 		return ""
 	}
-	best := len(awardRank)
+	award := ""
 	for _, name := range mdblistKeywords(response.Keywords) {
-		if i := slices.Index(awardRank, mdblistAwardKeywords[name]); i >= 0 {
-			best = min(best, i)
+		if name == "best-picture-winner" {
+			return AwardOscarWinner
+		}
+		if strings.HasPrefix(name, "best-picture-nom") {
+			award = AwardOscarNominee
 		}
 	}
-	if best == len(awardRank) {
-		return ""
-	}
-	return awardRank[best]
+	return award
 }
 
 // Awards returns the leading award of each title whose ratings are cached. It

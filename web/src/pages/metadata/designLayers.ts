@@ -231,11 +231,12 @@ export type DesignLayers = {
 /** Every such fact, in the order the server takes them (highlightFacts). */
 export const HIGHLIGHT_FACTS = [
   "award",
+  "nominee",
   "trending",
+  "new_release",
   "new_season",
   "new_episode",
   "leaving",
-  "new_release",
   "maker",
   "network",
   "status",

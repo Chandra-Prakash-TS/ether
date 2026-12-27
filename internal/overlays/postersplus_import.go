@@ -821,6 +821,12 @@ func mapPostersPlusDesign(params map[string]string) postersPlusImport {
 		m.row("Sash labels", "adjusted", "data_source")
 	}
 
+	if *d.Status {
+		if layers().Facts = m.facts(); len(layers().Facts) == 0 {
+			d.Status, d.RibbonShape = boolPtr(false), RibbonShapeOff
+		}
+	}
+
 	// Quality and age badges.
 	// badge_display_mode: 0 hidden, 1 quality + age, 2 badge row, 3 age
 	// only, 4 quality notch (upstream default), 5 combined, 6 bookmark,

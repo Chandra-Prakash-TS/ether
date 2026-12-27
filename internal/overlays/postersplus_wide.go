@@ -12,7 +12,7 @@ import (
 var postersPlusSharedNames = map[string]bool{
 	"vignette_poster_color_bottom": true, "vignette_color_ramp": true, "vignette_color_local": true, "vignette_color_style": true,
 	"vignette_color_saturation": true, "vignette_color_lightness": true, "vignette_color_blur": true,
-	"hide_genre": true, "hide_year": true, "hide_rating": true, "textless": true, "sash_mode": true, "meta_order": true, "badge_pos": true,
+	"hide_genre": true, "hide_year": true, "hide_rating": true, "textless": true, "sash_mode": true, "sash_priority": true, "meta_order": true, "badge_pos": true,
 }
 
 // wideMapper reads a link the way a wide poster does.
@@ -130,6 +130,9 @@ func (m *postersPlusMapper) mapWide(font string) (*landscapelook.Settings, *Info
 	look.Badge = "off"
 	if w.get("sash_mode", "") != "hidden" {
 		look.Badge = "on"
+		if look.BadgeFacts = w.facts(); len(look.BadgeFacts) == 0 {
+			look.Badge = "off"
+		}
 		look.BadgeAnchor = place("badge_pos", "top-left", corners...)
 		look.BadgeByLogo = w.get("badge_pos", "") == "logo"
 		look.BadgeStyle = place("badge_style", "glass", "glass", "black", "silver", "gold")

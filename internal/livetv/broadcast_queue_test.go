@@ -408,6 +408,43 @@ func TestASizeThatLeftSomethingOutKeepsItsPlaceBesideTheOther(t *testing.T) {
 	})
 }
 
+// Every break is a new run in a viewer's list. On a server that stays too slow there are
+// many, and the hour behind him stays all the same.
+func TestTheHourBehindOutlivesManyBreaks(t *testing.T) {
+	origin := time.Unix(10_000, 0)
+	at := func(seq int64) time.Time { return origin.Add(time.Duration(seq) * 2 * time.Second) }
+	index, view := &stagedIndex{name: "one"}, &broadcastTimeline{}
+	index.run(nil, 0, at(0), 300, 1080) // ten minutes
+	view.follow(index, 0, nil)
+	for i := range int64(20) {
+		seq := 305 + 10*i
+		index.run(nil, seq, at(seq), 5, 1080)
+		view.follow(index, 0, nil)
+	}
+	view.keepFrom(at(0))
+	listed := view.window(at(0), deliveryEnd)
+	if len(listed) != 400 || !listed[0].Start.Equal(at(0)) {
+		t.Fatalf("%d segments are listed, from %s", len(listed), listed[0].Start.Sub(origin))
+	}
+	for i, s := range listed {
+		if span, got, ok := view.find(s.Seq); s.Seq != int64(i) || !ok || span != s.span || !got.Start.Equal(s.Start) {
+			t.Fatalf("number %d at place %d: found %v", s.Seq, i, ok)
+		}
+	}
+	view.keepFrom(at(310).Add(deliveryRetention))
+	if first := view.window(time.Time{}, deliveryEnd)[0]; first.Start.Before(at(305)) {
+		t.Fatalf("what lies behind the window is still kept from %s", first.Start.Sub(origin))
+	}
+	for i := range int64(deliverySpanLimit) {
+		other := &stagedIndex{name: "other"}
+		other.run(nil, 500+i, at(500+i), 1, 1080)
+		view.follow(other, 0, nil)
+	}
+	if n := len(view.spans); n != deliverySpanLimit {
+		t.Fatalf("%d outputs are kept", n)
+	}
+}
+
 func publishMore(i *stagedIndex, at time.Time, seq int64) {
 	last := i.segments[len(i.segments)-1]
 	last.Seq, last.Start = seq, at

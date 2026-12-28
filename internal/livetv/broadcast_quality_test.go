@@ -549,6 +549,23 @@ func TestAnEncoderThatRepeatsOftenGetsLessWork(t *testing.T) {
 				if tc.live && tc.lighter != "" && h.running() != tc.lighter {
 					t.Fatalf("went back to %s", h.running())
 				}
+				if tc.live && tc.lighter != "" {
+					again := newStepChannel(t, 1) // the same channel, started again
+					defer again.stop()
+					again.b.format.FPSNum, again.b.ladder, again.b.picture = 50, pictureLadder{}, libraryPicture{}
+					r, _, err := again.b.attachRendition(t.Context(), "live", core.Decision{VideoCodec: "h264", MaxHeight: 1080, BitrateKbps: 12000}, core.ClientCaps{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer again.b.releaseRendition("live", r, 0)
+					time.Sleep(time.Minute)
+					again.b.mu.Lock()
+					work := again.b.channelWork(r.now)
+					again.b.mu.Unlock()
+					if again.running() != full || work.FPSNum/work.FPSDen != 50 {
+						t.Fatalf("the next start runs %s at %d/%d pictures a second", again.running(), work.FPSNum, work.FPSDen)
+					}
+				}
 			})
 		})
 	}

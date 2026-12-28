@@ -279,10 +279,75 @@ func TestALighterStepHalvesThePicturesOnACardToo(t *testing.T) {
 	}
 }
 
+// A restart moves the cuts. Whatever is left out after it, at a cut or beside one, is
+// missing from the numbers and from the time once, and the next cut is still found.
+func TestLeavingOutGoesOnAfterARestart(t *testing.T) {
+	e := newRealEnv(t, WithoutHWDetection())
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+	format := RawFormat{Width: 320, Height: 180, FPSNum: 30000, FPSDen: 1001, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"}
+	encoder, err := e.m.StartEncoder(ctx, EncoderRequest{Source: format, SegmentDuration: time.Second, LiveSource: true, StartSeq: 9, DVRWindow: time.Minute, Decision: core.Decision{VideoCodec: "h264", AudioCodec: "aac", MaxHeight: 180, BitrateKbps: 500}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
+	enc := encoder.(*continuousEncoder)
+	origin, tick := time.Unix(1000, 0), int64(0)
+	feed := func(until, leftOut int64) {
+		t.Helper()
+		tick += leftOut
+		for ; tick < until; tick++ {
+			frame := RawFrame{Video: make([]byte, 320*180*3/2), PCM: make([]byte, tickPCM(format, tick)), OutputTime: origin.Add(format.FrameTime(tick)), LeftOut: leftOut}
+			leftOut = 0
+			if err := encoder.Write(ctx, frame); err != nil {
+				t.Fatalf("tick %d: %v", tick, err)
+			}
+		}
+	}
+	feed(70, 0)
+	if _, err := enc.index.Wait(ctx, 8); err != nil {
+		t.Fatal(err)
+	}
+	enc.currentChild().hardware = true // only a graphics encoder is replaced
+	enc.currentChild().forceClose()
+	feed(100, 0)
+	for enc.skipped.Load() == 0 {
+		if ctx.Err() != nil {
+			t.Fatal("the encoder didn't start again")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	skipped, missing := enc.skipped.Load(), int64(0)
+	for i := range int64(6) {
+		at, every := enc.PieceAt(tick + 5)
+		at += i % 2 * 7 // every second one beside a cut
+		feed(at, 0)
+		feed(at+3*every+2*every, 3*every)
+		missing += 3
+	}
+	at, every := enc.PieceAt(tick)
+	feed(at+every, 0)
+	last := 9 + (at-skipped)/every - 1
+	for seq := int64(8); seq < last; {
+		got, err := enc.index.Wait(ctx, seq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := origin.Add(format.FrameTime((got.Seq - 9) * every)); got.Start.Sub(want).Abs() > time.Microsecond {
+			t.Fatalf("segment %d begins at %s, want %s", got.Seq, got.Start.Sub(origin), want.Sub(origin))
+		}
+		missing -= got.Seq - seq - 1
+		seq = got.Seq
+	}
+	if missing != 0 || enc.skipped.Load() != skipped {
+		t.Fatalf("%d numbers too few are missing, and the clock is %d ticks behind, %d after the restart", missing, enc.skipped.Load(), skipped)
+	}
+}
+
 // A caller that is far behind leaves out whole segments. Their numbers and their time go
 // with them: what follows has the number, the time and the time stamps it would have had,
 // and every sound the length the encoder expects. Where a restart has moved the cuts in
-// between, the segment under way goes on with what is on now.
+// between, the segment under way ends first.
 func TestLeftOutSegmentsKeepTheClock(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -323,21 +388,18 @@ func TestLeftOutSegmentsKeepTheClock(t *testing.T) {
 				at += 5
 			}
 			feed(at, 0)
-			feed(at+3*every+2*every+3, 3*every) // three left out, two and a little more
+			feed(at+3*every+3*every+3, 3*every) // three left out, three and a little more
 			before := at/every - 1              // the last whole one before the gap, counted from the first
-			next := 9 + before + 4
 			if tc.moved {
-				next = 9 + before + 1
+				before++ // the one under way ends first
 			}
+			next := 9 + before + 4
 			got, err := enc.index.Wait(ctx, 9+before)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if got.Seq != next || got.Start.Sub(origin.Add(format.FrameTime((next-9)*every))).Abs() > time.Microsecond {
 				t.Fatalf("after segment %d comes %d at %s, want %d", 9+before, got.Seq, got.Start.Sub(origin), next)
-			}
-			if tc.moved {
-				return
 			}
 			if again, err := enc.index.Wait(ctx, 9+before+2); err != nil || again.Seq != next {
 				t.Fatalf("whoever asks for one that was left out gets %d, %v", again.Seq, err)

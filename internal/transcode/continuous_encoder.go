@@ -173,7 +173,8 @@ func (e *continuousEncoder) judgeHardware(old *continuousChild, err error, silen
 // ticks such a segment has. A caller that is far behind may leave out whole ones between
 // two such ticks and say so in LeftOut: their numbers and their time are left out as well,
 // so what follows keeps its place on the channel's clock. If a restart moves the cuts in
-// between, the segment under way goes on with what is on now.
+// between, the segment under way goes on with what is on now, and its numbers and its time
+// are left out at the next cut.
 func (e *continuousEncoder) PieceAt(tick int64) (at, every int64) {
 	g, _, steady := continuousLadder(e.req.Source, e.req.SegmentDuration, e.req.LiveSource)
 	base, _ := continuousSegmentFrames(e.req.Source, e.req.SegmentDuration, e.req.LiveSource, e.req.StartSeq)
@@ -324,7 +325,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 			}
 			return child.hardware && time.Since(progressAt) >= max(10*time.Second, 3*r.SegmentDuration)
 		}
-		var tick int64
+		var tick, leftOut int64
 		for {
 			gotFrame := false
 			for !gotFrame {
@@ -366,6 +367,7 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 				}
 			}
 
+			leftOut += f.LeftOut // waits for the next cut if a restart has moved them
 			mediaTick := tick - enc.skipped.Load()
 			absTick := baseStart + mediaTick
 			if mediaTick > 0 && absTick >= steady && (absTick-steady)%g == 0 {
@@ -384,19 +386,20 @@ func (m *Manager) StartEncoder(ctx context.Context, r EncoderRequest) (Continuou
 						mediaTick = start - baseStart
 						enc.skipped.Store(tick - mediaTick)
 					}
-					if f.LeftOut > 0 {
-						seq += f.LeftOut / g
+					if leftOut > 0 {
+						seq += leftOut / g
 						enc.index.skipTo(seq)
 						start, _ := continuousSegmentFrames(r.Source, r.SegmentDuration, r.LiveSource, seq)
 						mediaTick = start - baseStart
-						tick += f.LeftOut
+						tick += leftOut
+						leftOut = 0
 						enc.skipped.Store(tick - mediaTick)
 					}
 				}
 				if change := enc.retunes.take(); change != nil {
 					finish()
 					next, swapErr = enc.exchange(change, seq, tick, mediaTick)
-				} else if f.LeftOut > 0 || enc.wantBoundarySwap(child) {
+				} else if leftOut > 0 || enc.wantBoundarySwap(child) {
 					finish()
 					next, swapErr = enc.startGeneration(seq, tick, mediaTick)
 				} else {

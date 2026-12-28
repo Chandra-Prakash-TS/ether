@@ -949,7 +949,7 @@ export function PosterInspector({
   const wideBadgeFacts = landscapeLook?.badgeLabels ?? landscapeLook?.badgeFacts;
   const badgeFacts = wideBadgeFacts?.length
     ? wideBadgeFacts
-    : settings.layers?.labels ?? settings.layers?.facts ?? [];
+    : (settings.layers?.labels ?? settings.layers?.facts ?? []);
   const factNames = highlightFactNames();
   const highlights = Boolean(
     wideBadgeFacts?.length ||

@@ -159,7 +159,9 @@ export function localToday(): string {
 /** 0 = Sunday, 1 = Monday. Prefer the browser's region for the console language. */
 export function weekStartDay(
   locale: string = getLocale(),
-  browserLocales: readonly string[] = typeof navigator === "undefined" ? [] : navigator.languages ?? [],
+  browserLocales: readonly string[] = typeof navigator === "undefined"
+    ? []
+    : (navigator.languages ?? []),
 ): number {
   try {
     const display = new Intl.Locale(locale);

@@ -3,13 +3,23 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
 	"testing"
 	"time"
 
 	"github.com/braedonsaunders/ether/internal/config"
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/store"
+	"github.com/braedonsaunders/ether/internal/tmdb"
 )
+
+type rankChartClient struct{ chartClient }
+
+func (c *rankChartClient) TrendingTV(context.Context, string, int) (*tmdb.Paged[tmdb.TVShow], error) {
+	c.calls.Add(1)
+	return nil, errors.New("offline")
+}
 
 func TestHighlightsComeFromWhatIsStored(t *testing.T) {
 	ctx := context.Background()
@@ -19,7 +29,7 @@ func TestHighlightsComeFromWhatIsStored(t *testing.T) {
 	}
 	defer db.Close()
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
-	client := &chartClient{}
+	client := &rankChartClient{}
 	client.fail.Store(true)
 	c, err := New(db, client, config.Catalog{}, nil, WithNow(func() time.Time { return now }))
 	if err != nil {
@@ -67,4 +77,56 @@ func TestHighlightsComeFromWhatIsStored(t *testing.T) {
 	if ranks[film] != 2 || ranks[show] != 0 {
 		t.Fatalf("ranks = %v: the film is second today, the shows' chart is three days old", ranks)
 	}
+}
+
+func TestTrendRanksKeepTheLastChartOnReadFailure(t *testing.T) {
+	ctx := t.Context()
+	db := store.OpenTest(t)
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	client := &rankChartClient{}
+	client.fail.Store(true)
+	c, err := New(db, client, config.Catalog{}, nil, WithNow(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.waitHydrations()
+	film, show := core.MovieKey(7), core.ShowKey(8)
+	writeChart := func(typ core.MediaType, at time.Time, items string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_trends(name,media_type,items,fetched_at) VALUES('trending_day',?,?,?)
+ON CONFLICT(name,media_type) DO UPDATE SET items=excluded.items,fetched_at=excluded.fetched_at`, typ, items, at.Unix()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	filmChart, _ := json.Marshal([]core.Title{{Key: film}})
+	showChart, _ := json.Marshal([]core.Title{{Key: show}})
+	writeChart(core.TypeMovie, now, string(filmChart))
+	writeChart(core.TypeShow, now, string(showChart))
+	want := map[core.RatingKey]int{film: 1, show: 1}
+	assertRanks := func(ctx context.Context, want map[core.RatingKey]int) {
+		t.Helper()
+		if got := c.TrendRanks(ctx); !maps.Equal(got, want) {
+			t.Errorf("ranks = %v, want %v", got, want)
+		}
+		c.waitHydrations()
+		if n := client.calls.Load(); n != 0 {
+			t.Errorf("provider was called %d times", n)
+		}
+	}
+	assertRanks(ctx, want)
+	now = now.Add(trendRankMemo)
+	left, cancel := context.WithCancel(ctx)
+	cancel()
+	assertRanks(left, want)
+	now = now.Add(trendRankMemo)
+	// The movie would normally refresh. A failure reading the second chart
+	// must leave both ranks alone and must not refresh either chart.
+	writeChart(core.TypeMovie, now.Add(-48*time.Hour), string(filmChart))
+	writeChart(core.TypeShow, now, "invalid chart")
+	assertRanks(ctx, want)
+	writeChart(core.TypeMovie, now, `[]`)
+	writeChart(core.TypeShow, now, string(showChart))
+	assertRanks(ctx, want)
+	now = now.Add(trendRankRetry)
+	assertRanks(ctx, map[core.RatingKey]int{show: 1})
 }

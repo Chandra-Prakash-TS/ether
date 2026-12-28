@@ -7,6 +7,7 @@ import (
 	"github.com/braedonsaunders/ether/internal/discovery"
 	"github.com/braedonsaunders/ether/internal/experience"
 	"github.com/braedonsaunders/ether/internal/frontend"
+	kitimages "github.com/braedonsaunders/ether/internal/frontend/kit/images"
 	"github.com/braedonsaunders/ether/internal/frontend/kit/route"
 	"github.com/braedonsaunders/ether/internal/langfeat"
 	"github.com/braedonsaunders/ether/internal/mdblist"
@@ -432,7 +433,10 @@ func (a *App) overlayHighlights(ctx context.Context, titles []core.Title) map[co
 		keys[i] = titles[i].Key
 	}
 	ranks := a.catalog.TrendRanks(ctx)
-	makers, _ := a.catalog.LeadMakers(ctx, keys)
+	makers, err := a.catalog.LeadMakers(ctx, keys)
+	if err != nil {
+		kitimages.MarkNoStore(ctx)
+	}
 	awards := a.ratings.Awards(ctx, titles)
 	out := make(map[core.RatingKey]overlays.Highlight, len(keys))
 	for _, key := range keys {

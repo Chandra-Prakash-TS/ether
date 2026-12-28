@@ -8,6 +8,8 @@
  * of its height. Field names mirror internal/overlays/design_layers.go.
  */
 
+import { t } from "../../i18n";
+
 export type ArtFrame = {
   zoom?: number;
   shiftX?: number;
@@ -226,9 +228,11 @@ export type DesignLayers = {
   artGain?: number;
   /** What the ribbon picks from when its trigger is automatic, in order. */
   facts?: string[];
+  /** Complete imported highlight order. */
+  labels?: string[];
 };
 
-/** Every such fact, in the order the server takes them (highlightFacts). */
+/** The default order in Ether’s own designs (highlightFacts). */
 export const HIGHLIGHT_FACTS = [
   "award",
   "nominee",
@@ -241,6 +245,45 @@ export const HIGHLIGHT_FACTS = [
   "network",
   "status",
 ];
+
+export function highlightFactNames(): Record<string, string> {
+  return {
+    award: t("Award"),
+    nominee: t("Nominee"),
+    trending: t("Trending today"),
+    new_release: t("New Release"),
+    new_season: t("New Season"),
+    new_episode: t("New Episode"),
+    leaving: t("Leaving soon"),
+    maker: t("Director"),
+    network: t("Network"),
+    status: t("Status"),
+    trending_broad: t("Trending today (41–100)"),
+    metacritic: t("Critics’ Pick"),
+    studio: t("Studio"),
+    foreign: t("Foreign Language"),
+    anime_foreign: t("Foreign Language"),
+    true_story: t("True Story"),
+    cult: t("Cult Classic"),
+    short_film: t("Short Film"),
+    mini_series: t("Miniseries"),
+    binge_ready: t("Binge Ready"),
+    season_finale: t("Season Finale"),
+    cinema: t("In Cinemas"),
+    streaming: t("Streaming"),
+    physical: t("On Disc"),
+    production: t("In production"),
+    recent_film: t("New Release"),
+    just_added: t("Just Added"),
+    season_start: t("New Season"),
+    returning: t("Returning"),
+    airing: t("Airing"),
+    renewed: t("Renewed"),
+    premiere: t("Premiere"),
+    cancelled: t("Canceled"),
+    ended: t("Ended"),
+  };
+}
 
 export type DesignFont = { id: string; label: string; licence?: string };
 
@@ -486,6 +529,7 @@ export function normalizeDesignLayers(v: unknown): DesignLayers | undefined {
     }
   }
   if (Array.isArray(o.facts) && o.facts.length) out.facts = [...o.facts];
+  if (Array.isArray(o.labels) && o.labels.length) out.labels = [...o.labels];
   if (typeof o.artGain === "number" && o.artGain > 0) out.artGain = num(o.artGain, 0.5, 1, 1);
   return Object.keys(out).length ? out : undefined;
 }

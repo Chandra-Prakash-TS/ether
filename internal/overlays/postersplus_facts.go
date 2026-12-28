@@ -6,40 +6,39 @@ import (
 	"strings"
 )
 
-// postersPlusSlots are PostersPlus's kinds of badge label in the order it
-// takes them unless a link says otherwise, with the Ether facts that say the
-// same. A kind Ether has nothing for has none.
-var postersPlusSlots = []struct {
-	name  string
-	facts []string
-}{
-	{"watchlist", nil}, {"wins", []string{factAward}}, {"gg_wins", []string{factAward}}, {"festival", nil},
-	{"pic_noms", []string{factNominee}}, {"metacritic", nil}, {"gg_noms", []string{factNominee}},
-	{"trending", []string{factTrending}}, {"trending_broad", nil},
-	{"new_release", []string{factRelease}}, {"just_added", []string{factRelease}},
-	{"new_season", []string{factNewSeason, factNewEpisode}}, {"season_finale", nil},
-	{"studio", nil}, {"director", []string{factLeaving, factMaker, factNetwork}}, {"cast", nil}, {"blockbuster", nil},
-	{"cult", nil}, {"foreign", nil}, {"true_story", nil}, {"short_film", nil}, {"mini_series", nil}, {"binge_ready", nil},
-	{"returning", []string{factNewEpisode}}, {"airing", []string{factStatus}}, {"premiere", []string{factRelease}},
-	{"cancelled", []string{factStatus}}, {"ended", []string{factStatus}}, {"physical", nil}, {"streaming", nil},
-	{"cinema", nil}, {"production", nil}, {"renewed", []string{factStatus}},
+// postersPlusSlots follows the current default2 priority. Keep unimplemented
+// slots in the order so a link's numeric positions still mean the same thing.
+type postersPlusSlot struct {
+	name string
+	fact string
 }
 
-// facts reads the order of the badge's labels (sash_priority): a full list,
-// or, after "default", changes to the default order. A kind with "-" before it
-// is left out. PostersPlus names a director only from a list of its own, Ether
-// every one it knows, so what is news about a title goes before the director.
-func (m *postersPlusMapper) facts() []string {
+var postersPlusSlots = []postersPlusSlot{
+	{"watchlist", ""}, {"wins", factAward}, {"gg_wins", factAward}, {"festival", ""},
+	{"pic_noms", factNominee}, {"metacritic", factMetacritic}, {"gg_noms", factNominee},
+	{"trending", factTrending}, {"trending_broad", factTrendingBroad},
+	{"new_release", factRecentFilm}, {"just_added", factJustAdded}, {"new_season", factSeasonStart}, {"season_finale", factSeasonFinale},
+	{"studio", factStudio}, {"director", ""}, {"cast", ""}, {"blockbuster", ""},
+	{"cult", factCult}, {"foreign", factForeign}, {"true_story", factTrueStory}, {"short_film", factShortFilm},
+	{"mini_series", factMiniSeries}, {"binge_ready", factBingeReady}, {"returning", factReturning},
+	{"airing", factAiring}, {"premiere", factPremiere}, {"cancelled", factCancelled}, {"ended", factEnded},
+	{"physical", factPhysical}, {"streaming", factStreaming}, {"cinema", factCinema}, {"production", factProduction}, {"renewed", factRenewed},
+}
+
+func (m *postersPlusMapper) sashOrder() []string {
 	var order []string
-	for _, slot := range postersPlusSlots {
-		order = append(order, slot.name)
-	}
-	parts := strings.FieldsFunc(strings.ToLower(m.get("sash_priority", "default2")), func(r rune) bool { return r == ',' || r == ' ' })
-	if len(parts) > 0 && !strings.HasPrefix(parts[0], "default") {
-		order = nil
+	parts := strings.FieldsFunc(m.get("sash_priority", "default2"), func(r rune) bool { return r == ',' || r == ' ' })
+	if len(parts) == 0 || parts[0] == "default" || parts[0] == "default2" {
+		for _, slot := range postersPlusSlots {
+			order = append(order, slot.name)
+		}
+		if len(parts) > 0 && parts[0] == "default" {
+			airing := slices.Index(order, "airing")
+			order[airing], order[airing+1] = order[airing+1], order[airing]
+		}
 	}
 	for _, part := range parts {
-		if strings.HasPrefix(part, "default") {
+		if part == "default" || part == "default2" {
 			continue
 		}
 		slot, place, moved := strings.Cut(strings.TrimPrefix(part, "-"), "@")
@@ -53,17 +52,65 @@ func (m *postersPlusMapper) facts() []string {
 		}
 		order = slices.Insert(order, at, slot)
 	}
+	return order
+}
+
+func (m *postersPlusMapper) facts(report *postersPlusMapper, label string) []string {
+	var facts, imported, skipped []string
+	for _, name := range m.sashOrder() {
+		i := slices.IndexFunc(postersPlusSlots, func(slot postersPlusSlot) bool { return slot.name == name })
+		if i < 0 || postersPlusSlots[i].fact == "" {
+			switch name {
+			case "watchlist":
+				name += " (Ether watchlists are per person)"
+			case "festival":
+				name += " (festival prizes are not stored)"
+			case "blockbuster":
+				name += " (box office is not stored)"
+			case "director", "cast":
+				name += " (no list of award-recognized credits)"
+			}
+			skipped = append(skipped, name)
+			continue
+		}
+		imported = append(imported, name)
+		fact := postersPlusSlots[i].fact
+		if !slices.Contains(facts, fact) {
+			facts = append(facts, fact)
+		}
+	}
+	if m.flag("anime_foreign_sash", "true") && slices.Contains(facts, factForeign) {
+		facts = append(facts, factAnimeForeign)
+	}
+	if len(imported) > 0 {
+		report.row(label+" · "+strings.Join(imported, ", "), "adjusted", "data_source")
+	}
+	if len(skipped) > 0 {
+		name := strings.Join(skipped, ", ")
+		if !slices.ContainsFunc(report.out.Report, func(row overlayImport) bool { return row.Status == "skipped" && row.Name == name }) {
+			report.row(name, "skipped", "no_match")
+		}
+	}
+	return facts
+}
+
+func downgradeSashFacts(labels []string) []string {
 	var facts []string
-	for _, name := range order {
-		for _, slot := range postersPlusSlots {
-			if slot.name != name {
-				continue
-			}
-			for _, fact := range slot.facts {
-				if !slices.Contains(facts, fact) {
-					facts = append(facts, fact)
-				}
-			}
+	for _, fact := range labels {
+		switch fact {
+		case factTrendingBroad:
+			fact = factTrending
+		case factRecentFilm, factJustAdded, factPremiere:
+			fact = factRelease
+		case factSeasonStart:
+			fact = factNewSeason
+		case factReturning:
+			fact = factNewEpisode
+		case factAiring, factRenewed, factEnded, factCancelled, factProduction:
+			fact = factStatus
+		}
+		if slices.Contains(highlightFacts, fact) && !slices.Contains(facts, fact) {
+			facts = append(facts, fact)
 		}
 	}
 	return facts

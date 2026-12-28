@@ -793,7 +793,6 @@ func mapPostersPlusDesign(params map[string]string) postersPlusImport {
 		d.RibbonTrigger, d.RibbonContent = RibbonTriggerAutomatic, RibbonContentText
 		layers().Notch = m.notch(tinted)
 		m.row("Notch", "ready", "")
-		m.row("Notch labels", "adjusted", "data_source")
 	default:
 		d.Status, d.RibbonShape, d.RibbonFinish = boolPtr(true), RibbonShapeSash, RibbonFinishFilled
 		d.RibbonTrigger, d.RibbonContent = RibbonTriggerAutomatic, RibbonContentText
@@ -818,11 +817,13 @@ func mapPostersPlusDesign(params map[string]string) postersPlusImport {
 		} else {
 			m.row("Diagonal sash", "ready", "")
 		}
-		m.row("Sash labels", "adjusted", "data_source")
 	}
 
 	if *d.Status {
-		if layers().Facts = m.facts(); len(layers().Facts) == 0 {
+		l := layers()
+		l.Labels = m.facts(m, "Poster badge labels")
+		l.Facts = downgradeSashFacts(l.Labels)
+		if len(l.Labels) == 0 {
 			d.Status, d.RibbonShape = boolPtr(false), RibbonShapeOff
 		}
 	}

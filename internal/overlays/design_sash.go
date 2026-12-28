@@ -59,11 +59,13 @@ func sashTone(label, fact string) string {
 		return "win"
 	case factNominee:
 		return "nominee"
-	case factTrending:
+	case factTrending, factTrendingBroad:
 		return "trending"
-	case factMaker, factNetwork:
+	case factMaker, factNetwork, factMetacritic, factStudio, factCult:
 		return "prestige"
-	case factRelease, factNewSeason, factNewEpisode, factLeaving, factStatus:
+	case factRelease, factNewSeason, factNewEpisode, factLeaving, factStatus,
+		factRecentFilm, factJustAdded, factSeasonStart, factSeasonFinale, factReturning, factAiring,
+		factRenewed, factPremiere, factCancelled, factEnded, factCinema, factProduction:
 		return "alert"
 	}
 	switch strings.ToLower(strings.TrimSpace(label)) {

@@ -146,6 +146,20 @@ func (s *Service) ArtworkRowFacts(ctx context.Context) core.TitleFacts {
 	if cfg.showsCreditsLayer() {
 		facts |= core.FactKeywords
 	}
+	for _, list := range [][]string{cfg.badgeFacts(), cfg.forLandscape().badgeFacts()} {
+		for _, fact := range list {
+			switch fact {
+			case factCult, factTrueStory, factMiniSeries:
+				facts |= core.FactKeywords
+			case factStudio:
+				facts |= core.FactStudios
+			case factForeign, factAnimeForeign:
+				facts |= core.FactKeywords | core.FactGenres
+			case factCinema, factProduction, factRecentFilm:
+				facts |= core.FactHomeRelease
+			}
+		}
+	}
 	return facts
 }
 
@@ -168,6 +182,8 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 		evalCfg.Enabled = true
 	}
 	var f Facts
+	now := s.o.Now()
+	facts := evalCfg.badgeFacts()
 	wantQuality := evalCfg.Quality || (evalCfg.Status && evalCfg.RibbonTrigger == RibbonTriggerQuality)
 	if evalCfg.Enabled && (evalCfg.Status || wantQuality) {
 		if s.o.FactsFor != nil {
@@ -176,6 +192,12 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 			f = s.o.Facts(ctx, u, t)
 		}
 		f.Highlight = s.highlight(ctx, evalCfg, t)
+		ctx = s.withSashEvidence(ctx, []core.Title{*t}, needsSashEvidence(facts), now)
+		page, _ := ctx.Value(sashEvidenceKey{s}).(map[core.RatingKey]SashEvidence)
+		f.sash = page[t.Key]
+		ctx = s.withFrameEvidence(ctx, []core.Title{*t}, evalCfg.StatusFrame.active() || needsFilmReleaseEvidence(facts))
+		evidence, _ := ctx.Value(frameEvidenceKey{}).(map[core.RatingKey]frameEvidence)
+		f.release = evidence[t.Key]
 	}
 	sets := s.PluginBadgeSets(ctx)
 	var pluginLabels map[string][]string
@@ -196,7 +218,6 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 		}
 		regions = contentrating.PreferredRegions(lang, serverRegion)
 	}
-	now := s.o.Now()
 	if evalCfg.showsCreditsLayer() {
 		page, _ := ctx.Value(creditsPageKey{}).(map[core.RatingKey]core.CreditsEvidence)
 		if evidence, ok := page[t.Key]; ok {
@@ -205,7 +226,7 @@ func (s *Service) presentation(ctx context.Context, u *core.User, t *core.Title,
 	}
 	result := posterPlan(t, evalCfg, now, f, scores, sets, pluginLabels, lang, regions...)
 	if evalCfg.Enabled && !result.EpisodeBadgesOff && evalCfg.StatusFrame.active() {
-		ctx = s.withFrameEvidence(ctx, []core.Title{*t})
+		ctx = s.withFrameEvidence(ctx, []core.Title{*t}, true)
 		evidence, _ := ctx.Value(frameEvidenceKey{}).(map[core.RatingKey]frameEvidence)
 		result.Elements.Frame = evalCfg.StatusFrame.mark(t, now, evidence[t.Key], lang)
 		if mark := result.Elements.Frame; mark != nil && !mark.releaseDate.IsZero() {

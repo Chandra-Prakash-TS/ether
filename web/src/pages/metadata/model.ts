@@ -132,6 +132,7 @@ export type LandscapeLook = {
   badgeByLogo?: boolean;
   /** What the badge picks from, in order; empty follows the poster's ribbon. */
   badgeFacts?: string[];
+  badgeLabels?: string[];
   badgeScale?: number;
   badgeLabelScale?: number;
   logoAnchor?: "left" | "center" | "right" | "top-left";

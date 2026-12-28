@@ -114,3 +114,52 @@ func TestPosterAwardDemandFollowsTheCardDesign(t *testing.T) {
 		t.Fatal("only the wide card has an award layer, and neither card shows scores")
 	}
 }
+
+func TestImportedSashFacts(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	past, future, old := now.AddDate(0, 0, -3), now.AddDate(0, 0, 3), now.AddDate(0, 0, -15)
+	var unknown time.Time
+	movie, show := core.Title{Type: core.TypeMovie}, core.Title{Type: core.TypeShow}
+	complete := core.SashSeason{Number: 1, Expected: 3, Episodes: 3, FirstNumber: 1, LastNumber: 3, Aired: 3, LastAired: past, Premiere: old}
+	for _, tc := range []struct {
+		fact, want string
+		title      core.Title
+		facts      Facts
+		neighbor   func(*core.Title, *Facts)
+	}{
+		{factTrendingBroad, "#41 Today", movie, Facts{Highlight: Highlight{TrendRank: 41}}, func(_ *core.Title, f *Facts) { f.Highlight.TrendRank = 40 }},
+		{factMetacritic, "Critics’ Pick", movie, Facts{sash: SashEvidence{Metacritic: 81}}, func(_ *core.Title, f *Facts) { f.sash.Metacritic = 80 }},
+		{factStudio, "Blumhouse Productions", core.Title{Type: core.TypeMovie, Studios: []string{"Universal Pictures", "Blumhouse Productions"}}, Facts{}, func(t *core.Title, _ *Facts) { t.Studios = []string{"Universal Pictures"} }},
+		{factForeign, "Foreign Language", core.Title{Type: core.TypeMovie, Language: "fr"}, Facts{}, func(t *core.Title, _ *Facts) { t.Language = "en" }},
+		{factAnimeForeign, "Foreign Language", core.Title{Type: core.TypeShow, Language: "ja", Genres: []string{"Animation"}}, Facts{}, func(t *core.Title, _ *Facts) { t.Genres = nil }},
+		{factTrueStory, "True Story", core.Title{Type: core.TypeMovie, Keywords: []string{"based on true story"}}, Facts{}, func(t *core.Title, _ *Facts) { t.Keywords = nil }},
+		{factCult, "Cult Classic", core.Title{Type: core.TypeMovie, Keywords: []string{"cult film"}}, Facts{}, func(t *core.Title, _ *Facts) { t.Keywords = []string{"cult"} }},
+		{factShortFilm, "Short Film", core.Title{Type: core.TypeMovie, Runtime: 40 * time.Minute}, Facts{}, func(t *core.Title, _ *Facts) { t.Runtime += time.Minute }},
+		{factMiniSeries, "Miniseries", core.Title{Type: core.TypeShow, Keywords: []string{"miniseries"}}, Facts{sash: SashEvidence{Seasons: []core.SashSeason{complete}}}, func(t *core.Title, _ *Facts) { t.Keywords = nil }},
+		{factBingeReady, "Binge Ready", core.Title{Type: core.TypeShow, Status: "Ended"}, Facts{sash: SashEvidence{Seasons: []core.SashSeason{complete}}}, func(_ *core.Title, f *Facts) { f.sash.Seasons[0].Aired-- }},
+		{factSeasonFinale, "Season Finale", show, Facts{sash: SashEvidence{Seasons: []core.SashSeason{complete}}}, func(_ *core.Title, f *Facts) { f.sash.Seasons[0].LastAired = old }},
+		{factCinema, "In Cinemas", core.Title{Type: core.TypeMovie, CinemaReleased: past}, Facts{}, func(t *core.Title, _ *Facts) { t.HomeVideoReleased = past }},
+		{factStreaming, "Streaming", movie, Facts{sash: SashEvidence{Home: core.SashHomeDates{Digital: past}}}, func(_ *core.Title, f *Facts) { f.sash.Home.Digital = future }},
+		{factPhysical, "On Disc", movie, Facts{sash: SashEvidence{Home: core.SashHomeDates{Physical: past}}}, func(_ *core.Title, f *Facts) { f.sash.Home.Physical = future }},
+		{factProduction, "In production", core.Title{Type: core.TypeMovie, Status: "In Production"}, Facts{}, func(t *core.Title, _ *Facts) { t.Released = past }},
+		{factRecentFilm, "New Release", core.Title{Type: core.TypeMovie, CinemaReleased: past}, Facts{}, func(t *core.Title, _ *Facts) { t.CinemaReleased = old }},
+		{factJustAdded, "Just Added", movie, Facts{sash: SashEvidence{Home: core.SashHomeDates{Digital: past}}}, func(_ *core.Title, f *Facts) { f.sash.Home.Digital = old }},
+		{factSeasonStart, "New Season", show, Facts{sash: SashEvidence{Seasons: []core.SashSeason{{Number: 2, Premiere: future}}}}, func(_ *core.Title, f *Facts) { f.sash.Seasons[0].Number = 1 }},
+		{factReturning, "Returning", show, Facts{sash: SashEvidence{Seasons: []core.SashSeason{{Number: 1, NextNonPremiere: future}}}}, func(_ *core.Title, f *Facts) { f.sash.Seasons[0].NextNonPremiere = unknown }},
+		{factAiring, "Airing", core.Title{Type: core.TypeShow, LastAirDate: past}, Facts{}, func(t *core.Title, _ *Facts) { t.LastAirDate = old }},
+		{factRenewed, "Renewed", core.Title{Type: core.TypeShow, Status: "Returning Series"}, Facts{sash: SashEvidence{Seasons: []core.SashSeason{complete, {Number: 2}}}}, func(_ *core.Title, f *Facts) { f.sash.Seasons = f.sash.Seasons[:1] }},
+		{factPremiere, "Premiere", core.Title{Type: core.TypeShow, Released: past}, Facts{}, func(t *core.Title, _ *Facts) { t.Released = old }},
+		{factCancelled, "Canceled", core.Title{Type: core.TypeShow, Status: "Canceled"}, Facts{}, func(t *core.Title, _ *Facts) { t.Status = "Ended" }},
+		{factEnded, "Ended", core.Title{Type: core.TypeShow, Status: "Ended"}, Facts{}, func(t *core.Title, _ *Facts) { t.Status = "Canceled" }},
+	} {
+		t.Run(tc.fact, func(t *testing.T) {
+			if got := factLabel(tc.fact, &tc.title, tc.facts, now, "en"); got != tc.want {
+				t.Errorf("label = %q, want %q", got, tc.want)
+			}
+			tc.neighbor(&tc.title, &tc.facts)
+			if got := factLabel(tc.fact, &tc.title, tc.facts, now, "en"); got != "" {
+				t.Errorf("neighbor label = %q, want no badge", got)
+			}
+		})
+	}
+}

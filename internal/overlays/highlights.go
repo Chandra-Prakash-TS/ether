@@ -36,12 +36,17 @@ const (
 	factStatus     = "status"
 )
 
-// highlightFacts is every such fact in the order a design without an order of
-// its own takes them: what is news before what is always true.
+// highlightFacts is the default order in Ether's own designs.
 var highlightFacts = []string{factAward, factNominee, factTrending, factRelease, factNewSeason, factNewEpisode, factLeaving, factMaker, factNetwork, factStatus}
 
 func validHighlightFacts(facts []string) bool {
 	return len(facts) <= len(highlightFacts) && !slices.ContainsFunc(facts, func(f string) bool { return !slices.Contains(highlightFacts, f) })
+}
+
+func validHighlightLabels(facts []string) bool {
+	return len(facts) <= len(highlightFacts)+len(sashFacts) && !slices.ContainsFunc(facts, func(f string) bool {
+		return !slices.Contains(highlightFacts, f) && !slices.Contains(sashFacts, f)
+	})
 }
 
 // badgeFacts is the order in which the badge picks its fact. It is empty for a
@@ -50,11 +55,18 @@ func (v Settings) badgeFacts() []string {
 	if !v.Status || v.RibbonTrigger != "" && v.RibbonTrigger != RibbonTriggerAutomatic {
 		return nil
 	}
-	if v.usesLandscapeLook() && len(v.Canvas.LandscapeLook.BadgeFacts) > 0 {
-		return v.Canvas.LandscapeLook.BadgeFacts
+	if v.usesLandscapeLook() {
+		if look := v.Canvas.LandscapeLook; len(look.BadgeLabels) > 0 {
+			return look.BadgeLabels
+		} else if len(look.BadgeFacts) > 0 {
+			return look.BadgeFacts
+		}
 	}
 	if v.Layers == nil {
 		return nil
+	}
+	if len(v.Layers.Labels) > 0 {
+		return v.Layers.Labels
 	}
 	return v.Layers.Facts
 }
@@ -62,7 +74,7 @@ func (v Settings) badgeFacts() []string {
 func (v Settings) wantsHighlights() bool {
 	facts := v.badgeFacts()
 	return slices.ContainsFunc(facts, func(f string) bool {
-		return f == factAward || f == factNominee || f == factTrending || f == factMaker
+		return f == factAward || f == factNominee || f == factTrending || f == factTrendingBroad || f == factMaker
 	})
 }
 
@@ -141,8 +153,8 @@ func factLabel(fact string, t *core.Title, f Facts, now time.Time, lang string) 
 		case "globe_nominee":
 			return say(extend.T("Globe Nominee"))
 		}
-	case factTrending:
-		if rank := f.Highlight.TrendRank; rank > 0 {
+	case factTrending, factTrendingBroad:
+		if rank := f.Highlight.TrendRank; fact == factTrending && rank > 0 && rank <= 40 || fact == factTrendingBroad && rank > 40 && rank <= 100 {
 			return rowtext.Template(extend.T("#{rank} Today").Source, "rank", strconv.Itoa(rank)).
 				Render(rowtext.Locale(lang), fmt.Sprintf("#%d Today", rank))
 		}
@@ -171,6 +183,8 @@ func factLabel(fact string, t *core.Title, f Facts, now time.Time, lang string) 
 	case factStatus:
 		label, _ := showRibbonStatus(t, lang)
 		return label
+	default:
+		return sashFactText(fact, t, f, now, say)
 	}
 	return ""
 }

@@ -47,6 +47,8 @@ type DesignLayers struct {
 	// Facts is what the ribbon picks from when its trigger is automatic: the
 	// first that is true of the title. Empty keeps to new and leaving titles.
 	Facts []string `json:"facts,omitempty"`
+	// Labels carries a complete imported priority. Facts is the downgrade order.
+	Labels []string `json:"labels,omitempty"`
 }
 
 // ArtFrame zooms and shifts the base artwork before shades and badges paint.
@@ -138,6 +140,7 @@ func cloneDesignLayers(l *DesignLayers) *DesignLayers {
 	}
 	out := *l
 	out.Facts = slices.Clone(l.Facts)
+	out.Labels = slices.Clone(l.Labels)
 	if l.Frame != nil {
 		v := *l.Frame
 		out.Frame = &v
@@ -264,7 +267,7 @@ func validateDesignLayers(l *DesignLayers) error {
 	if l == nil {
 		return nil
 	}
-	if !validHighlightFacts(l.Facts) {
+	if !validHighlightFacts(l.Facts) || !validHighlightLabels(l.Labels) {
 		return errors.New("invalid facts for the ribbon")
 	}
 	if l.Font != "" {

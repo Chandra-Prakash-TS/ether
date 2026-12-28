@@ -12,7 +12,7 @@ import (
 var postersPlusSharedNames = map[string]bool{
 	"vignette_poster_color_bottom": true, "vignette_color_ramp": true, "vignette_color_local": true, "vignette_color_style": true,
 	"vignette_color_saturation": true, "vignette_color_lightness": true, "vignette_color_blur": true,
-	"hide_genre": true, "hide_year": true, "hide_rating": true, "textless": true, "sash_mode": true, "sash_priority": true, "meta_order": true, "badge_pos": true,
+	"hide_genre": true, "hide_year": true, "hide_rating": true, "textless": true, "sash_mode": true, "sash_priority": true, "anime_foreign_sash": true, "meta_order": true, "badge_pos": true,
 }
 
 // wideMapper reads a link the way a wide poster does.
@@ -130,7 +130,9 @@ func (m *postersPlusMapper) mapWide(font string) (*landscapelook.Settings, *Info
 	look.Badge = "off"
 	if w.get("sash_mode", "") != "hidden" {
 		look.Badge = "on"
-		if look.BadgeFacts = w.facts(); len(look.BadgeFacts) == 0 {
+		look.BadgeLabels = w.facts(m, "Wide card badge labels")
+		look.BadgeFacts = downgradeSashFacts(look.BadgeLabels)
+		if len(look.BadgeLabels) == 0 {
 			look.Badge = "off"
 		}
 		look.BadgeAnchor = place("badge_pos", "top-left", corners...)
@@ -155,7 +157,6 @@ func (m *postersPlusMapper) mapWide(font string) (*landscapelook.Settings, *Info
 		link := w.get("color_link", "badge_follows_vignette")
 		look.BadgeOwnColor = link == "off"
 		m.row("Wide card: badge", "ready", "")
-		m.row("Wide card: badge labels", "adjusted", "data_source")
 		if link == "vignette_follows_badge" && look.Shade == "colored" {
 			m.row("Wide card: shade in the badge's colour", "adjusted", "gradient")
 		}

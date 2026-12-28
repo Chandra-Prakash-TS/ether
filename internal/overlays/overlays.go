@@ -112,6 +112,8 @@ type Artwork struct {
 }
 type Facts struct {
 	credits     *core.CreditsEvidence
+	sash        SashEvidence
+	release     frameEvidence
 	NewEpisode  bool
 	NewSeason   bool
 	Returning   bool
@@ -162,6 +164,7 @@ type Options struct {
 	Facts             func(context.Context, *core.User, *core.Title) Facts
 	FactsFor          func(context.Context, *core.User, *core.Title, bool, bool) Facts
 	ReleaseEvidence   func(context.Context, []core.Title) (map[core.RatingKey]bool, map[core.RatingKey]bool)
+	SashEvidence      func(context.Context, []core.Title, time.Time) map[core.RatingKey]SashEvidence
 	PreparePage       func(context.Context, *core.User, []core.Title, bool, bool) context.Context
 	// Highlights reads what the badge of each title can say, from what is
 	// stored: it asks no provider.
@@ -366,10 +369,11 @@ func (s *Service) WithTitlePage(ctx context.Context, viewer *core.User, titles [
 	if !cfg.Enabled {
 		return ctx, nil
 	}
-	ctx = s.withFrameEvidence(ctx, titles)
-	ctx = s.withPluginBadgesForTitles(ctx, cfg, titles)
 	// A design's wide card can show facts its poster does not.
 	wide := cfg.forLandscape()
+	ctx = s.withFrameEvidence(ctx, titles, cfg.StatusFrame.active() || needsFilmReleaseEvidence(cfg.badgeFacts()) || needsFilmReleaseEvidence(wide.badgeFacts()))
+	ctx = s.withSashEvidence(ctx, titles, needsSashEvidence(cfg.badgeFacts()) || needsSashEvidence(wide.badgeFacts()), s.o.Now())
+	ctx = s.withPluginBadgesForTitles(ctx, cfg, titles)
 	status := cfg.Status || wide.Status
 	needRatings := cfg.Ratings || wide.Ratings || (status && cfg.RibbonTrigger == RibbonTriggerTopRated)
 	if (needRatings || cfg.wantsAwards() || wide.wantsAwards()) && s.o.Ratings != nil {
@@ -1411,7 +1415,7 @@ func (v Settings) forLandscape() Settings {
 		if v.RibbonShape == RibbonShapeOff {
 			v.RibbonShape = RibbonShapePill
 		}
-		if len(look.BadgeFacts) > 0 {
+		if len(look.BadgeLabels) > 0 || len(look.BadgeFacts) > 0 {
 			v.RibbonTrigger = RibbonTriggerAutomatic
 		}
 	}

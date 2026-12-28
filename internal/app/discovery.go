@@ -211,7 +211,7 @@ func (a *App) buildDiscovery() {
 		deps.Visibility = vis
 		return discoveryLibraryAllowed(experience.BindLibraryTitleScope(vis, deps))(ctx, u, titles)
 	}
-	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerArtworkVersion: a.studioOwnerArtworkVersion, OwnerArtwork: a.studioOwnerArtwork, MediuxAttribution: a.studioMediuxAttribution, SkipTitleLayers: a.studioSkipTitleLayers, CollectionSubject: a.studioCollectionSubject, Allowed: a.safety.ScheduledAllowedInContext, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, Highlights: a.overlayHighlights, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PickerVariants: a.posterPickerVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
+	a.overlays = overlays.New(a.db, overlays.Options{CacheDir: filepath.Join(a.localCacheRoot(), "overlays"), BackgroundDisk: true, PlaybackBusy: func() bool { return a.transcoder.LocalEncodingCount() > 0 }, Images: a.images, PosterSources: a.posterSources, OwnerArtworkVersion: a.studioOwnerArtworkVersion, OwnerArtwork: a.studioOwnerArtwork, MediuxAttribution: a.studioMediuxAttribution, SkipTitleLayers: a.studioSkipTitleLayers, CollectionSubject: a.studioCollectionSubject, Allowed: a.safety.ScheduledAllowedInContext, Ratings: a.ratings, CatalogueRatings: a.catalog.TMDBConfigured, CatalogRegion: func() string { return a.cfg.Read().Catalog.Region }, FactsFor: a.overlayFacts, PreparePage: a.prepareOverlayPage, CreditsPage: a.catalog.CreditsPage, Highlights: a.overlayHighlights, SashEvidence: a.overlaySashEvidence, ReleaseEvidence: a.posterReleaseEvidence, Variants: a.artworkVariants, PickerVariants: a.posterPickerVariants, PluginBadges: a.overlayPluginBadgeSets, Taste: func(ctx context.Context, u *core.User) []string {
 		p, err := a.personalize.Taste(ctx, u)
 		if err != nil {
 			return nil
@@ -744,6 +744,38 @@ func (a *App) overlayPluginBadgeSets(ctx context.Context) []overlays.PluginBadge
 			Label:         ps.Label,
 			Description:   ps.Description,
 		}
+	}
+	return out
+}
+
+func (a *App) overlaySashEvidence(ctx context.Context, titles []core.Title, now time.Time) map[core.RatingKey]overlays.SashEvidence {
+	keys := make([]core.RatingKey, 0, len(titles))
+	var shows, movies []core.RatingKey
+	for _, title := range titles {
+		keys = append(keys, title.Key)
+		switch title.Type {
+		case core.TypeShow:
+			shows = append(shows, title.Key)
+		case core.TypeMovie:
+			movies = append(movies, title.Key)
+		}
+	}
+	seasons, seasonsErr := a.catalog.SashSeasons(ctx, shows, now)
+	home, homeErr := a.catalog.SashHomeReleases(ctx, movies)
+	scores, scoresErr := a.ratings.CachedMany(ctx, titles)
+	if seasonsErr != nil || homeErr != nil || scoresErr != nil {
+		kitimages.MarkProvisional(ctx)
+	}
+	out := make(map[core.RatingKey]overlays.SashEvidence, len(keys))
+	for _, key := range keys {
+		ev := overlays.SashEvidence{Seasons: seasons[key], Home: home[key]}
+		for _, badge := range scores[key] {
+			if badge.Source == "metacritic" && badge.Scale > 0 {
+				ev.Metacritic = badge.Value * 100 / badge.Scale
+				break
+			}
+		}
+		out[key] = ev
 	}
 	return out
 }

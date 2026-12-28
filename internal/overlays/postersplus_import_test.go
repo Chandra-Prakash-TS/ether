@@ -162,7 +162,7 @@ func TestPostersPlusImportRoute(t *testing.T) {
 // part that takes a colour from the art. In 0.4.2 such a poster ended the server.
 func TestPostersPlusPlatesWithoutArtColourAreDrawn(t *testing.T) {
 	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
-	title := &core.Title{Key: core.MovieKey(42), Type: core.TypeMovie, Title: "Arrival", Year: 2026, Genres: []string{"Drama"}, Released: now.Add(-48 * time.Hour), PosterPath: "/image.png"}
+	title := &core.Title{Key: core.MovieKey(42), Type: core.TypeMovie, Title: "Arrival", Year: 2026, Genres: []string{"Drama"}, Released: now.Add(-48 * time.Hour), CinemaReleased: now.Add(-48 * time.Hour), PosterPath: "/image.png"}
 	poster := makeTestPosterJPEG(t, 500, 750, color.RGBA{90, 60, 40, 255})
 	const plain = "vignette_poster_color=false&vignette_poster_color_bottom=false&vignette_poster_color_top=false&sash_poster_color=false"
 	for name, link := range map[string]string{
@@ -194,9 +194,6 @@ func TestPostersPlusPlatesWithoutArtColourAreDrawn(t *testing.T) {
 				Images: &studioFakeImages{poster: poster},
 				Variants: func(context.Context, *core.Title, string) (Artwork, error) {
 					return Artwork{Posters: []Variant{{Path: "/textless.jpg"}}}, nil // a printed title gets no plate
-				},
-				Facts: func(context.Context, *core.User, *core.Title) Facts {
-					return Facts{LastChance: now.Add(48 * time.Hour)}
 				},
 			})
 			defer s.Close()
@@ -236,24 +233,40 @@ func TestPostersPlusLabelOrderBecomesTheFacts(t *testing.T) {
 		if !*got.Design.Status {
 			tall = "off"
 		} else {
-			tall = strings.Join(got.Design.Layers.Facts, ",")
+			tall = strings.Join(got.Design.Layers.Labels, ",")
 		}
 		look := got.Design.Canvas.LandscapeLook
 		if look.Badge == "off" {
 			return tall, "off"
 		}
-		return tall, strings.Join(look.BadgeFacts, ",")
+		return tall, strings.Join(look.BadgeLabels, ",")
 	}
-	usual := strings.Join(highlightFacts, ",")
+	const all = "watchlist,wins,gg_wins,festival,pic_noms,metacritic,gg_noms,trending,trending_broad,new_release,just_added,new_season,season_finale,studio,director,cast,blockbuster,cult,foreign,true_story,short_film,mini_series,binge_ready,returning,airing,premiere,cancelled,ended,physical,streaming,cinema,production,renewed"
+	const usual = "award,nominee,metacritic,trending,trending_broad,recent_film,just_added,season_start,season_finale,studio,cult,foreign,true_story,short_film,mini_series,binge_ready,returning,airing,premiere,cancelled,ended,physical,streaming,cinema,production,renewed,anime_foreign"
 	for link, want := range map[string][2]string{
 		"":                                       {usual, usual},
-		"&sp=wins,director,-trending":            {"award,leaving,maker,network", "award,leaving,maker,network"},
-		"&sp=default2,-trending,director@0":      {"leaving,maker,network,award,nominee,new_release,new_season,new_episode,status", "leaving,maker,network,award,nominee,new_release,new_season,new_episode,status"},
+		"&sp=" + all:                             {usual, usual},
+		"&sp=wins,director,-trending":            {"award", "award"},
+		"&sp=foreign,ended&afs=false":            {"foreign,ended", "foreign,ended"},
 		"&_sp=trending":                          {usual, "trending"},
-		"&sp=-wins,-trending&_sp=ended,trending": {"off", "status,trending"},
+		"&sp=-wins,-trending&_sp=ended,trending": {"off", "ended,trending"},
 	} {
 		if tall, wide := facts(link); tall != want[0] || wide != want[1] {
 			t.Errorf("%q: poster %q, wide card %q, want %q", link, tall, wide, want)
 		}
+	}
+	if tall, wide := facts("&sp=default,production@25&_sp=default2,production@25"); !strings.Contains(tall, "premiere,production,airing") || !strings.Contains(wide, "airing,production,premiere") {
+		t.Errorf("legacy and current priorities use different positions: poster %q, wide %q", tall, wide)
+	}
+	got, err := readPostersPlusDesign(strings.NewReader("shape={shape}&sp=" + all))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasPostersPlusRow(got, "watchlist (Ether watchlists are per person), festival (festival prizes are not stored), director (no list of award-recognized credits), cast (no list of award-recognized credits), blockbuster (box office is not stored)", "skipped") {
+		t.Errorf("missing combined skipped sash report: %+v", got.Report)
+	}
+	const downgrade = "award,nominee,trending,new_release,new_season,new_episode,status"
+	if tall, wide := strings.Join(got.Design.Layers.Facts, ","), strings.Join(got.Design.Canvas.LandscapeLook.BadgeFacts, ","); tall != downgrade || wide != downgrade {
+		t.Errorf("orders read by older Ether: poster %q, wide %q, both want %q", tall, wide, downgrade)
 	}
 }

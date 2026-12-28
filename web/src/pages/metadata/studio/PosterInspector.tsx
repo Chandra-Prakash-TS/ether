@@ -75,7 +75,7 @@ import {
   RatingsLayerControls,
   RibbonLayerControls,
 } from "./DesignSectionControls";
-import { HIGHLIGHT_FACTS, withLayerSection } from "../designLayers";
+import { HIGHLIGHT_FACTS, highlightFactNames, withLayerSection } from "../designLayers";
 import { LandscapeControls } from "./LandscapeControls";
 import type { PosterInspectorProps } from "./types";
 
@@ -946,27 +946,33 @@ export function PosterInspector({
 
   const wideLook = settings.canvas?.landscapeLook;
   const landscapeLook = wide ? wideLook : undefined;
+  const wideBadgeFacts = landscapeLook?.badgeLabels ?? landscapeLook?.badgeFacts;
+  const badgeFacts = wideBadgeFacts?.length
+    ? wideBadgeFacts
+    : settings.layers?.labels ?? settings.layers?.facts ?? [];
+  const factNames = highlightFactNames();
   const highlights = Boolean(
-    landscapeLook?.badgeFacts?.length ||
-    (settings.layers?.facts?.length && (settings.ribbonTrigger || "automatic") === "automatic"),
+    wideBadgeFacts?.length ||
+    (badgeFacts.length && (settings.ribbonTrigger || "automatic") === "automatic"),
   );
   const chooseTrigger = (value: string) => {
+    const layers = withLayerSection(settings.layers, "labels", undefined);
     if (value === "highlights" && landscapeLook) {
-      setLandscapeLook({ ...landscapeLook, badgeFacts: HIGHLIGHT_FACTS });
+      setLandscapeLook({ ...landscapeLook, badgeFacts: HIGHLIGHT_FACTS, badgeLabels: undefined });
     } else if (value === "highlights") {
       commitPatch({
         ribbonTrigger: "automatic",
-        layers: withLayerSection(settings.layers, "facts", HIGHLIGHT_FACTS),
+        layers: withLayerSection(layers, "facts", HIGHLIGHT_FACTS),
       });
     } else {
       commitPatch({
         ribbonTrigger: value as RibbonTrigger,
-        layers: withLayerSection(settings.layers, "facts", undefined),
+        layers: withLayerSection(layers, "facts", undefined),
         ...(landscapeLook
           ? {
               canvas: {
                 ...settings.canvas,
-                landscapeLook: { ...landscapeLook, badgeFacts: undefined },
+                landscapeLook: { ...landscapeLook, badgeFacts: undefined, badgeLabels: undefined },
               },
             }
           : {}),
@@ -1240,15 +1246,7 @@ export function PosterInspector({
 
               {highlights ? (
                 <p className="text-[11px] text-fg-muted">
-                  {[
-                    t("Award"),
-                    t("Trending today"),
-                    t("New release"),
-                    t("New season"),
-                    t("Leaving soon"),
-                    t("Director"),
-                    t("Network"),
-                  ].join(" · ")}
+                  {[...new Set(badgeFacts.map((fact) => factNames[fact] ?? fact))].join(" · ")}
                 </p>
               ) : null}
 

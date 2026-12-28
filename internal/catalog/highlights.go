@@ -14,7 +14,7 @@ const (
 	// trendRankMemo is how long the ranks are kept in memory.
 	trendRankMemo  = time.Minute
 	trendRankRetry = 5 * time.Second
-	trendRanks     = 40
+	trendRanks     = 100
 )
 
 type trendRankMap struct {
@@ -23,7 +23,7 @@ type trendRankMap struct {
 	read  chan struct{}
 }
 
-// TrendRanks returns the places 1 to 40 of today's stored charts, films and
+// TrendRanks returns the places 1 to 100 of today's stored charts, films and
 // shows apart. It waits for no provider. Where nothing else on the server
 // keeps the charts, it has them fetched in the background, once a day.
 func (c *Catalog) TrendRanks(ctx context.Context) map[core.RatingKey]int {

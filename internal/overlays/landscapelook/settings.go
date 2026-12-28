@@ -61,6 +61,8 @@ type Settings struct {
 	// BadgeFacts is what the badge picks from, in order. Empty follows the
 	// poster's ribbon.
 	BadgeFacts []string `json:"badgeFacts,omitempty"`
+	// BadgeLabels carries the complete imported priority when one is set.
+	BadgeLabels []string `json:"badgeLabels,omitempty"`
 
 	LogoAnchor string  `json:"logoAnchor,omitempty"`
 	LogoTop    bool    `json:"logoTop,omitempty"` // in the top row, not the bottom one
@@ -117,5 +119,6 @@ func (s *Settings) Clone() *Settings {
 	}
 	out := *s
 	out.Details, out.BadgeFacts = slices.Clone(s.Details), slices.Clone(s.BadgeFacts)
+	out.BadgeLabels = slices.Clone(s.BadgeLabels)
 	return &out
 }

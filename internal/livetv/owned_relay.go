@@ -142,6 +142,9 @@ type relayProducer struct {
 	// overlong is set when a cut outlasted the target for a player that takes
 	// none of those (run loop only).
 	overlong bool
+	// encodeFrom is where the encoder that takes over from a copy begins; nil is
+	// where the copy stopped reading (run loop only).
+	encodeFrom *pieceStart
 	// tooLong is the length of a cut that was too long to air, until the run
 	// loop has looked at it (run loop only).
 	tooLong time.Duration
@@ -1106,6 +1109,10 @@ func (p *relayProducer) run(ctx context.Context) {
 			noSegment = max(noSegment, copyCutWait)
 		}
 		ended := errors.Is(err, errOriginEnded) || failures >= 15
+		var next *pieceStart
+		if started && p.tl.leavesStill.Load() && copyMode && !p.copyFirst && !escalated {
+			next = p.nextPiece()
+		}
 		switch {
 		case g.copyInputFailingOver():
 			p.recover(ctx, "shared input switching to a backup")
@@ -1118,9 +1125,10 @@ func (p *relayProducer) run(ctx context.Context) {
 				p.wantSteady(ctx, "format")
 			}
 		case started && p.tl.leavesStill.Load() && copyMode && !p.copyFirst && !escalated && !h.silent() &&
-			(p.overlong || starvedFor > appleLimit):
-			// This player does not wait for a late keyframe.
-			p.overlong = false
+			(p.overlong || starvedFor > appleLimit || next.tooLong(td)):
+			// This player does not wait for a late keyframe. The encoder begins
+			// with the piece that cannot be listed, so no picture is missing.
+			p.overlong, p.encodeFrom = false, next
 			p.escalate(ctx, "the player leaves a playlist that stands still")
 		case started && copyMode && !p.copyFirst && !escalated && !h.silent() &&
 			tooLong > 0 && starvedFor >= tooLong-2*time.Second:
@@ -1748,7 +1756,9 @@ func (p *relayProducer) escalate(ctx context.Context, why string) {
 	if cut <= 0 {
 		cut = p.s.latencyPolicy().SegmentDuration()
 	}
+	p.encodeFrom.join()
 	if err := p.start(sctx, info, next, cut, false, false); err != nil {
+		p.encodeFrom.leave()
 		p.log.Warn("owned relay re-encode producer failed", Diagnose("relay_escalate", err).LogAttrs()...)
 		p.recover(ctx, "re-encode start failed")
 	}

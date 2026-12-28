@@ -77,6 +77,8 @@ type hlsIngest struct {
 	// for the source's history (read and reset by the producer).
 	media   time.Duration
 	skipped int64
+	// taken is how much of this origin, from its first segment on, is behind lastMSN.
+	taken time.Duration
 
 	lastMSN     int64
 	lastURI     string
@@ -111,7 +113,7 @@ func newHLSIngest(tl *ownedTimeline, origin hlsOrigin, log *slog.Logger, reserve
 func (in *hlsIngest) rebase(origin hlsOrigin) {
 	in.origin = origin
 	in.position, in.renewing = sourcePosition{}, false
-	in.lastMSN, in.lastURI = -1, ""
+	in.lastMSN, in.lastURI, in.taken = -1, "", 0
 	in.gapNext = true
 	in.failMSN, in.failures = -1, 0
 	in.maps = map[string]string{}
@@ -329,6 +331,7 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 		}
 		disc := s.disc && (in.lastMSN >= 0 || in.position.valid)
 		in.lastMSN, in.lastURI = s.msn, s.uri
+		in.taken += s.dur
 		for _, part := range parts {
 			if in.accept != nil && !in.accept(part) {
 				in.gapNext = true

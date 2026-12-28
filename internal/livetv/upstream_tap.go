@@ -339,6 +339,8 @@ type tapReader struct {
 	paired     *pairedReader // a decoder's input; see pairedInput
 	start, off int64
 	began      time.Time
+	keyed      bool // it began at a full picture, at this clock
+	clock      int64
 	// The first full picture with its description that the reader has been given;
 	// looked is how far the search for it has come. See notePictureLocked.
 	pictureAt            time.Time
@@ -873,6 +875,14 @@ func (t *upstreamTap) joinLocked(g *inputGrant, join string) int64 {
 	if join == "keyframe" && t.ts != nil && len(t.marks) > 0 {
 		return t.keyBeforeLocked(t.written, 2*time.Second)
 	}
+	if g != nil && join == "" {
+		if at := g.joinAt.Swap(nil); at != nil && at.tap == t && at.entry >= t.ringStartLocked() {
+			if p := t.paces[g]; p != nil {
+				p.anchored = false // the copy has used up what may be read ahead
+			}
+			return at.entry
+		}
+	}
 	live := join == "live"
 	if t.ts == nil || len(t.marks) == 0 {
 		if live && t.written > 0 {
@@ -1339,6 +1349,12 @@ func (t *upstreamTap) detach() {
 // it stopped so a restarted decoder on the same grant resumes there.
 func (t *upstreamTap) addReaderLocked(g *inputGrant, off int64) *tapReader {
 	rd := &tapReader{g: g, start: off, off: off, began: time.Now()}
+	for _, m := range t.marks {
+		if m.key && m.entry == off {
+			rd.keyed, rd.clock = true, m.clock
+			break
+		}
+	}
 	if g != nil && g.reserve > 0 {
 		if t.paces == nil {
 			t.paces = map[*inputGrant]*tapPace{}

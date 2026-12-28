@@ -117,6 +117,7 @@ type inputGrant struct {
 	splitPrograms  atomic.Bool
 	ownedRelay     atomic.Bool
 	renewalBacklog atomic.Bool
+	joinAt         atomic.Pointer[pieceStart] // where the next reader begins, once
 	refreshable    bool
 	streamRenewAt  time.Time
 	streamDenied   atomic.Bool

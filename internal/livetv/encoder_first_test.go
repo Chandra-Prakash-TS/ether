@@ -67,6 +67,11 @@ func oneEncoder(t *testing.T) *transcode.Manager { return encoders(t, 1) }
 
 func encoders(t *testing.T, limit int) *transcode.Manager {
 	t.Helper()
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " not installed")
+		}
+	}
 	m, err := transcode.New(config.Transcode{TempDir: t.TempDir(), HWAccel: "none", MaxTranscodes: limit}, slog.New(slog.NewTextHandler(io.Discard, nil)), transcode.WithoutHWDetection())
 	if err != nil {
 		t.Fatal(err)

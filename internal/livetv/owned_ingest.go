@@ -78,7 +78,8 @@ type hlsIngest struct {
 	media   time.Duration
 	skipped int64
 	// taken is how much of this origin, from its first segment on, is behind lastMSN.
-	taken time.Duration
+	taken     time.Duration
+	uncounted bool // numbers are missing in between, so taken says nothing
 
 	lastMSN     int64
 	lastURI     string
@@ -113,7 +114,7 @@ func newHLSIngest(tl *ownedTimeline, origin hlsOrigin, log *slog.Logger, reserve
 func (in *hlsIngest) rebase(origin hlsOrigin) {
 	in.origin = origin
 	in.position, in.renewing = sourcePosition{}, false
-	in.lastMSN, in.lastURI, in.taken = -1, "", 0
+	in.lastMSN, in.lastURI, in.taken, in.uncounted = -1, "", 0, false
 	in.gapNext = true
 	in.failMSN, in.failures = -1, 0
 	in.maps = map[string]string{}
@@ -262,6 +263,7 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 				// The origin restarted its numbering: a new stream.
 				from = startIndex(segs, in.reserve, in.startSegs)
 				in.gapNext = true
+				in.uncounted = true
 				in.log.Info("owned live source restarted its media sequence", "origin", in.origin.label())
 			}
 		}
@@ -278,8 +280,10 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 	defer func() { in.tl.ingestBatch(opening) }()
 	for i := from; i < len(segs); i++ {
 		s := segs[i]
+		in.uncounted = in.uncounted || s.msn > in.lastMSN+1
 		if s.gap {
 			in.lastMSN, in.lastURI = s.msn, s.uri
+			in.taken += s.dur
 			in.gapNext = true
 			continue
 		}
@@ -314,6 +318,7 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 			in.log.Warn("owned live segment skipped after repeated failures", "origin", in.origin.label(), "err", err)
 			in.skipped++
 			in.lastMSN, in.lastURI = s.msn, s.uri
+			in.taken += s.dur
 			in.gapNext = true
 			continue
 		}
@@ -327,7 +332,7 @@ func (in *hlsIngest) step(ctx context.Context) (progress bool, err error) {
 		if in.copyFits != nil && !in.copyFits(parts) {
 			in.log.Warn("owned live copy cut is too long to air", "duration", seg.dur)
 			in.lastMSN, in.lastURI, in.gapNext = s.msn, s.uri, true
-			continue
+			return progress, nil // the producer may leave the copy here; if not, it looks again
 		}
 		disc := s.disc && (in.lastMSN >= 0 || in.position.valid)
 		in.lastMSN, in.lastURI = s.msn, s.uri

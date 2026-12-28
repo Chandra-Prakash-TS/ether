@@ -20,7 +20,7 @@ const pieceStartSlack = 500 * time.Millisecond
 // copy connected again in between.
 func (p *relayProducer) nextPiece() *pieceStart {
 	p.mu.Lock()
-	startedAt, taken, none := p.startedAt, p.ingest.taken, p.ingest.lastMSN < 0
+	startedAt, taken, none := p.startedAt, p.ingest.taken, p.ingest.lastMSN < 0 || p.ingest.uncounted
 	p.mu.Unlock()
 	g := p.s.sessionGrant(p.inputSession())
 	if g == nil || none {

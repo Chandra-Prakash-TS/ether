@@ -1,7 +1,14 @@
 package livetv
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -93,6 +100,64 @@ func TestTheEncoderBeginsWithThePieceTheCopyCouldNotList(t *testing.T) {
 			next.leave()
 			if at := join(); at != usual {
 				t.Errorf("an encoder that did not start left its place at %d", at)
+			}
+		})
+	}
+}
+
+// countedOrigin lists pieces of the given lengths. Those without a length are listed
+// but can't be fetched, and take two seconds.
+type countedOrigin struct {
+	first int
+	cuts  []float64
+}
+
+func (o countedOrigin) media(context.Context) ([]byte, *url.URL, error) {
+	list := fmt.Sprintf("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:%d\n", o.first)
+	for i, d := range o.cuts {
+		list += fmt.Sprintf("#EXTINF:%.3f,\n%d.ts\n", cmp.Or(d, 2), o.first+i)
+	}
+	return []byte(list), nil, nil
+}
+
+func (o countedOrigin) get(_ context.Context, uri string, _, _ int64) ([]byte, error) {
+	n, _ := strconv.Atoi(strings.TrimSuffix(uri, ".ts"))
+	if o.cuts[n-o.first] == 0 {
+		return nil, errors.New("gone")
+	}
+	return slateTS(0), nil
+}
+
+func (countedOrigin) label() string { return "counted" }
+
+// Every piece that is behind the reader counts, also one that was not listed, and none
+// behind the one that ends the copy. After a jump in the numbers the count is no use.
+func TestTheCountOfACopysPieces(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		looks     []countedOrigin
+		taken     time.Duration
+		uncounted bool
+	}{
+		{"all listed", []countedOrigin{{0, []float64{2, 2}}, {0, []float64{2, 2, 1.5}}}, 5500 * time.Millisecond, false},
+		{"more at once than it begins with", []countedOrigin{{0, []float64{2, 2, 2, 2, 2}}}, 10 * time.Second, false},
+		{"a long one with two behind it", []countedOrigin{{0, []float64{2, 2}}, {0, []float64{2, 2, 4, 2, 2}}}, 4 * time.Second, false},
+		{"one can't be fetched", []countedOrigin{{0, []float64{2, 2}}, {0, []float64{2, 2, 0, 2}}, {0, []float64{2, 2, 0, 2}}, {0, []float64{2, 2, 0, 2}}}, 8 * time.Second, false},
+		{"numbers are missing", []countedOrigin{{0, []float64{2, 2}}, {5, []float64{2, 2}}}, 8 * time.Second, true},
+		{"it doesn't begin at the first", []countedOrigin{{3, []float64{2, 2}}}, 4 * time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tl := newOwnedTimeline("count", slog.New(slog.DiscardHandler), nil, 0, nil)
+			tl.expectStart(1, 2*time.Second)
+			in := newHLSIngest(tl, nil, slog.New(slog.DiscardHandler), 0, 2)
+			in.live = true
+			in.copyFits = func(parts []*ownedSegment) bool { return parts[0].dur < 3*time.Second }
+			for _, look := range tc.looks {
+				in.origin = look
+				_, _ = in.step(t.Context())
+			}
+			if in.taken != tc.taken || in.uncounted != tc.uncounted {
+				t.Fatalf("counted %s, no use %t; want %s, %t", in.taken, in.uncounted, tc.taken, tc.uncounted)
 			}
 		})
 	}

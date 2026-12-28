@@ -49,6 +49,7 @@ export type LogoBox = {
  * poster height, except lineHeight, which is a multiplier of the text size. */
 export type TitleText = {
   font?: string;
+  genreFont?: boolean;
   uppercase?: boolean;
   maxLines?: number;
   size?: number;
@@ -59,7 +60,7 @@ export type TitleText = {
   height?: number;
 };
 
-export const TITLE_TEXT_DEFAULT: Required<Omit<TitleText, "height">> = {
+export const TITLE_TEXT_DEFAULT: Required<Omit<TitleText, "height" | "genreFont">> = {
   font: "bebasneue",
   uppercase: true,
   maxLines: 2,
@@ -361,6 +362,7 @@ function normalizeTitleText(v: unknown): TitleText | undefined {
   const d = TITLE_TEXT_DEFAULT;
   return {
     font: (typeof o.font === "string" && o.font.trim()) || d.font,
+    ...(o.genreFont === true ? { genreFont: true } : {}),
     uppercase: typeof o.uppercase === "boolean" ? o.uppercase : d.uppercase,
     maxLines: Math.round(num(o.maxLines, ...TITLE_TEXT_LIMITS.maxLines, d.maxLines)),
     size: num(o.size, ...TITLE_TEXT_LIMITS.size, d.size),

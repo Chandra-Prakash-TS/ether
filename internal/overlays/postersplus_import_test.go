@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
 	"image/color"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,104 @@ import (
 	"github.com/braedonsaunders/ether/internal/store"
 	"github.com/go-chi/chi/v5"
 )
+
+func TestPostersPlusTypedTitleFonts(t *testing.T) {
+	got, err := readPostersPlusDesign(strings.NewReader("shape=portrait&hide_genre=1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := normalizeSettings(ApplyOverride(Settings{Enabled: true}, got.Design))
+	if cfg.Layers.TitleText.Font != "bebasneue" || !cfg.Layers.TitleText.GenreFont {
+		t.Fatalf("saved style must retain the older font alongside the import flag: %+v", cfg.Layers.TitleText)
+	}
+	for _, row := range []struct {
+		genres    []string
+		font      string
+		pitch     float64
+		uppercase bool
+	}{
+		{[]string{"Fantasy"}, "bebasneue", 0, true},
+		{[]string{"Animation"}, "pacifico", 100, false},
+		{[]string{"War & Politics"}, "oswald", 94, false},
+		{[]string{"Comedy", "Romance"}, "playfairdisplay", 89, false},
+		{[]string{"Thriller"}, "creepster", 90, true},
+		{[]string{"Kids"}, "librebaskerville", 84, false},
+	} {
+		t.Run(strings.Join(row.genres, "+"), func(t *testing.T) {
+			title := core.Title{Type: core.TypeMovie, Title: "The Quiet Harbour", Genres: row.genres}
+			plan := posterPlan(&title, cfg, time.Time{}, Facts{}, nil, nil, nil, "en")
+			style := cfg.Layers.TitleText.forGenre(plan.Elements.TitleGenre)
+			if plan.Elements.Genre != "" || style.Font != row.font || style.Uppercase != row.uppercase || style.referencePitch != row.pitch {
+				t.Fatalf("hidden genre %q, typed style %+v", plan.Elements.Genre, style)
+			}
+			if _, err := renderTitleText(title.Title, style, image.Rect(0, 0, 500, 750)); err != nil {
+				t.Fatal(err)
+			}
+			wide := posterPlan(&title, cfg.forLandscape(), time.Time{}, Facts{}, nil, nil, nil, "en")
+			if wide.Elements.TitleGenre != "" {
+				t.Fatalf("wide card selected title genre %q", wide.Elements.TitleGenre)
+			}
+		})
+	}
+	own := defaultTitleTextStyle()
+	if own.forGenre("Horror") != own {
+		t.Fatal("genre changed a native title style")
+	}
+}
+
+func TestPostersPlusTitleUsesOneFontForAllLetters(t *testing.T) {
+	latin, err := unicodeTitleFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	japanese, err := japaneseTitleFont()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pacifico lacks Greek and Creepster lacks Japanese. The Latin letters
+	// must use the same fallback as the other letters in each title.
+	pacifico, err := titleFont("pacifico", "Harbour Ω")
+	if err != nil || pacifico != latin {
+		t.Fatalf("Greek title did not fall back to Noto Sans: %v", err)
+	}
+	creepster, err := titleFont("creepster", "HARBOUR 日本")
+	if err != nil || creepster != japanese {
+		t.Fatalf("Japanese title did not fall back to Noto Sans JP: %v", err)
+	}
+}
+
+func TestPostersPlusDramaLeavesRoomForTheQ(t *testing.T) {
+	style := defaultTitleTextStyle()
+	style.GenreFont, style.Height, style.Bottom = true, logoDefaultCapHeight, .28
+	bounds := image.Rect(0, 0, 500, 750)
+	sprite, err := renderTitleText("The Quiet Harbour", style.forGenre("Drama"), bounds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var starts, ends []int
+	var previousInk bool
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		ink := false
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			if sprite.RGBAAt(x, y).R >= 128 {
+				ink = true
+				break
+			}
+		}
+		if ink && !previousInk {
+			starts = append(starts, y)
+		} else if !ink && previousInk {
+			ends = append(ends, y)
+		}
+		previousInk = ink
+	}
+	if len(starts) != 2 || len(ends) != 2 || starts[1]-ends[0] < 8 {
+		t.Fatalf("expected two text lines separated below the Q: starts %v, ends %v", starts, ends)
+	}
+	if pitch := starts[1] - starts[0]; pitch < 79 || pitch > 96 {
+		t.Fatalf("line tops are %d px apart, want near 89 px", pitch)
+	}
+}
 
 func TestPostersPlusShareLinkDropsKeysAndExpandsShortNames(t *testing.T) {
 	link := "https://pp.example/poster?tmdb_id={tmdb_id?}&imdb_id={imdb_id?}&type={type}&shape={shape}" +

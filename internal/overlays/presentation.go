@@ -140,7 +140,7 @@ func (s *Service) ArtworkRowFacts(ctx context.Context) core.TitleFacts {
 		return 0
 	}
 	var facts core.TitleFacts
-	if cfg.showsPortraitGenre() || cfg.Canvas != nil && cfg.Canvas.LandscapeLook != nil && cfg.forLandscape().Details {
+	if cfg.showsPortraitGenre() || cfg.usesGenreTitleFont() || cfg.Canvas != nil && cfg.Canvas.LandscapeLook != nil && cfg.forLandscape().Details {
 		facts |= core.FactGenres
 	}
 	if cfg.showsCreditsLayer() {
@@ -167,6 +167,12 @@ func (cfg Settings) showsPortraitGenre() bool {
 	return cfg.RatingLayout != RatingLayoutOff && (cfg.Ratings || cfg.Details || cfg.RatingLayout == RatingLayoutInfoStrip && cfg.ShowAgeRating()) &&
 		cfg.Layers != nil && cfg.Layers.Info != nil && slices.Contains(cfg.Layers.Info.Fields, "genre") &&
 		(cfg.Canvas == nil || !cfg.Canvas.isHidden("ratings"))
+}
+
+func (cfg Settings) usesGenreTitleFont() bool {
+	return !cfg.landscapeTarget && cfg.ArtworkMode == ArtworkModeTextless && cfg.Layers != nil &&
+		cfg.Layers.TitleText != nil && cfg.Layers.TitleText.GenreFont &&
+		(cfg.Canvas == nil || !cfg.Canvas.isHidden("logo"))
 }
 
 func episodeBadgesOff(t *core.Title, cfg Settings) bool {
@@ -548,9 +554,19 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 	add("ratings", cfg.Ratings, ratingLabels, ratingsReason, "No rated votes yet; optional rating providers can add more sources")
 	var details []string
 	var detailBase []string
-	var genre string
-	if enabled && len(t.Genres) != 0 && (cfg.usesLandscapeLook() && cfg.Details || !cfg.landscapeTarget && cfg.showsPortraitGenre()) {
-		genre = posterGenre(t.Genres)
+	var genre, titleGenre string
+	if enabled && len(t.Genres) != 0 {
+		showGenre := cfg.usesLandscapeLook() && cfg.Details || !cfg.landscapeTarget && cfg.showsPortraitGenre()
+		useTitleGenre := cfg.usesGenreTitleFont()
+		if showGenre || useTitleGenre {
+			selected := posterGenre(t.Genres)
+			if showGenre {
+				genre = selected
+			}
+			if useTitleGenre {
+				titleGenre = selected
+			}
+		}
 	}
 	detailsReason := "Year, runtime and content rating from the catalogue"
 	if enabled && cfg.Details {
@@ -621,6 +637,7 @@ func posterPlan(t *core.Title, cfg Settings, now time.Time, f Facts, scores []ra
 			RatingLabels:       studioRatings,
 			DetailParts:        detailBase,
 			Genre:              genre,
+			TitleGenre:         titleGenre,
 			PluginLabels:       allPluginLabels,
 			NumericScore:       numericScore,
 			ContentRating:      age,

@@ -20,6 +20,7 @@ import (
 // height. LineHeight is the baseline advance relative to the type size.
 type TitleTextStyle struct {
 	Font       string  `json:"font"`
+	GenreFont  bool    `json:"genreFont,omitempty"`
 	Uppercase  bool    `json:"uppercase"`
 	MaxLines   int     `json:"maxLines"`
 	Size       float64 `json:"size"`
@@ -30,6 +31,9 @@ type TitleTextStyle struct {
 	// in the box of that height over Bottom, where a logo would, as large as
 	// fits it. Size says nothing then.
 	Height float64 `json:"height,omitempty"`
+
+	// Measurements in a 500×750 reference poster, kept out of saved designs.
+	referenceCap, referencePitch float64
 }
 
 func defaultTitleTextStyle() TitleTextStyle {
@@ -67,6 +71,12 @@ var bebasTitleFont = sync.OnceValues(func() (*opentype.Font, error) {
 	return readTitleFont("labelfonts/bebasneue-regular.ttf")
 })
 var unicodeTitleFont = sync.OnceValues(func() (*opentype.Font, error) { return fonts.Parse("notosans") })
+var bundledTitleFonts = map[string]func() (*opentype.Font, error){
+	"playfairdisplay":  lazyBundledTitleFont("playfairdisplay"),
+	"pacifico":         lazyBundledTitleFont("pacifico"),
+	"creepster":        lazyBundledTitleFont("creepster"),
+	"librebaskerville": lazyBundledTitleFont("librebaskerville"),
+}
 var japaneseTitleFont = sync.OnceValues(func() (*opentype.Font, error) {
 	return readTitleFont("labelfonts/notojapanese.ttf")
 })
@@ -77,6 +87,10 @@ func readTitleFont(path string) (*opentype.Font, error) {
 		return nil, err
 	}
 	return opentype.Parse(data)
+}
+
+func lazyBundledTitleFont(id string) func() (*opentype.Font, error) {
+	return sync.OnceValues(func() (*opentype.Font, error) { return fonts.Parse(id) })
 }
 
 func supportsTitle(face font.Face, title string) bool {
@@ -97,7 +111,11 @@ func titleFont(key, title string) (*opentype.Font, error) {
 	case "anton":
 		primary, err = antonTitleFont()
 	default:
-		primary, err = parsedLabelFont(key)
+		if bundled := bundledTitleFonts[key]; bundled != nil {
+			primary, err = bundled()
+		} else {
+			primary, err = parsedLabelFont(key)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -119,6 +137,31 @@ func titleFont(key, title string) (*opentype.Font, error) {
 	}
 	// Use the selected style for titles containing an unsupported glyph.
 	return primary, nil
+}
+
+func (v TitleTextStyle) forGenre(genre string) TitleTextStyle {
+	if !v.GenreFont {
+		return v
+	}
+	// posterGenre supplies the established priority and aliases, including Rom-Com.
+	switch genre {
+	case "Animation", "Comedy", "Family":
+		v.Font, v.Uppercase = "pacifico", false
+		v.referenceCap, v.referencePitch = 68, 100
+	case "Crime", "Documentary", "War":
+		v.Font, v.Uppercase = "oswald", false
+		v.referenceCap, v.referencePitch = 70, 94
+	case "Drama", "History", "Music", "Romance", "Rom-Com":
+		v.Font, v.Uppercase = "playfairdisplay", false
+		v.referenceCap, v.referencePitch = 57, 89
+	case "Horror", "Mystery", "Thriller":
+		v.Font, v.Uppercase = "creepster", true
+		v.referenceCap, v.referencePitch = 74, 90
+	case "Kids", "News", "Reality", "Soap", "Talk", "TV Movie":
+		v.Font, v.Uppercase = "librebaskerville", false
+		v.referenceCap, v.referencePitch = 53, 84
+	}
+	return v
 }
 
 func titleWords(title string) ([]string, string) {
@@ -188,6 +231,26 @@ func renderTitleText(title string, style TitleTextStyle, bounds image.Rectangle)
 		step := int(math.Round(size * style.LineHeight))
 		last, _ := font.BoundString(face, lines[len(lines)-1])
 		first, _ := font.BoundString(face, lines[0])
+		if style.referenceCap > 0 && len(lines) > 1 {
+			capBounds, _, _ := face.GlyphBounds('H')
+			cap := float64(capBounds.Max.Y-capBounds.Min.Y) / 64
+			if style.Height > 0 {
+				target := style.referenceCap * height * style.Height / (750 * logoDefaultCapHeight)
+				if cap > target+.5 && size > 1 {
+					face.Close()
+					size = max(1, size*target/cap)
+					continue
+				}
+			}
+			step = max(1, int(math.Round(cap*style.referencePitch/style.referenceCap)))
+			// Leave space for descenders and accents using the actual line bounds.
+			previous := first
+			for _, line := range lines[1:] {
+				current, _ := font.BoundString(face, line)
+				step = max(step, (previous.Max.Y-current.Min.Y).Ceil()+1)
+				previous = current
+			}
+		}
 		baseline := bottom - last.Max.Y.Ceil()
 		if box := height * style.Height; box > 0 {
 			tall := (len(lines)-1)*step + last.Max.Y.Ceil() - first.Min.Y.Floor()

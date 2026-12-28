@@ -663,7 +663,7 @@ func mapPostersPlusDesign(params map[string]string) postersPlusImport {
 		} else {
 			d.LogoSize = "medium"
 			m.row("Textless artwork with title logo", "ready", "")
-			m.row("The typed title where there is no logo", "adjusted", "font") // theirs changes with the genre
+			m.row("The typed title where there is no logo", "adjusted", "font")
 			anchor := "center"
 			if m.flag("logo_bottom_anchor", "false") {
 				anchor = "bottom"
@@ -675,6 +675,7 @@ func mapPostersPlusDesign(params map[string]string) postersPlusImport {
 				Anchor:    anchor,
 			}
 			style := defaultTitleTextStyle()
+			style.GenreFont = true
 			style.Height, style.Bottom = logoDefaultCapHeight, layers().Logo.Bottom
 			layers().TitleText = &style
 			m.row("Logo size and position", "ready", "")

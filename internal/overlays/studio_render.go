@@ -43,6 +43,7 @@ type PosterElements struct {
 	ContentRating      string   `json:"contentRating,omitempty"`
 	Year               int      `json:"year,omitempty"`
 	Genre              string   `json:"genre,omitempty"`
+	TitleGenre         string   `json:"titleGenre,omitempty"`
 }
 
 // score100 is the averaged score out of 100, 0 when there is none.
@@ -1080,7 +1081,7 @@ func (s *Service) paintStudioInterior(ctx context.Context, dst *image.RGBA, elem
 		if exact.TitleText != nil {
 			style = *exact.TitleText
 		}
-		titleLogo, err = renderTitleText(elements.titleFallback, style, dst.Bounds())
+		titleLogo, err = renderTitleText(elements.titleFallback, style.forGenre(elements.TitleGenre), dst.Bounds())
 		if err != nil {
 			return err
 		}

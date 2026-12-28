@@ -715,7 +715,11 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 		p.described = nil
 	}
 	if !opened && dropped < maxOpeningSkewDrops {
-		if reason := p.openingSkewReason(seg, dropped); reason != "" {
+		reason := p.openingSkewReason(seg, dropped)
+		if reason == "" && dropped > 0 && (lead != nil || len(piece) > 1) {
+			reason = "its picture description went with the segment before"
+		}
+		if reason != "" {
 			p.mu.Lock()
 			p.droppedSkewed++
 			n := p.droppedSkewed
@@ -733,15 +737,15 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 		} else {
 			// A connection can join mid-GOP, ahead of the parameter sets.
 			// Give subsequent opening cuts a chance before escalating.
-			if p.ingest != nil && p.ingest.ownTarget && !opened && dropped < maxOpeningSkewDrops {
+			p.badSegments++
+			p.badMedia += seg.dur
+			if !opened && dropped < maxOpeningSkewDrops {
 				p.mu.Lock()
 				p.droppedSkewed++
 				p.mu.Unlock()
 				p.log.Warn("owned relay skipped a damaged opening segment", "detail", detail)
 				return false
 			}
-			p.badSegments++
-			p.badMedia += seg.dur
 			if p.log != nil {
 				p.log.Warn("owned relay copy segment carries input damage", "duration", seg.dur, "in_a_row", p.badSegments, "detail", detail)
 			}
@@ -749,8 +753,9 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// more: a new picture format, and the decoder of some TV boxes
 			// stops at that for good. Only a picture that stays broken goes
 			// to a re-encode, which conceals; that segment stays off the
-			// playlist.
-			if !p.tl.started() || p.badSegments >= brokenAfterSegments && p.badMedia >= brokenAfterSegments*cut {
+			// playlist. Before the start nobody has a picture yet: there three
+			// are enough, however short.
+			if p.badSegments >= brokenAfterSegments && (!p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
 				p.damaged.Store(true)
 				return false
 			}
@@ -786,7 +791,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 }
 
 // brokenAfterSegments is how many damaged segments in a row end a copy, once
-// they also last that many targets.
+// they also last that many targets or the channel has not started.
 const brokenAfterSegments = 3
 
 // copyCutWait is how long a running copy may go without a cut while the input

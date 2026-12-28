@@ -4,10 +4,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
 )
 
 // describedOnce is a stream of six one-second groups whose picture description stands in
@@ -128,5 +131,54 @@ func TestDamageIsLoggedByKind(t *testing.T) {
 	}
 	if !strings.Contains(scan.firstSample, "SPS") {
 		t.Fatal(scan.firstSample)
+	}
+}
+
+// Before a channel has started one damaged piece ended the copy for good. It is left out
+// now, and only three in a row end the copy. The list never begins with a piece whose
+// description was left out with the one before.
+func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in for ffmpeg is a shell script")
+	}
+	bin := filepath.Join(t.TempDir(), "ffmpeg")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nif grep -q bad; then echo 'error while decoding MB 1 1' >&2; echo 'error while decoding MB 2 2' >&2; fi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pieces := describedOnce(t, "h264")
+	bad := func(i int) []byte {
+		stuffing := append([]byte{0x47, 0x1f, 0xff, 0x10}, "bad"...)
+		return append(slices.Clone(pieces[i]), append(stuffing, make([]byte, tsPacket-len(stuffing))...)...)
+	}
+	type step struct {
+		data  []byte
+		aired bool
+	}
+	for _, tc := range []struct {
+		name  string
+		steps []step
+		ends  bool
+	}{
+		{"the first", []step{{bad(0), false}, {pieces[4], true}, {pieces[5], true}}, false},
+		{"the first, the next relies on it", []step{{bad(0), false}, {pieces[1], false}, {pieces[4], true}}, false},
+		{"the second", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false},
+		{"three at the start", []step{{bad(0), false}, {bad(4), false}, {bad(0), false}}, true},
+		{"three later on", []step{{pieces[0], true}, {bad(4), true}, {bad(0), true}, {bad(4), false}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testService(t, Options{Transcoder: &decoderAt{path: bin}})
+			ss := &session{ctx: t.Context(), info: SessionInfo{ID: "opening", Channel: Channel{ID: "c"}}, inputSource: StreamSource{ID: "src"}}
+			info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
+			p := s.newRelayProducer(ss, info, core.ClientCaps{}, core.Decision{Container: "mpegts", VideoCopy: true}, 2*time.Second)
+			for i, st := range tc.steps {
+				seg := &ownedSegment{ext: "ts", dur: time.Second, data: st.data, format: mediaFormat{known: true, video: "h264", width: 640, height: 360}}
+				if aired := p.accept(seg); aired != st.aired {
+					t.Fatalf("piece %d is shown: %v", i, aired)
+				}
+				if ended := p.damaged.Load(); ended != (tc.ends && i == len(tc.steps)-1) {
+					t.Fatalf("the copy ended with piece %d: %v", i, ended)
+				}
+			}
+		})
 	}
 }

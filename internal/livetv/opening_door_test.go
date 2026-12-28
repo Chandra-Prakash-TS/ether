@@ -690,3 +690,50 @@ func TestNewStartsAskEarlierNotMore(t *testing.T) {
 		}
 	})
 }
+
+type withoutDeadline struct{ context.Context }
+
+func (withoutDeadline) Deadline() (time.Time, bool) { return time.Time{}, false }
+
+// A start whose time ends while it waits for the provider says what the provider answered
+// last, not that its own time was over. One that was left says only that.
+func TestAStartWithoutTimeKeepsTheProvidersAnswer(t *testing.T) {
+	refused := &TuneError{Code: "upstream_unavailable", Stage: "upstream_headers", UpstreamStatus: http.StatusBadGateway, cause: core.ErrNotAvailable}
+	for _, tc := range []struct {
+		name  string
+		left  time.Duration // of the start's time
+		leave bool
+		early time.Duration // after which the answer comes
+		says  bool
+	}{
+		{"its time ends as the wait does", openingGap, false, 0, true},
+		{"its time ends before", openingGap - time.Millisecond, false, 0, true},
+		{"its time ends in between, unforeseen", openingGap / 2, false, openingGap / 2, true},
+		{"it is left", time.Minute, true, time.Second, false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			var d openingDoor
+			if err := d.enter(t.Context(), "c\x00one"); err != nil {
+				t.Fatal(err)
+			}
+			d.failed("c\x00one", refused)
+			ctx, cancel := context.WithTimeout(t.Context(), tc.left)
+			defer cancel()
+			if tc.early > 0 {
+				ctx = withoutDeadline{ctx}
+			}
+			if tc.leave {
+				time.AfterFunc(tc.early, cancel)
+			}
+			at := time.Now()
+			err := d.enter(ctx, "c\x00one")
+			var tune *TuneError
+			if err == nil || time.Since(at) != tc.early || errors.As(err, &tune) != tc.says || tc.says && tune.UpstreamStatus != http.StatusBadGateway {
+				t.Errorf("%s: after %v: %v", tc.name, time.Since(at), err)
+			}
+			if tc.leave && !errors.Is(err, context.Canceled) {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+		})
+	}
+}

@@ -74,7 +74,8 @@ func (e *earlyOpeningError) Unwrap() error {
 	return &last
 }
 
-// enter waits until key may be opened and counts the opening.
+// enter waits until key may be opened and counts the opening. Whoever has no time left for
+// it gets what the provider answered last.
 func (d *openingDoor) enter(ctx context.Context, key string) error {
 	now := time.Now()
 	d.mu.Lock()
@@ -93,7 +94,7 @@ func (d *openingDoor) enter(ctx context.Context, key string) error {
 	}
 	at := later(o.next(), now)
 	wait := at.Sub(now)
-	if deadline, ok := ctx.Deadline(); wait > openingWait || wait > 0 && ok && at.After(deadline) {
+	if deadline, ok := ctx.Deadline(); wait > openingWait || wait > 0 && ok && !at.Before(deadline) {
 		err := &earlyOpeningError{until: at, why: o.why}
 		d.mu.Unlock()
 		return err
@@ -113,7 +114,11 @@ func (d *openingDoor) enter(ctx context.Context, key string) error {
 		if o.failed--; o.last.Equal(mine) {
 			o.last, o.opened, o.ahead = previous.last, previous.opened, previous.ahead
 		}
+		why := o.why
 		d.mu.Unlock()
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return &earlyOpeningError{until: at, why: why}
+		}
 		return ctx.Err()
 	}
 	return nil

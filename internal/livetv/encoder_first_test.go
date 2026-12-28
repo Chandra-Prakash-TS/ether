@@ -82,6 +82,7 @@ func TestAFullServerCopiesWhatNeedsNoEncoder(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		codec     string
+		product   string
 		evidence  SourceEvidence
 		convert   bool // the owner has the channel always converted
 		recording bool // a recording holds the encoder
@@ -94,6 +95,9 @@ func TestAFullServerCopiesWhatNeedsNoEncoder(t *testing.T) {
 		{name: "a recording goes on", codec: "libx264", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, recording: true, plays: true, copied: true, lines: 1},
 		{name: "the viewer can't take the picture", codec: "mpeg2video", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, lines: 1},
 		{name: "a recording gives way to that viewer", codec: "mpeg2video", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, recording: true, plays: true},
+		{name: "pieces too long for Plex Web", codec: "libx264", product: "Plex Web", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, lines: 1},
+		{name: "a recording gives way to Plex Web", codec: "libx264", product: "Plex Web", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, recording: true, plays: true},
+		{name: "the same pieces for another app", codec: "libx264", product: "Jellyfin Web", evidence: SourceEvidence{KeyframeGap: 5 * time.Second}, plays: true, copied: true, lines: 1},
 		{name: "always converted", codec: "libx264", convert: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,7 +145,7 @@ func TestAFullServerCopiesWhatNeedsNoEncoder(t *testing.T) {
 				}()
 			}
 
-			info, err := s.Tune(t.Context(), owner, c.ID, core.ClientCaps{ClientID: "tv", VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}, HLSContainers: []string{"mpegts"}})
+			info, err := s.Tune(t.Context(), owner, c.ID, core.ClientCaps{ClientID: "tv", Product: tc.product, VideoCodecs: []string{"h264"}, AudioCodecs: []string{"aac"}, HLSContainers: []string{"mpegts"}})
 			if tc.plays != (err == nil) {
 				t.Fatalf("tuned with %v", err)
 			}
@@ -162,6 +166,24 @@ func TestAFullServerCopiesWhatNeedsNoEncoder(t *testing.T) {
 				t.Fatalf("the recording ended: %v", recording.isClosed())
 			}
 		})
+	}
+}
+
+// Plex Web opened every copy cut each 4 s, and seldom one cut each 6 s.
+func TestOnlyPlexWebFindsPiecesTooLong(t *testing.T) {
+	s := testService(t, Options{})
+	c := testChannel()
+	for _, tc := range []struct {
+		product string
+		gap     time.Duration
+		long    bool
+	}{{"Plex Web", 4 * time.Second, false}, {"Plex Web", 6 * time.Second, true}, {"Plex Web", 0, false}, {"Jellyfin Web", 10 * time.Second, false}} {
+		src := StreamSource{ID: tc.gap.String()}
+		s.noteSourceEvidence(c.ID, src, SourceEvidence{Media: time.Minute, KeyframeGap: tc.gap})
+		ss := &session{info: SessionInfo{Channel: c}, inputSource: src, caps: core.ClientCaps{Product: tc.product}}
+		if got := s.piecesTooLong(ss, core.MediaInfo{}); got != tc.long {
+			t.Errorf("%s, a full picture every %v: too long is %v", tc.product, tc.gap, got)
+		}
 	}
 }
 

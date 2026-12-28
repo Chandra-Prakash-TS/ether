@@ -102,6 +102,16 @@ func (s *Service) relayCopyGOP(ss *session, info core.MediaInfo) time.Duration {
 	return 0
 }
 
+// piecesTooLong reports an app that can't open a copy of this source, because a copy is
+// cut only at a full picture. Plex Web opened all of 4 s, seldom those of 6 s, none of 8 s.
+func (s *Service) piecesTooLong(ss *session, info core.MediaInfo) bool {
+	if !strings.EqualFold(ss.caps.Product, "Plex Web") {
+		return false
+	}
+	h, _ := s.sourceHistory(ss.info.Channel.ID, ss.inputSource)
+	return max(s.relayCopyGOP(ss, info), h.MaxKeyframeGap()) > 4500*time.Millisecond
+}
+
 const relayCopyTargetLimit = 12 * time.Second
 
 func (s *Service) relayCopyTarget(ss *session, info core.MediaInfo, cut time.Duration) time.Duration {

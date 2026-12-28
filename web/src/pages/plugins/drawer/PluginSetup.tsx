@@ -256,7 +256,11 @@ export function PluginSetup({
           title={t("Settings")}
           footer={<TestButton state={test} onTest={() => void runTest()} />}
         >
-          <p className="text-sm text-fg-muted">{t("Nothing to set up. It works as installed.")}</p>
+          {detail.permissions.needsLiveTVSources ? null : (
+            <p className="text-sm text-fg-muted">
+              {t("Nothing to set up. It works as installed.")}
+            </p>
+          )}
         </Section>
       )}
 

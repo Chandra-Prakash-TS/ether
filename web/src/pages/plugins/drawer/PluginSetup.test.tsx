@@ -215,12 +215,35 @@ it("lists only enabled xtream/m3u IPTV sources in LiveTVSourceGrantsPicker and s
   apiFetch.mockImplementation(async (url: string) => {
     if (url === "/livetv/sources") {
       return [
-        { id: "src-xt", name: "Infinity Xtream", kind: "", auth: { type: "xtream" }, disabled: false },
+        {
+          id: "src-xt",
+          name: "Infinity Xtream",
+          kind: "",
+          auth: { type: "xtream" },
+          disabled: false,
+        },
         { id: "src-m3u", name: "Backup M3U", kind: "", hasPlaylist: true, disabled: false },
-        { id: "src-off", name: "Disabled IPTV", kind: "", auth: { type: "xtream" }, disabled: true },
+        {
+          id: "src-off",
+          name: "Disabled IPTV",
+          kind: "",
+          auth: { type: "xtream" },
+          disabled: true,
+        },
         { id: "src-plex", name: "Plex Guide", kind: "plex", disabled: false },
-        { id: "src-plug", name: "Plugin Feed", kind: "plugin:community.live-events/channels", disabled: false },
-        { id: "src-guide", name: "XMLTV Only", kind: "guideOnly", hasPlaylist: false, disabled: false },
+        {
+          id: "src-plug",
+          name: "Plugin Feed",
+          kind: "plugin:community.live-events/channels",
+          disabled: false,
+        },
+        {
+          id: "src-guide",
+          name: "XMLTV Only",
+          kind: "guideOnly",
+          hasPlaylist: false,
+          disabled: false,
+        },
       ];
     }
     if (url === "/plugins/community.live-events/settings?locale=en") {
@@ -231,9 +254,7 @@ it("lists only enabled xtream/m3u IPTV sources in LiveTVSourceGrantsPicker and s
             {
               id: "groups",
               title: "Channel groups",
-              fields: [
-                { key: "selectedGroups", kind: "multiSelect", label: "Included groups" },
-              ],
+              fields: [{ key: "selectedGroups", kind: "multiSelect", label: "Included groups" }],
             },
           ],
         },
@@ -304,4 +325,32 @@ it("lists only enabled xtream/m3u IPTV sources in LiveTVSourceGrantsPicker and s
     "/plugins/community.live-events/options/selectedGroups?locale=en",
     expect.objectContaining({ method: "POST" }),
   );
+});
+
+it("does not call a plugin ready that still needs its IPTV sources", async () => {
+  apiFetch.mockImplementation(async (url: string) =>
+    url === "/livetv/sources"
+      ? [{ id: "src-m3u", name: "My playlist", kind: "", hasPlaylist: true, disabled: false }]
+      : {},
+  );
+  render(
+    <PluginSetup
+      detail={{
+        ...detail,
+        permissions: {
+          ...detail.permissions,
+          declared: { livetv: "read" },
+          needsLiveTVSources: true,
+          grants: { livetvSources: [] },
+        },
+      }}
+      onDetail={async () => {}}
+      onChanged={() => {}}
+      onError={() => {}}
+    />,
+  );
+
+  expect(await screen.findByRole("button", { name: "My playlist" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Test" })).toBeInTheDocument();
+  expect(screen.queryByText("Nothing to set up. It works as installed.")).toBeNull();
 });

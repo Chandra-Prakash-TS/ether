@@ -1,6 +1,7 @@
 package playback
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"sync"
@@ -86,6 +87,11 @@ func (m *Manager) emitEventContext(ctx context.Context, kind string, s *session,
 	}
 	ev := Event{Kind: kind, At: m.now(), queryStats: playbackEventAttribution(ctx)}
 	if s != nil {
+		if kind == "stop" {
+			s.mu.Lock()
+			ev.At = cmp.Or(s.appLeftAt, ev.At)
+			s.mu.Unlock()
+		}
 		ev.Session = s.snapshot(ev.At)
 		ev.Session.PlaybackSource = frontend.PlayingSourceDisplay(ev.Session)
 		ev.Session.Source = nil

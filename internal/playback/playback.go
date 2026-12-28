@@ -1807,6 +1807,9 @@ func (m *Manager) expireAbandonedFlight(fk flightKey, f *flight, gen int) {
 		return
 	}
 	g := m.detachSessionLocked(s)
+	s.mu.Lock()
+	s.appLeftAt = f.canceledAt
+	s.mu.Unlock()
 	m.mu.Unlock()
 	ctx := perftrace.WithOrigin(context.Background(), "abandoned playback preparation")
 	m.log.DebugContext(ctx, "abandoned preparation was not claimed; releasing it", "session", s.id, "key", fk.id.key)

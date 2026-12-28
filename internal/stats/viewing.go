@@ -372,6 +372,13 @@ func cancellationMatchesRetry(request, canceledAt time.Time) bool {
 	return !request.Before(canceledAt) && request.Before(canceledAt.Add(refusalWindow))
 }
 
+// endedAround reports a request made while this play still ran, or in the
+// second it ended. An app may ask for a film once more as it leaves it, and
+// drop the question. That belongs to the play that was watched.
+func (v *viewing) endedAround(request time.Time) bool {
+	return v.advancedPlayback() && !request.Before(v.started) && request.Unix() <= v.last.Unix()
+}
+
 func (v *viewing) endedPart(id string) bool {
 	for _, e := range v.endedIDs {
 		if e == id {
@@ -541,6 +548,9 @@ func (vs *viewings) observe(p core.PlaySession, now time.Time, ended bool, probl
 		}
 		vs.detachCanceledProbe(sessionID)
 		retry := vs.byKey[k]
+		if retry != nil && retry.endedAround(open.begin) {
+			return playSnapshot{}, "", nil, false
+		}
 		retryMatches := retry != nil && cancellationMatchesRetry(cmp.Or(retry.start.requestedAt, retry.started), at)
 		if retryMatches && retry.advancedPlayback() {
 			// An attempt event can arrive after the retry already played.

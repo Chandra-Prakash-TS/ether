@@ -1096,6 +1096,7 @@ func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 					return s.repairNeeded(c, inner, innerEnd)
 				}
 				fo.throughputCursor = c
+				fo.near = true
 				if c != nil {
 					fo.tally = c.tally.Load()
 				}

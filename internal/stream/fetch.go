@@ -56,6 +56,8 @@ type flight struct {
 	encoderWarm bool
 	warmDemand  atomic.Pointer[warmArticleDemand]
 	transfer    core.SourceTransfer
+	received    atomic.Int64     // bytes of the article that arrived, for awaitArriving
+	nearWaiters int              // near read-ahead that took this over; guarded by Engine.mu
 	decoded     chan struct{}    // validated bytes ready; independent of cache persistence
 	stored      chan struct{}    // completed any cache persistence, for durable prefetch waiters
 	cacheID     string           // cache namespace owned by this flight
@@ -153,6 +155,9 @@ type fetchOpts struct {
 	// drain keeps a slot charged through persistence if the waiter started
 	// the flight or is its last waiter. Other waiters may still use the data.
 	drain bool
+	// near: the player's own read-ahead, which takes over an article of the
+	// reserve that is already arriving (awaitArriving).
+	near bool
 }
 
 // segmentRaw returns slot i of pf: from the hot buffer, the disk cache, or
@@ -180,6 +185,11 @@ hedge:
 		}
 		if e.testHook != nil {
 			e.testHook(hookAfterHedge, prio)
+		}
+	}
+	if fo.near {
+		if seg, err := e.awaitArriving(ctx, rel, pf, i, fo); seg != nil || err != nil {
+			return seg, err
 		}
 	}
 	// Another listing of the same posting may be fetching this article.
@@ -393,7 +403,10 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 		}
 		rel.refs++ // pin this untrimmed instance through hot and disk publication
 		e.wg.Add(1)
-		fctx = core.WithSourceProgress(fctx, &core.SourceProgress{Received: fl.transfer.Receive})
+		fctx = core.WithSourceProgress(fctx, &core.SourceProgress{Received: func(n int) {
+			fl.received.Add(int64(n))
+			fl.transfer.Receive(n)
+		}})
 		go e.run(fctx, fl, fkey, rel, pf, i, id, prio, fo)
 	}
 	stopWatching := fl.transfer.Watch(ctx)
@@ -415,8 +428,10 @@ func (e *Engine) segmentOnce(ctx context.Context, rel *release, pf *postedFile, 
 			// run removes this canceled lane only after its worker exits.
 			fl.cancel(nil)
 		}
+		taken := fl.nearWaiters > 0
 		e.mu.Unlock()
-		if fo.drain && (!joined || last) {
+		// An article the near read-ahead took over is its work from here on.
+		if fo.drain && (!joined || last) && !taken {
 			<-fl.stored
 		}
 		if last && ctx.Value(archiveListWorkKey{}) == true {
@@ -608,6 +623,72 @@ func (e *Engine) hedgeSpeculative(ctx context.Context, rel *release, pf *postedF
 	e.learnHot(rel, pf, i, lower.seg)
 	e.coalesced.Add(1)
 	return lower.seg, true, nil
+}
+
+const (
+	// arrivingBytes is more than a provider's answer without an article.
+	arrivingBytes = 512
+	// arrivingStall is how long an article may stand still before the near
+	// read-ahead no longer relies on it.
+	arrivingStall = time.Second
+)
+
+// awaitArriving waits for slot i of pf if the reserve is already receiving it.
+// Ordered a second time it would take its size from the line again and come no
+// sooner: once the player has caught up with the reserve, a line without much
+// to spare then carries every article twice and the reserve never grows. An
+// article still waiting for its connection, one that fails or stands still,
+// and one the reserve cannot have are the caller's to order: nil, nil. The
+// player's own read does not wait here (hedgeSpeculative).
+func (e *Engine) awaitArriving(ctx context.Context, rel *release, pf *postedFile, i int, fo fetchOpts) (*segData, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	key := segKey{rel.digest, pf.cacheSlot(i)}
+	e.mu.Lock()
+	fl := e.flights[flightKey{key, core.PriorityPrefetch}]
+	if e.closed || fl == nil || fl.waiters == 0 || fl.decodedClosed || fl.cacheID != fo.cacheID || fl.received.Load() < arrivingBytes ||
+		e.hot.has(key) || e.flights[flightKey{key, core.PriorityLive}] != nil || e.flights[flightKey{key, core.PriorityReadahead}] != nil {
+		e.mu.Unlock()
+		return nil, nil
+	}
+	fl.waiters++
+	fl.nearWaiters++
+	stopWatching := fl.transfer.Watch(ctx)
+	e.mu.Unlock()
+	defer func() {
+		stopWatching()
+		e.mu.Lock()
+		fl.nearWaiters--
+		if fl.waiters--; fl.waiters == 0 {
+			fl.cancel(nil)
+		}
+		e.mu.Unlock()
+	}()
+	tick := time.NewTicker(arrivingStall)
+	defer tick.Stop()
+	for seen := fl.received.Load(); ; {
+		select {
+		case <-fl.decoded:
+			if fl.err != nil {
+				return nil, nil
+			}
+			e.putHot(rel, key, fl.seg)
+			e.learnHot(rel, pf, i, fl.seg)
+			e.coalesced.Add(1)
+			return fl.seg, nil
+		case <-tick.C:
+			now := fl.received.Load()
+			if now == seen || e.hot.has(key) {
+				return nil, nil
+			}
+			seen = now
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-e.ctx.Done():
+			return nil, ErrClosed
+		}
+	}
 }
 
 // settlePeersLocked publishes seg, a live or read-ahead flight's validated

@@ -38,7 +38,6 @@ type broadcastFrameQueue struct {
 	pieceAt    func(tick int64) (at, every int64) // see continuousEncoder.PieceAt
 	repeating  bool
 	repeats    int // pictures repeated so far
-	behind     int // ticks until few may wait no longer than that; see queueWaits
 	held       transcode.RawFrame
 	closed     bool
 	heldPolicy []any
@@ -98,15 +97,10 @@ func (q *broadcastFrameQueue) pushReserved(frame transcode.RawFrame, forcePictur
 	was := q.repeating
 	threshold, recovery := max(q.fps, q.tolerance), q.fps/4
 	limit := max(queueWaits*q.fps, q.tolerance+q.fps*6)
-	if q.behind > 0 {
-		limit = threshold + 2*q.fps
-	}
-	if left := int64(0); !bursting && pending >= limit {
-		if left = q.leaveOutLocked(); left > 0 {
-			frame.LeftOut, pending, q.behind = left, len(q.frames)-q.head, queueWaits*q.fps
+	if !bursting && pending >= limit {
+		if left := q.leaveOutLocked(); left > 0 {
+			frame.LeftOut, pending = left, len(q.frames)-q.head
 		}
-	} else if q.behind > 0 && pending <= recovery {
-		q.behind--
 	}
 	if slowEncoder {
 		threshold, recovery = max(1, q.fps/4), max(1, q.fps/8)
@@ -197,8 +191,8 @@ func (q *broadcastFrameQueue) pop(ctx context.Context) (transcode.RawFrame, bool
 // queueWaits is how many seconds may wait for an encoder that does not keep up. Up to
 // there a player plays on from what it has. Beyond that it stands, and all that waits is
 // one picture again and again: it is left out with its sound, and the channel goes on with
-// what is on now. From then on, until the encoder has kept up for as long, only two
-// seconds more than usual may wait.
+// what is on now. The same holds for the next time: each time costs the player a break and
+// the server a new encoder, so they must not come close together.
 const queueWaits = 12
 
 // leaveOutLocked takes whole segments out of what waits, up to the tick that comes next,

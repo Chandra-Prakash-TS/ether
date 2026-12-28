@@ -248,6 +248,7 @@ func TestWhatWaitsTooLongIsLeftOut(t *testing.T) {
 		{"the encoder stands for ten seconds", 50, 100, 0, 10, 0, false},
 		{"three quarters for half a minute", 50, 100, 0, 30, 75, false},
 		{"three quarters for five minutes", 50, 100, 0, 300, 75, true},
+		{"two fifths for five minutes", 50, 100, 0, 300, 40, true},
 		{"it stands for five minutes", 50, 100, 0, 300, 0, true},
 		{"29.97 pictures, three quarters for five minutes", 30, 60, 0, 300, 75, true},
 		{"29.97 pictures, four-second segments, well ahead", 30, 120, 67, 300, 75, true},
@@ -261,7 +262,7 @@ func TestWhatWaitsTooLongIsLeftOut(t *testing.T) {
 			q.pieceAt = func(tick int64) (int64, int64) { return (tick + tc.piece - 1) / tc.piece * tc.piece, tc.piece }
 			defer q.close()
 			// The encoder counts for itself, and refuses a sound that isn't the next.
-			credit, count, lost, waited, fresh := 0, int64(0), int64(0), 0, int64(-1)
+			credit, count, lost, waited, fresh, breaks := 0, int64(0), int64(0), 0, int64(-1), 0
 			run := func(from, ticks, rate int) (new int) {
 				for i := from; i < from+ticks; i++ {
 					video, pcm := make([]byte, 1000), make([]byte, 8)
@@ -275,6 +276,9 @@ func TestWhatWaitsTooLongIsLeftOut(t *testing.T) {
 							t.Fatalf("%d ticks are left out before tick %d, segments have %d", f.LeftOut, count, tc.piece)
 						}
 						count, lost = count+f.LeftOut, lost+f.LeftOut
+						if f.LeftOut > 0 {
+							breaks++
+						}
 						sound, picture := int64(binary.BigEndian.Uint64(f.PCM)), int64(binary.BigEndian.Uint64(f.Video))
 						if sound != count || picture > sound || !f.RepeatVideo && picture != sound {
 							t.Fatalf("at tick %d came sound %d with picture %d", count, sound, picture)
@@ -294,9 +298,13 @@ func TestWhatWaitsTooLongIsLeftOut(t *testing.T) {
 			if limit := max(queueWaits*fps, tc.tolerance+6*fps) + int(tc.piece); waited > limit {
 				t.Fatalf("%d ticks waited", waited)
 			}
+			if breaks > 3*tc.slow/60 {
+				t.Errorf("%d breaks in %d s, each with a new encoder", breaks, tc.slow)
+			}
+			t.Logf("%d breaks in %d s", breaks, tc.slow)
 			if tc.left {
-				if minute := run(n, 60*fps, tc.rate); tc.rate > 0 && minute < 60*fps/4 {
-					t.Errorf("%d new pictures in a minute at three quarters", minute)
+				if minute := run(n, 60*fps, tc.rate); tc.rate > 0 && minute < 60*fps/6 {
+					t.Errorf("%d new pictures in a minute", minute)
 				}
 				n += 60 * fps
 			}
@@ -306,7 +314,7 @@ func TestWhatWaitsTooLongIsLeftOut(t *testing.T) {
 				n += fps
 			}
 			t.Logf("a new picture %d s after the load went away, %d of %d ticks left out", seconds, lost, n)
-			if tc.left && seconds > 3 {
+			if tc.left && seconds > 8 {
 				t.Errorf("a new picture only %d s after the load went away", seconds)
 			}
 			run(n, 20*fps, 250)

@@ -130,10 +130,10 @@ func TestDamageIsLoggedByKind(t *testing.T) {
 	var scan segmentDamageScanner
 	_, _ = scan.Write([]byte("[h264 @ 0x7f1] non-existing SPS 0 referenced in buffering period\n" +
 		"[h264 @ 0x7f1] non-existing PPS 0 referenced\n[h264 @ 0x7f2] non-existing PPS 12 referenced\n    Last message repeated 3 times\n[h264 @ 0x7f1] no frame!\n"))
-	if damaged, _ := scan.result(); !damaged || scan.kinds() != "5x non-existing PPS # referenced; 1x no frame!; 1x non-existing SPS # referenced in buffering period" {
+	if damaged, _ := scan.result(); !damaged || scan.kinds() != "5x non-existing PPS # referenced; 1x no frame!" {
 		t.Fatalf("%v: %s", damaged, scan.kinds())
 	}
-	if !strings.Contains(scan.firstSample, "SPS") {
+	if !strings.Contains(scan.firstSample, "PPS") {
 		t.Fatal(scan.firstSample)
 	}
 }

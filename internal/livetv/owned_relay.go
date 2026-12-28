@@ -1665,6 +1665,10 @@ func isBenignSegmentStderrLine(lower string) bool {
 		return true
 	case strings.Contains(lower, "timestamp discontinuity"):
 		return true
+	case strings.Contains(lower, "non-existing sps") && strings.Contains(lower, "referenced in buffering period"):
+		// A side message stands before the picture's description. A description that is
+		// really missing makes ffmpeg complain about the pictures as well.
+		return true
 	case strings.Contains(lower, "mmco: unref short failure"):
 		// A picture that is to be let go is not there. A piece can begin behind it, and
 		// nobody sees it. A picture lost on the way brings other lines as well.

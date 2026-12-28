@@ -69,6 +69,46 @@ func undescribed(piece []byte, codec string) []byte {
 	return piece
 }
 
+// torn takes packets out of a piece where every ffmpeg notices it. A cut at any other place
+// can hit a spot that decodes on without a word. In H.264 that is the middle of the
+// biggest picture. An HEVC decoder is silent about that one, but not about a missing picture
+// that others are built on: the biggest after the first.
+func torn(t *testing.T, piece []byte, codec string) []byte {
+	t.Helper()
+	packets := map[int]int{}
+	pid := func(at int) int { return int(piece[at+1]&0x1f)<<8 | int(piece[at+2]) }
+	video := 0
+	for at := 0; at+tsPacket <= len(piece); at += tsPacket {
+		if packets[pid(at)]++; packets[pid(at)] > packets[video] {
+			video = pid(at)
+		}
+	}
+	var starts []int
+	for at := 0; at+tsPacket <= len(piece); at += tsPacket {
+		if pid(at) == video && piece[at+1]&0x40 != 0 {
+			starts = append(starts, at)
+		}
+	}
+	starts = append(starts, len(piece))
+	if codec == "hevc" {
+		starts = starts[1:]
+	}
+	from, to := 0, 0
+	for i := 1; i < len(starts); i++ {
+		if starts[i]-starts[i-1] > to-from {
+			from, to = starts[i-1], starts[i]
+		}
+	}
+	if codec == "h264" {
+		from = (from + to) / 2 / tsPacket * tsPacket
+		to = from + 6*tsPacket
+	}
+	if from == 0 || to > len(piece) {
+		t.Fatalf("no picture to tear in %d packets", len(piece)/tsPacket)
+	}
+	return slices.Concat(piece[:from], piece[to:])
+}
+
 // A copied piece can begin at a picture whose description stands in the piece before. Alone
 // nothing in it can be decoded, and a sound channel went to an encoder for that. It is judged
 // behind the last description. What is really broken is still found.
@@ -78,10 +118,7 @@ func TestAPieceWithoutItsDescriptionIsJudgedBehindTheLastOne(t *testing.T) {
 			codec, _, open := strings.Cut(form, " ")
 			pieces := describedOnce(t, codec, open)
 			ffmpeg, _ := exec.LookPath("ffmpeg")
-			broken := func(b []byte) []byte {
-				at := len(b) / tsPacket * 2 / 3 * tsPacket
-				return append(append([]byte(nil), b[:at]...), b[at+20*tsPacket:]...)
-			}
+			broken := func(b []byte) []byte { return torn(t, b, codec) }
 			if damaged, kinds := decodedDamage(t.Context(), ffmpeg, pieces[1]); !damaged {
 				t.Fatalf("the second piece can be decoded alone: %s", kinds)
 			}

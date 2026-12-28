@@ -363,6 +363,7 @@ func (f *Fetcher) replacePoolsLocked(providers []config.UsenetProvider) []*pool 
 			p.setShare(shareFor(f.share, p.size))
 		}
 		p.saved = saved
+		p.byTheGigabyte.Store(saved.Metered)
 		reused[p] = true
 		next = append(next, p)
 	}
@@ -649,7 +650,7 @@ func (f *Fetcher) bodyChain(ctx context.Context, id string, groups []string, pri
 		return out
 	}
 	err := f.each(ctx, id, "fetch-body", req, func(ctx context.Context, p *pool) error {
-		if startup != nil && (p.cfg.Backfill || p.cfg.Metered) {
+		if startup != nil && p.paid() {
 			if err := startup.beforePaid(ctx); err != nil {
 				return err
 			}

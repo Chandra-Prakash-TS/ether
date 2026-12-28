@@ -48,6 +48,7 @@ type pool struct {
 	key                  string                // unique per pool instance (provider id + generation)
 	cfg                  config.UsenetProvider // what the pool works by
 	saved                config.UsenetProvider // as the owner saved it, guarded by Fetcher.mu
+	byTheGigabyte        atomic.Bool           // the owner's mark in saved, for those who don't hold Fetcher.mu
 	sockets              *socketBudget
 	socketOwner          socketOwner
 	dialGen              uint64 // fetcher dial generation; a bump drops warm connections

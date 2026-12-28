@@ -249,6 +249,8 @@ export const HIGHLIGHT_FACTS = [
 export function highlightFactNames(): Record<string, string> {
   return {
     award: t("Award"),
+    picture_win: t("Award"),
+    globe_win: t("Award"),
     nominee: t("Nominee"),
     trending: t("Trending today"),
     new_release: t("New Release"),

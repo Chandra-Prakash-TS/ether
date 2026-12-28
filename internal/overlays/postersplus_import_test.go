@@ -242,11 +242,12 @@ func TestPostersPlusLabelOrderBecomesTheFacts(t *testing.T) {
 		return tall, strings.Join(look.BadgeLabels, ",")
 	}
 	const all = "watchlist,wins,gg_wins,festival,pic_noms,metacritic,gg_noms,trending,trending_broad,new_release,just_added,new_season,season_finale,studio,director,cast,blockbuster,cult,foreign,true_story,short_film,mini_series,binge_ready,returning,airing,premiere,cancelled,ended,physical,streaming,cinema,production,renewed"
-	const usual = "award,nominee,metacritic,trending,trending_broad,recent_film,just_added,season_start,season_finale,studio,known_maker,known_cast,cult,foreign,true_story,short_film,mini_series,binge_ready,returning,airing,premiere,cancelled,ended,physical,streaming,cinema,production,renewed,anime_foreign"
+	const usual = "picture_win,globe_win,nominee,metacritic,trending,trending_broad,recent_film,just_added,season_start,season_finale,studio,known_maker,known_cast,cult,foreign,true_story,short_film,mini_series,binge_ready,returning,airing,premiere,cancelled,ended,physical,streaming,cinema,production,renewed,anime_foreign"
 	for link, want := range map[string][2]string{
 		"":                                       {usual, usual},
 		"&sp=" + all:                             {usual, usual},
-		"&sp=wins,director,-trending":            {"award,known_maker", "award,known_maker"},
+		"&sp=wins,director,-trending":            {"picture_win,known_maker", "picture_win,known_maker"},
+		"&sp=gg_wins,wins":                       {"globe_win,picture_win", "globe_win,picture_win"},
 		"&sp=foreign,ended&afs=false":            {"foreign,ended", "foreign,ended"},
 		"&_sp=trending":                          {usual, "trending"},
 		"&sp=-wins,-trending&_sp=ended,trending": {"off", "ended,trending"},

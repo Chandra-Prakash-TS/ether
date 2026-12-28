@@ -25,6 +25,8 @@ type Highlight struct {
 // The facts a badge can pick from.
 const (
 	factAward      = "award"
+	factPictureWin = "picture_win"
+	factGlobeWin   = "globe_win"
 	factNominee    = "nominee"
 	factTrending   = "trending"
 	factNewSeason  = "new_season"
@@ -75,16 +77,19 @@ func (v Settings) badgeFacts() []string {
 func (v Settings) wantsHighlights() bool {
 	facts := v.badgeFacts()
 	return slices.ContainsFunc(facts, func(f string) bool {
-		return f == factAward || f == factNominee || f == factTrending || f == factTrendingBroad || f == factMaker || f == factKnownMaker
+		return awardFact(f) || f == factTrending || f == factTrendingBroad || f == factMaker || f == factKnownMaker
 	})
+}
+
+func awardFact(fact string) bool {
+	return fact == factAward || fact == factNominee || fact == factPictureWin || fact == factGlobeWin
 }
 
 func (v Settings) wantsAwards() bool {
 	if v.RibbonShape == RibbonShapeOff || v.Canvas != nil && v.Canvas.isHidden("ribbon") {
 		return false
 	}
-	facts := v.badgeFacts()
-	return slices.Contains(facts, factAward) || slices.Contains(facts, factNominee)
+	return slices.ContainsFunc(v.badgeFacts(), awardFact)
 }
 
 type highlightsKey struct{ service *Service }
@@ -143,6 +148,23 @@ func factLabel(fact string, t *core.Title, f Facts, now time.Time, lang string) 
 		case "emmy_winner":
 			return say(extend.T("Emmy Winner"))
 		case "globe_winner":
+			return say(extend.T("Globe Winner"))
+		}
+	case factPictureWin:
+		if t.Type == core.TypeMovie {
+			year := t.Year
+			if year == 0 {
+				year = t.Released.Year()
+			}
+			if listedBestPicture(t.IDs) || year >= bestPictureFirstUnlistedFilmYear && f.Highlight.Award == "oscar_winner" {
+				return say(extend.T("Oscar Winner"))
+			}
+		}
+		if t.Type == core.TypeShow && f.Highlight.Award == "emmy_winner" {
+			return say(extend.T("Emmy Winner"))
+		}
+	case factGlobeWin:
+		if (t.Type == core.TypeMovie || t.Type == core.TypeShow) && f.Highlight.Award == "globe_winner" {
 			return say(extend.T("Globe Winner"))
 		}
 	case factNominee:

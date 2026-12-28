@@ -2,6 +2,7 @@ package overlays
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -180,5 +181,41 @@ func TestImportedDirectorBadgeUsesEtherList(t *testing.T) {
 		if fact != tc.fact || label != tc.label {
 			t.Errorf("maker %q with %q: %q %q, want %q %q", tc.maker, tc.first, fact, label, tc.fact, tc.label)
 		}
+	}
+}
+
+func TestImportedWinBadgesUseBestPictureAndSeparateGlobeWins(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	old := core.Title{Type: core.TypeMovie, Year: 2018, Language: "fr"}
+	for _, tc := range []struct {
+		facts        []string
+		title        core.Title
+		cached       string
+		winner, want string
+	}{
+		{[]string{factPictureWin}, core.Title{Type: core.TypeMovie, Year: 2019, IDs: core.IDs{IMDB: "tt6751668"}}, "", factPictureWin, "Oscar Winner"},
+		{[]string{factPictureWin}, core.Title{Type: core.TypeMovie, Year: 2019, IDs: core.IDs{TMDB: 496243}}, "", factPictureWin, "Oscar Winner"},
+		{[]string{factPictureWin, factGlobeWin, factForeign}, old, "oscar_winner", factForeign, "Foreign Language"},
+		{[]string{factPictureWin}, core.Title{Type: core.TypeMovie, Year: 2026}, "oscar_winner", factPictureWin, "Oscar Winner"},
+		{[]string{factPictureWin}, core.Title{Type: core.TypeShow}, "emmy_winner", factPictureWin, "Emmy Winner"},
+		{[]string{factPictureWin, factGlobeWin}, old, "globe_winner", factGlobeWin, "Globe Winner"},
+		{[]string{factAward}, old, "oscar_winner", factAward, "Oscar Winner"},
+	} {
+		f := Facts{Highlight: Highlight{Award: tc.cached}}
+		if fact, label := highlight(tc.facts, &tc.title, f, now, "en"); fact != tc.winner || label != tc.want {
+			t.Errorf("%v for %+v with %q = %q %q, want %q %q", tc.facts, tc.title.IDs, tc.cached, fact, label, tc.winner, tc.want)
+		}
+	}
+}
+
+func TestBestPictureCatalogueHasOneEntryPerCeremony(t *testing.T) {
+	rows := 0
+	for line := range strings.SplitSeq(bestPictureData, "\n") {
+		if strings.HasPrefix(line, "tt") {
+			rows++
+		}
+	}
+	if rows != 97 || len(bestPictureIMDb) != rows || len(bestPictureTMDB) != rows {
+		t.Fatalf("Best Picture catalogue has %d rows, %d unique IMDb IDs and %d unique TMDB IDs", rows, len(bestPictureIMDb), len(bestPictureTMDB))
 	}
 }

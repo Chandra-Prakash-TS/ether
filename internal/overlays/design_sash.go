@@ -55,7 +55,7 @@ var sashTones = map[string]SashColors{
 
 func sashTone(label, fact string) string {
 	switch fact {
-	case factAward:
+	case factAward, factPictureWin, factGlobeWin:
 		return "win"
 	case factNominee:
 		return "nominee"

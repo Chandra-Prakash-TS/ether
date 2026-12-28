@@ -14,7 +14,7 @@ type postersPlusSlot struct {
 }
 
 var postersPlusSlots = []postersPlusSlot{
-	{"watchlist", ""}, {"wins", factAward}, {"gg_wins", factAward}, {"festival", ""},
+	{"watchlist", ""}, {"wins", factPictureWin}, {"gg_wins", factGlobeWin}, {"festival", ""},
 	{"pic_noms", factNominee}, {"metacritic", factMetacritic}, {"gg_noms", factNominee},
 	{"trending", factTrending}, {"trending_broad", factTrendingBroad},
 	{"new_release", factRecentFilm}, {"just_added", factJustAdded}, {"new_season", factSeasonStart}, {"season_finale", factSeasonFinale},
@@ -96,6 +96,8 @@ func downgradeSashFacts(labels []string) []string {
 	var facts []string
 	for _, fact := range labels {
 		switch fact {
+		case factPictureWin, factGlobeWin:
+			fact = factAward
 		case factKnownMaker:
 			fact = factMaker
 		case factTrendingBroad:

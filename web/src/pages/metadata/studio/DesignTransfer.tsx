@@ -168,8 +168,8 @@ export function DesignImportDrawer({
   const report = result?.report ?? [];
   const wantsAwards =
     postersPlus &&
-    [result?.design.layers?.facts, result?.design.canvas?.landscapeLook?.badgeFacts].some(
-      (facts) => facts?.some((fact) => fact === "award" || fact === "nominee"),
+    [result?.design.layers?.facts, result?.design.canvas?.landscapeLook?.badgeFacts].some((facts) =>
+      facts?.some((fact) => fact === "award" || fact === "nominee"),
     );
   const ratings = useAsync<RatingSettings | undefined>(
     (signal) =>

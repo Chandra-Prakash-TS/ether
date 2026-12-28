@@ -410,20 +410,29 @@ func (c *continuousChild) drainInputsAndWait(e *continuousEncoder, targetSeq int
 	defer deadline.Stop()
 	ticker := time.NewTicker(15 * time.Millisecond)
 	defer ticker.Stop()
+	ended := c.proc.done
 	for e.index.nextSeq() < targetSeq {
 		select {
 		case <-e.ctx.Done():
 			c.retire()
 			return
-		case <-c.proc.done:
-			e.index.refresh()
-			c.retire()
-			return
+		case <-ended:
+			ended = nil
+			if !e.store.uploading() {
+				e.index.refresh()
+				c.retire()
+				return
+			}
 		case <-deadline.C:
 			c.retire()
 			return
 		case <-ticker.C:
+			gone := ended == nil && !e.store.uploading() // asked first: what came before is in
 			e.index.refresh()
+			if gone {
+				c.retire()
+				return
+			}
 		}
 	}
 	c.retire()

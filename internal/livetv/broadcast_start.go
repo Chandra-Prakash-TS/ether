@@ -709,7 +709,7 @@ func (s *Service) awaitBroadcastStart(ctx context.Context, ss *session, lease *b
 		cushionCtx, cancel = context.WithTimeout(ctx, broadcastSegment(lease)+time.Second)
 		defer cancel()
 	}
-	if err := awaitBroadcastCushion(cushionCtx, lease, playing || c.Kind == "iptv" || core.LiveApp(ctx) != "", minSegments); err != nil {
+	if err := awaitBroadcastCushion(cushionCtx, lease, playing || c.Kind == "iptv" || core.LiveApp(ctx) != "", leavesStillPlaylist(caps) && !playing, minSegments); err != nil {
 		return err
 	}
 	index, err := lease.renditionOutput(false)

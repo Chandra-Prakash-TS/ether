@@ -260,6 +260,17 @@ func (s *Service) unknownGenres(ctx context.Context, keys []core.RatingKey, unkn
 	return out, rows.Err()
 }
 
+// titlesAboveSQL reads what stands above each wanted item. CROSS JOIN keeps SQLite
+// from starting at plugin_items: a library without seasons has no item with a parent,
+// so its statistics call that start free, and it read the whole library for each title.
+// An item without a parent ends its line by itself, as no item has an empty reference.
+func titlesAboveSQL(wanted string) string {
+	return `WITH RECURSIVE wanted(seq) AS (` + wanted + `), line(seq,ref,depth) AS (
+		SELECT i.seq,i.parent_ref,1 FROM wanted CROSS JOIN plugin_items i WHERE i.seq=wanted.seq
+		UNION ALL SELECT line.seq,i.parent_ref,line.depth+1 FROM line CROSS JOIN plugin_items i WHERE i.item_ref=line.ref AND line.depth<8)
+		SELECT line.seq,i.plugin_id,i.kind_key,i.fields FROM line CROSS JOIN plugin_items i WHERE i.item_ref=line.ref`
+}
+
 // BlockedByAncestor reports which of these items stand below one that carries a
 // blocked genre. An item's own genres are on its title.
 func (s *Service) BlockedByAncestor(ctx context.Context, keys []core.RatingKey, genres []string) (map[core.RatingKey]bool, error) {
@@ -268,10 +279,7 @@ func (s *Service) BlockedByAncestor(ctx context.Context, keys []core.RatingKey, 
 		return nil, nil
 	}
 	wanted, arg := store.IntegerKeyRows(store.DialectOf(s.db), seqs)
-	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE wanted(seq) AS (`+wanted+`), line(seq,ref,depth) AS (
-		SELECT i.seq,i.parent_ref,1 FROM wanted JOIN plugin_items i ON i.seq=wanted.seq WHERE i.parent_ref<>''
-		UNION ALL SELECT line.seq,i.parent_ref,line.depth+1 FROM line JOIN plugin_items i ON i.item_ref=line.ref WHERE i.parent_ref<>'' AND line.depth<8)
-		SELECT line.seq,i.plugin_id,i.kind_key,i.fields FROM line JOIN plugin_items i ON i.item_ref=line.ref`, arg)
+	rows, err := s.db.QueryContext(ctx, titlesAboveSQL(wanted), arg)
 	if err != nil {
 		return nil, err
 	}

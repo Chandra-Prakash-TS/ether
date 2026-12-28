@@ -35,7 +35,7 @@ func TestConvertedVideoPlansTheSameWithoutTheIndex(t *testing.T) {
 			t.Fatalf("segment 3: %d", r.Code)
 		}
 		// Each session has its own media generation and temporary directory.
-		scrub := regexp.MustCompile(`g-[0-9a-f]{32}|\S*/Test\S*`)
+		scrub := regexp.MustCompile(`g-[0-9a-f]{32}|\S*[/\\]Test\S*`)
 		args := strings.Join(fr.lastStart(), " ")
 		return scrub.ReplaceAllString(rec.Body.String(), "X"), scrub.ReplaceAllString(args, "X")
 	}

@@ -24,21 +24,24 @@ func TestAnHEVCPlaylistGetsNoReconnectScreen(t *testing.T) {
 		codec          string
 		away           UpstreamHealth
 		encode, apple  bool
-		card           bool
+		card           time.Duration // when the reconnect screen comes; 0 never
 		end            time.Duration // when the channel ends; 0 not in two minutes
 		back           time.Duration // when the provider's next segment is there
+		passed         bool          // the provider's own playlist, passed on
 	}{
-		{"TS", 2, 12, "ts", "hevc", silent, false, false, false, 51 * time.Second, 0},
-		{"fMP4", 2, 12, "m4s", "hevc", silent, false, false, false, 51 * time.Second, 0},
-		{"back after 20 s", 2, 12, "m4s", "hevc", silent, false, false, false, 0, 20 * time.Second},
-		{"input failed", 2, 12, "m4s", "hevc", failed, false, false, false, 51 * time.Second, 0},
-		{"target 6 s", 6, 6, "m4s", "hevc", silent, false, false, false, 63 * time.Second, 0},
-		{"only just begun", 2, 2, "m4s", "hevc", silent, false, false, false, 14 * time.Second, 0},
-		{"changing to H.264", 2, 12, "m4s", "hevc", silent, true, false, false, 51 * time.Second, 0},
-		{"the provider sends", 2, 12, "m4s", "hevc", sending, false, false, false, 0, 0},
-		{"H.264", 2, 12, "m4s", "h264", silent, false, false, true, 0, 0},
-		{"H.264 in TS", 2, 12, "ts", "h264", silent, false, false, true, 0, 0},
-		{"Apple's player", 2, 12, "m4s", "hevc", silent, false, true, true, 0, 0},
+		{"TS", 2, 12, "ts", "hevc", silent, false, false, 0, 51 * time.Second, 0, false},
+		{"fMP4", 2, 12, "m4s", "hevc", silent, false, false, 0, 51 * time.Second, 0, false},
+		{"back after 20 s", 2, 12, "m4s", "hevc", silent, false, false, 0, 0, 20 * time.Second, false},
+		{"input failed", 2, 12, "m4s", "hevc", failed, false, false, 0, 51 * time.Second, 0, false},
+		{"target 6 s", 6, 6, "m4s", "hevc", silent, false, false, 0, 63 * time.Second, 0, false},
+		{"only just begun", 2, 2, "m4s", "hevc", silent, false, false, 0, 14 * time.Second, 0, false},
+		{"changing to H.264", 2, 12, "m4s", "hevc", silent, true, false, 0, 51 * time.Second, 0, false},
+		{"the provider sends", 2, 12, "m4s", "hevc", sending, false, false, 0, 0, 0, false},
+		{"the provider's own playlist", 2, 12, "m4s", "hevc", silent, false, false, 51 * time.Second, 0, 0, true},
+		{"the provider's own playlist, back after 20 s", 2, 12, "m4s", "hevc", silent, false, false, 0, 0, 20 * time.Second, true},
+		{"H.264", 2, 12, "m4s", "h264", silent, false, false, 2250 * time.Millisecond, 0, 0, false},
+		{"H.264 in TS", 2, 12, "ts", "h264", silent, false, false, 2250 * time.Millisecond, 0, 0, false},
+		{"Apple's player", 2, 12, "m4s", "hevc", silent, false, true, 2250 * time.Millisecond, 0, 0, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clock := time.Unix(1_000_000, 0)
@@ -46,7 +49,9 @@ func TestAnHEVCPlaylistGetsNoReconnectScreen(t *testing.T) {
 			tl := newOwnedTimeline("hevc", slog.New(slog.DiscardHandler), func() time.Time { return clock }, 0,
 				func(slateProfile) *slateClip { return &slateClip{ext: "ts", dur: 2 * time.Second, data: slateTS(0)} })
 			stopped := false
-			tl.stopRecovery = func() { stopped = true }
+			if !tc.passed {
+				tl.stopRecovery = func() { stopped = true }
+			}
 			health := sending
 			tl.inputHealth = func() (UpstreamHealth, bool) { return health, true }
 			tl.setRelayOutputDeadline(false, true, tc.container == "m4s")
@@ -81,8 +86,15 @@ func TestAnHEVCPlaylistGetsNoReconnectScreen(t *testing.T) {
 			for ; clock.Before(began.Add(2 * time.Minute)); clock = clock.Add(50 * time.Millisecond) {
 				tl.tickLocked(clock)
 				if tl.slateSegments > 0 {
-					if !tc.card {
-						t.Fatalf("a reconnect screen after %s", clock.Sub(began))
+					if at := clock.Sub(began); tc.card == 0 || at < tc.card-500*time.Millisecond || at > tc.card+500*time.Millisecond {
+						t.Fatalf("a reconnect screen after %s, want %s", at, tc.card)
+					}
+					// It stands until the provider is back.
+					for until := clock.Add(20 * time.Second); clock.Before(until); clock = clock.Add(50 * time.Millisecond) {
+						tl.tickLocked(clock)
+						if clock.Sub(tl.lastAt) > target+300*time.Millisecond {
+							t.Fatal("the reconnect screen did not go on")
+						}
 					}
 					return
 				}
@@ -108,7 +120,7 @@ func TestAnHEVCPlaylistGetsNoReconnectScreen(t *testing.T) {
 					return
 				}
 			}
-			if tc.card || tc.end != 0 || tc.back != 0 {
+			if tc.card != 0 || tc.end != 0 || tc.back != 0 {
 				t.Fatal("neither the reconnect screen nor the end came")
 			}
 		})

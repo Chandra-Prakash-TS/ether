@@ -705,22 +705,27 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			// provider may well be back before they are through.
 			quiet, inputFailed, outputLate = false, false, false
 		}
-		if !t.leavesStill.Load() && t.listsHEVCLocked() {
+		if t.slating == 0 && !t.leavesStill.Load() && t.listsHEVCLocked() {
 			// A weak box's HEVC decoder stands still for good after the reconnect
 			// screen, while its player goes on fetching. So the last picture stays as
 			// long as the playlist can still move. After that the channel ends, and
 			// the app starts it anew with a new decoder.
-			quiet, inputFailed, outputLate = false, false, false
 			moved := later(t.lastAt, t.movedAt)
+			usedUp := now.Sub(moved) >= lateSegmentTargets*t.target
 			if len(t.window) > lateListKeeps && now.Sub(moved) >= 5*t.target/2 {
 				t.unlistOldestLocked()
 				t.movedAt = now
-				changed = true
-			} else if t.stopRecovery != nil && !sending && !t.recoverySince.IsZero() &&
-				now.Sub(t.recoverySince) >= iptvStartMax && now.Sub(moved) >= lateSegmentTargets*t.target {
+				changed, usedUp = true, false
+			} else if usedUp && t.stopRecovery != nil && !sending && !t.recoverySince.IsZero() &&
+				now.Sub(t.recoverySince) >= iptvStartMax {
 				t.endSilentLocked()
 				return
 			}
+			if !usedUp || t.stopRecovery != nil {
+				quiet, inputFailed, outputLate = false, false, false
+			}
+			// A provider's own playlist has no such end: a new start would find
+			// the same segments. The reconnect screen stands until it is back.
 		}
 		for (inputFailed || quiet || outputLate) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
 			if !t.publishSlateLocked() {

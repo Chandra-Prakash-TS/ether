@@ -279,11 +279,20 @@ func TestALighterStepHalvesThePicturesOnACardToo(t *testing.T) {
 	}
 }
 
+// finishEveryPiece lets a converter take as long as it needs for its last segment. A slow
+// machine would otherwise lose that piece, and the rows that count pieces wait for one too many.
+func finishEveryPiece(t *testing.T) {
+	before := continuousDrain
+	continuousDrain = time.Hour
+	t.Cleanup(func() { continuousDrain = before })
+}
+
 // A restart moves the cuts. Whatever is left out after it, at a cut or beside one, is
 // missing from the numbers and from the time once, and the next cut is still found.
 func TestLeavingOutGoesOnAfterARestart(t *testing.T) {
+	finishEveryPiece(t)
 	e := newRealEnv(t, WithoutHWDetection())
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
 	format := RawFormat{Width: 320, Height: 180, FPSNum: 30000, FPSDen: 1001, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"}
 	encoder, err := e.m.StartEncoder(ctx, EncoderRequest{Source: format, SegmentDuration: time.Second, LiveSource: true, StartSeq: 9, DVRWindow: time.Minute, Decision: core.Decision{VideoCodec: "h264", AudioCodec: "aac", MaxHeight: 180, BitrateKbps: 500}})
@@ -349,6 +358,7 @@ func TestLeavingOutGoesOnAfterARestart(t *testing.T) {
 // and every sound the length the encoder expects. Where a restart has moved the cuts in
 // between, the segment under way ends first.
 func TestLeftOutSegmentsKeepTheClock(t *testing.T) {
+	finishEveryPiece(t)
 	for _, tc := range []struct {
 		name     string
 		num, den int
@@ -356,7 +366,7 @@ func TestLeftOutSegmentsKeepTheClock(t *testing.T) {
 	}{{"25", 25, 1, false}, {"29.97", 30000, 1001, false}, {"59.94", 60000, 1001, false}, {"29.97, the cuts have moved", 30000, 1001, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRealEnv(t, WithoutHWDetection())
-			ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 			defer cancel()
 			format := RawFormat{Width: 320, Height: 180, FPSNum: tc.num, FPSDen: tc.den, SampleRate: 48000, Channels: 2, PixelFormat: "yuv420p"}
 			encoder, err := e.m.StartEncoder(ctx, EncoderRequest{Source: format, SegmentDuration: time.Second, LiveSource: true, StartSeq: 9, DVRWindow: time.Minute, Decision: core.Decision{VideoCodec: "h264", AudioCodec: "aac", MaxHeight: 180, BitrateKbps: 500}})

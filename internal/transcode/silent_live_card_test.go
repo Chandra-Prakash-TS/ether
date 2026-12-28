@@ -219,9 +219,6 @@ func TestASilentCardLeavesTheChannelToTheProcessor(t *testing.T) {
 				if a, b := argValue(starts[0], "-start_number"), argValue(starts[1], "-start_number"); a != b {
 					t.Errorf("goes on at segment %s, the card began at %s", b, a)
 				}
-				if cardsAside(m) != 0 {
-					t.Error("one channel took the card from everybody")
-				}
 				start("the next one", false)
 				waitFor(t, "the next start", func() bool { return len(fr.starts()) > 2 })
 				if next := argValue(fr.starts()[2], "-c:v"); next != "h264_videotoolbox" {

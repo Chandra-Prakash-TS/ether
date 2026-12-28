@@ -662,11 +662,29 @@ func (l *wideLook) badgeColor(art *artColors) (rgbf, bool) {
 	return c, dark || c.luma() < .453
 }
 
+// logoBadgeTone reads contrast from the glass and the art showing through it.
+// A saturated midtone close to the ink crossover is darkened slightly to
+// keep white lettering legible beside the logo.
+func logoBadgeTone(c, under rgbf, opacity float64) (rgbf, bool) {
+	const inkCrossover = .179
+	fill := under.mix(c, opacity)
+	hi, lo := fill.maxMin()
+	if lightness := fill.luminance(); hi-lo >= .45 && lightness >= inkCrossover && lightness < .25 {
+		c = c.mix(rgbf{}, .12)
+		fill = under.mix(c, opacity)
+	}
+	return c, fill.luminance() < inkCrossover
+}
+
 func (l *wideLook) paintBadge(dst *image.RGBA, art *artColors) {
 	if l.badge == "" {
 		return
 	}
 	r := l.badgeRect
+	visible := r.Intersect(dst.Bounds())
+	if visible.Empty() {
+		return
+	}
 	h := float64(r.Dy())
 	radius := h / 2
 	if l.set.BadgeShape == "chip" {
@@ -682,6 +700,11 @@ func (l *wideLook) paintBadge(dst *image.RGBA, art *artColors) {
 		c, light := l.badgeColor(art)
 		soft := soften(l.bare, r, 20*k)
 		opacity := or(l.set.BadgeOpacity, .86)
+		if l.set.BadgeByLogo && !l.logoRect.Empty() {
+			x := min(max(r.Min.X+r.Dx()/2, visible.Min.X), visible.Max.X-1)
+			y := min(max(r.Min.Y+r.Dy()/2, visible.Min.Y), visible.Max.Y-1)
+			c, light = logoBadgeTone(c, soft.at(x, y), opacity)
+		}
 		for y := r.Min.Y; y < r.Max.Y; y++ {
 			for x := r.Min.X; x < r.Max.X; x++ {
 				if image.Pt(x, y).In(dst.Rect) {
@@ -714,9 +737,9 @@ func (l *wideLook) paintBadge(dst *image.RGBA, art *artColors) {
 		if trimmed {
 			ink = color.NRGBA{255, 255, 255, 255}
 		}
-		if validHex(l.set.BadgeTextColor) {
-			ink = parseHexAccent(l.set.BadgeTextColor)
-		}
+	}
+	if validHex(l.set.BadgeTextColor) {
+		ink = parseHexAccent(l.set.BadgeTextColor)
 	}
 	x := float64(r.Min.X) + (float64(r.Dx())-l.badgeTxt.width(l.badge))/2
 	size := float64(l.badgeTxt.ppem) / 64

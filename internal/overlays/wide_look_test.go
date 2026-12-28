@@ -13,6 +13,35 @@ import (
 	"github.com/braedonsaunders/ether/internal/overlays/landscapelook"
 )
 
+func TestLogoBadgeInkTracksGlassContrast(t *testing.T) {
+	for _, tc := range []struct {
+		fill  rgbf
+		light bool
+	}{
+		{rgbf{.89, .28, .28}, true},
+		{rgbf{.94, .77, .45}, false},
+	} {
+		if _, light := logoBadgeTone(tc.fill, tc.fill, .86); light != tc.light {
+			t.Errorf("glass fill %v: light ink = %v, want %v", tc.fill, light, tc.light)
+		}
+	}
+}
+
+func TestLogoBadgeWithOffCardCentre(t *testing.T) {
+	s := New(nil, Options{})
+	dst := image.NewRGBA(image.Rect(0, 0, 48, 32))
+	r := image.Rect(-35, 12, 4, 13)
+	lt, err := s.labelText(&DesignLayers{Font: "inter"}, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	look := wideLook{
+		set: landscapelook.Settings{BadgeByLogo: true}, logoRect: image.Rect(0, 16, 16, 22),
+		badge: "Badge", badgeTxt: lt, badgeRect: r, bare: image.NewRGBA(r.Inset(-1).Intersect(dst.Bounds())),
+	}
+	look.paintBadge(dst, readArtColors(dst, look.tint()))
+}
+
 // Whatever a title is called, and wherever a design puts them, the logo or
 // title, the badge and the details line keep clear of each other.
 func TestWideCardPartsNeverOverlap(t *testing.T) {

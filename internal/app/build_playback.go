@@ -200,6 +200,10 @@ func (a *App) buildPlayback(ctx context.Context, cfg config.Config) error {
 				broker.CleanupStoppedPlayback(ctx, playID)
 			})
 		}
+		if ev.Kind == "stop" && ev.Session != nil && !ev.Session.PreparedOnly {
+			key := ev.Session.Key
+			a.background.Start(func(context.Context) { a.cachefill.PlaybackEnded(key) })
+		}
 		a.notifySessionsChanged()
 	})
 	a.closers = append(a.closers, a.shutdownCloser("playback and media sources", "plays", func() { _ = a.playback.Close() }))

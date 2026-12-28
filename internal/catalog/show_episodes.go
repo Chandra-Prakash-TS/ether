@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strconv"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/lru"
+	"github.com/braedonsaunders/ether/internal/reqmemo"
 	"github.com/braedonsaunders/ether/internal/store"
 )
 
@@ -42,6 +44,24 @@ func newShowEpisodesCache() *lru.Cache[core.RatingKey, *showEpisodes] {
 	})
 }
 
+// pageShowVersions asks for the version of a series once per page: its own page
+// comes here for the series, its seasons and what is next. Facts read after an
+// older version are read once more by the next page, never kept too long.
+func (c *Catalog) pageShowVersions(ctx context.Context, reader *sql.DB, shows []core.RatingKey) (map[core.RatingKey]int64, bool, error) {
+	if len(shows) != 1 || !reqmemo.Active(ctx) {
+		return showVersions(ctx, reader, shows)
+	}
+	key := fmt.Sprintf("catalog:show-version:%p:%p:%d:%d", c, reader, c.writeGen.Load(), shows[0])
+	versions, err := reqmemo.Do(ctx, key, func() (map[core.RatingKey]int64, error) {
+		versions, ok, err := showVersions(ctx, reader, shows)
+		if err != nil || !ok {
+			return nil, err
+		}
+		return versions, nil
+	})
+	return versions, versions != nil, err
+}
+
 // showEpisodeFacts returns the facts of shows at now. It returns nil on a
 // database that has no versions yet: callers read the episodes themselves.
 // seasonRows asks for what airedShowSnapshot.seasonRows tells, too.
@@ -58,7 +78,7 @@ func (c *Catalog) showEpisodeFacts(ctx context.Context, now time.Time, shows []c
 	reader := c.metadataReader(ctx)
 	// The versions come first: a write that commits after them leaves the facts
 	// newer than their version, and they are read once more.
-	versions, ok, err := showVersions(ctx, reader, shows)
+	versions, ok, err := c.pageShowVersions(ctx, reader, shows)
 	if err != nil && ctx.Err() != nil {
 		return nil, err
 	}

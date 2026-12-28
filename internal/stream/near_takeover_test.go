@@ -18,6 +18,7 @@ import (
 type arrivingFetcher struct {
 	*fakeFetcher
 	reserve func(ctx context.Context, receive func(int)) error
+	live    time.Duration // the player's own copy takes this long, if not half a second
 
 	mu    sync.Mutex
 	asked []core.Priority
@@ -30,8 +31,11 @@ func (f *arrivingFetcher) BodyPart(ctx context.Context, id string, groups []stri
 	send := func(ctx context.Context, receive func(int)) error {
 		return receiveFor(ctx, receive, 500*time.Millisecond)
 	}
-	if prio == core.PriorityPrefetch {
+	switch {
+	case prio == core.PriorityPrefetch:
 		send = f.reserve
+	case prio == core.PriorityLive && f.live > 0:
+		send = func(ctx context.Context, receive func(int)) error { return receiveFor(ctx, receive, f.live) }
 	}
 	if err := send(ctx, core.SourceProgressFrom(ctx).Received); err != nil {
 		return nil, core.ArticlePart{}, err
@@ -77,6 +81,7 @@ func TestNearReadAheadTakesOverWhatIsArriving(t *testing.T) {
 		// player, who then reads after two, gives up at a time.
 		reserveLeaves, nearLeaves time.Duration
 		plays                     bool
+		live                      time.Duration // the player's own order takes, if not half a second
 		ahead                     time.Duration // of the player, if not the usual
 
 		asked     []core.Priority
@@ -152,13 +157,22 @@ func TestNearReadAheadTakesOverWhatIsArriving(t *testing.T) {
 			asked: []core.Priority{reserve, live}, nearBy: 5 * time.Second, reserveBy: 5 * time.Second,
 			liveBy: 2*time.Second + liveHedgeDelay + 500*time.Millisecond,
 		},
+		{
+			name: "the player's own order creeps", reserve: arrives, plays: true, live: time.Minute,
+			asked: []core.Priority{reserve, live}, nearBy: 5 * time.Second, reserveBy: 5 * time.Second, liveBy: 5 * time.Second,
+		},
+		{
+			name: "the player's own order creeps and the reserve is stopped", reserve: arrives, reserveLeaves: 3 * time.Second, plays: true, live: time.Minute,
+			asked: []core.Priority{reserve, live}, nearBy: 5 * time.Second, reserveBy: 3 * time.Second, liveBy: 5 * time.Second,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				f := &arrivingFetcher{fakeFetcher: newFakeFetcher(), reserve: tc.reserve}
+				f := &arrivingFetcher{fakeFetcher: newFakeFetcher(), reserve: tc.reserve, live: tc.live}
 				want := mkvBytes(9, 50<<10)
 				doc := post(t, f.fakeFetcher, 50<<10, postFile{name: "film.mkv", data: want})
-				e := newTestEngine(t, f, &memSegmentCache{}, Options{Retries: -1})
+				disk := &memSegmentCache{}
+				e := newTestEngine(t, f, disk, Options{Retries: -1})
 				rel, err := e.acquire(doc)
 				if err != nil {
 					t.Fatal(err)
@@ -194,9 +208,14 @@ func TestNearReadAheadTakesOverWhatIsArriving(t *testing.T) {
 				}
 				nearDone := ask(time.Second, tc.nearLeaves, near, fetchOpts{cacheID: "film", near: func() time.Duration { return time.Until(read) }})
 				if tc.plays {
-					liveDone := ask(2*time.Second, 0, live, fetchOpts{cacheID: "film"})
-					if took, err := liveDone(); err != nil || took > tc.liveBy {
-						t.Errorf("the player: %v after %v, want it by %v", err, took, tc.liveBy)
+					viewers := []func() (time.Duration, error){
+						ask(2*time.Second, 0, live, fetchOpts{cacheID: "film"}),
+						ask(2500*time.Millisecond, 0, live, fetchOpts{cacheID: "film"}),
+					}
+					for _, liveDone := range viewers {
+						if took, err := liveDone(); err != nil || took > tc.liveBy {
+							t.Errorf("the player: %v after %v, want it by %v", err, took, tc.liveBy)
+						}
 					}
 				}
 				took, err := nearDone()
@@ -211,6 +230,10 @@ func TestNearReadAheadTakesOverWhatIsArriving(t *testing.T) {
 				}
 				if took, _ := reserveDone(); took > tc.reserveBy {
 					t.Errorf("the reserve's worker was held for %v, want %v", took, tc.reserveBy)
+				}
+				synctest.Wait()
+				if _, kept := disk.Get("film", rel.files[0].cacheSlot(0)); !kept && tc.nearLeaves == 0 {
+					t.Error("the article isn't on disk")
 				}
 				f.mu.Lock()
 				defer f.mu.Unlock()

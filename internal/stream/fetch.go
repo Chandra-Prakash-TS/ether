@@ -694,7 +694,6 @@ func (e *Engine) awaitArriving(ctx context.Context, rel *release, pf *postedFile
 			if fl.err != nil {
 				return nil, nil
 			}
-			e.putHot(rel, key, fl.seg)
 			e.learnHot(rel, pf, i, fl.seg)
 			e.coalesced.Add(1)
 			return fl.seg, nil
@@ -720,9 +719,12 @@ func (e *Engine) awaitArriving(ctx context.Context, rel *release, pf *postedFile
 // slot and cache namespace, fills the hot buffer, and one of the two is
 // raised or the reader is waiting at the head of a full near window. It
 // cancels and removes the other flight and reports settlement. Disk
-// prefetch stays independent. e.mu must be held.
+// prefetch stays independent, except that the near read-ahead may have taken
+// over its article (awaitArriving): both lanes are then given that. e.mu must
+// be held.
 func (e *Engine) settlePeersLocked(fl *flight, key flightKey, seg *segData) bool {
-	if fl.noHot || key.priority > core.PriorityReadahead {
+	taken := fl.nearWaiters > 0
+	if !taken && (fl.noHot || key.priority > core.PriorityReadahead) {
 		return false
 	}
 	settled := false
@@ -737,7 +739,7 @@ func (e *Engine) settlePeersLocked(fl *flight, key flightKey, seg *segData) bool
 			live = peer
 		}
 		windowHead := live.windowHead != nil && live.windowHead()
-		if !(fl.raised || peer.raised || windowHead || fl.encoderWarm || peer.encoderWarm) {
+		if !(taken || fl.raised || peer.raised || windowHead || fl.encoderWarm || peer.encoderWarm) {
 			// A read-ahead flight still waiting for a slot may yet be
 			// granted one past the share; it then takes this article.
 			if p == core.PriorityReadahead {
@@ -982,10 +984,13 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 		}
 		return
 	}
+	// An article the near read-ahead took over is kept and handed on like one
+	// it ordered itself, whether or not the reserve still waits for it.
+	forReader := !fo.noHot || fl.nearWaiters > 0
 	skipped := false
-	if write && !fo.noHot {
+	if write && forReader {
 		// A reader gets its article whether or not the disk has time for it.
-		if releaseWrite = e.diskRoom.Try(int64(cap(seg.data))); releaseWrite == nil {
+		if releaseWrite = e.diskRoom.Try(int64(cap(seg.data))); releaseWrite == nil && !fo.noHot {
 			write, skipped, fl.putErr = false, true, diskroom.ErrBehind
 		}
 	}
@@ -997,7 +1002,7 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 	}
 	registered := false
 	pkey := persistKey{key.segKey, fo.cacheID}
-	if err == nil && !fo.noHot {
+	if err == nil && forReader {
 		e.hot.put(key.segKey, seg, rel.aliases)
 		settled := e.settlePeersLocked(fl, key, seg)
 		// Only where lanes were settled does a reader rely on finding the
@@ -1048,7 +1053,7 @@ func (e *Engine) run(ctx context.Context, fl *flight, key flightKey, rel *releas
 		// Background prefetch exists to fill the disk cache: finish the
 		// write before reporting success. The article is published, so a
 		// reader that needs it meanwhile has it.
-		if write {
+		if write && releaseWrite == nil {
 			var perr error
 			if releaseWrite, perr = e.diskRoom.Wait(ctx, int64(cap(seg.data))); perr != nil {
 				write, fl.putErr = false, perr

@@ -6,7 +6,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/frontend"
 	"github.com/braedonsaunders/ether/internal/frontends/plex/model"
 )
@@ -49,7 +48,7 @@ func (s *Server) withPosterRatingPage(ctx context.Context) (context.Context, *po
 type posterAwardTitle struct {
 	key frontend.RatingKey
 	typ frontend.MediaType
-	ids core.IDs
+	ids frontend.IDs
 }
 
 type posterAwardCandidate struct {

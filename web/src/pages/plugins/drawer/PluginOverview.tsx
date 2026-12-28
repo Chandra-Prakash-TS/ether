@@ -854,7 +854,12 @@ function LiveEventsNow({
   }
 
   return (
-    <DashboardPanel title={t("Live now")} icon={<Radio size={16} />} actions={actions}>
+    <DashboardPanel
+      title={t("Live now")}
+      icon={<Radio size={16} />}
+      actions={actions}
+      className="[&>header]:flex-wrap [&>header]:gap-y-2 [&>header]:py-2 [&>header>h3]:max-w-full [&>header>h3]:shrink-0 [&>header>h3]:whitespace-normal"
+    >
       {body}
     </DashboardPanel>
   );

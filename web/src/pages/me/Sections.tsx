@@ -77,7 +77,7 @@ export function PortalSections({
       <div className="grid grid-cols-[13rem_minmax(0,1fr)] gap-6">
         <div className="space-y-3">
           <SettingsNav
-            className="[&_button]:py-2.5"
+            className="[&_button]:py-2.5 [&_button>.truncate]:wrap-anywhere [&_button>.truncate]:whitespace-normal"
             groups={[{ items: sections.map(({ key, label, icon }) => ({ key, label, icon })) }]}
             activeKey={shown.key}
             onSelect={show}

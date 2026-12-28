@@ -74,10 +74,9 @@ function ConnectAppsSession({
   function appName(id: string): string {
     if (id === "xtream") return t("IPTV apps (Xtream)");
     if (names[id]) return names[id];
-    const adapterName = adapters[id]?.name?.trim();
-    if (adapterName) return adapterName;
-    if (id.startsWith("plugin:")) return id.split(":").at(-1) || id;
-    return id;
+    const adapterName =
+      adapters[id]?.name?.trim() || (id.startsWith("plugin:") ? id.split(":").at(-1) : id);
+    return adapterName === "subsonic" ? "Subsonic" : adapterName || id;
   }
   function openApp(id: string) {
     setSelectedApp(id);

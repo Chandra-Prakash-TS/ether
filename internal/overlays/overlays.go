@@ -644,7 +644,7 @@ func (s *Service) resolveArtwork(ctx context.Context, u *core.User, t *core.Titl
 			provLoaded = true
 			provArt, provErr = s.providerVariants(ctx, t, lang)
 			if provErr != nil && !errors.Is(provErr, core.ErrNotAvailable) && !errors.Is(provErr, core.ErrNotFound) && !errors.Is(provErr, core.ErrUnsupported) {
-				kitimages.MarkNoStore(ctx)
+				kitimages.MarkProvisional(ctx)
 			}
 			res.Logos = provArt.Logos
 		}
@@ -838,8 +838,7 @@ func (s *Service) loadClearlogo(ctx context.Context, t *core.Title, offered []Va
 		}
 	}
 	if failed {
-		// The next request may well get the logo: don't keep a picture without it.
-		kitimages.MarkNoStore(ctx)
+		kitimages.MarkProvisional(ctx)
 	}
 	return nil
 }

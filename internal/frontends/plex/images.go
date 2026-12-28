@@ -629,7 +629,7 @@ func writeArtworkBytes(w http.ResponseWriter, r *http.Request, data []byte, cont
 		h.Add("Vary", "X-Plex-Platform, X-Plex-Device")
 	}
 	h.Set("Cache-Control", cacheControl)
-	if kitimages.NoStore(r.Context()) {
+	if kitimages.NoStoreByReference(r.Context()) {
 		h.Set("Cache-Control", "private, no-store")
 	} else if kitimages.NotModified(w, r, kitimages.ETagFor(r.Context(), data, contentType)) {
 		return

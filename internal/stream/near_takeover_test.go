@@ -59,15 +59,16 @@ func quietFor(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// The near read-ahead takes over an article the reserve is already receiving.
-// It orders its own when the reserve's isn't coming, and the player's own read
-// waits for neither.
+// The near read-ahead takes over an article of the reserve that arrives before
+// the player reads it. It orders its own when that one comes too late or not at
+// all, and the player's own read waits for neither.
 func TestNearReadAheadTakesOverWhatIsArriving(t *testing.T) {
 	const (
 		reserve = core.PriorityPrefetch
 		near    = core.PriorityReadahead
 		live    = core.PriorityLive
 	)
+	const ahead = 20 * time.Second // of the player, when the near read-ahead asks
 	arrives := func(ctx context.Context, receive func(int)) error { return receiveFor(ctx, receive, 5*time.Second) }
 	for _, tc := range []struct {
 		name    string
@@ -76,6 +77,7 @@ func TestNearReadAheadTakesOverWhatIsArriving(t *testing.T) {
 		// player, who then reads after two, gives up at a time.
 		reserveLeaves, nearLeaves time.Duration
 		plays                     bool
+		ahead                     time.Duration // of the player, if not the usual
 
 		asked     []core.Priority
 		nearBy    time.Duration // the near read-ahead has the article
@@ -103,7 +105,32 @@ func TestNearReadAheadTakesOverWhatIsArriving(t *testing.T) {
 			reserve: func(ctx context.Context, receive func(int)) error {
 				return errors.Join(receiveFor(ctx, receive, 1500*time.Millisecond), quietFor(ctx, time.Minute))
 			},
-			asked: []core.Priority{reserve, near}, nearBy: 1500*time.Millisecond + 2*arrivingStall + 500*time.Millisecond, reserveBy: 62 * time.Second,
+			asked: []core.Priority{reserve, near}, nearBy: 4 * time.Second, reserveBy: 62 * time.Second,
+		},
+		{
+			name: "arriving too late for the player", ahead: 2 * time.Second,
+			reserve: func(ctx context.Context, receive func(int)) error { return receiveFor(ctx, receive, 5*time.Second) },
+			asked:   []core.Priority{reserve, near}, nearBy: 1500 * time.Millisecond, reserveBy: 5 * time.Second,
+		},
+		{
+			name: "coming slower and slower", ahead: 8 * time.Second,
+			reserve: func(ctx context.Context, receive func(int)) error {
+				if err := receiveFor(ctx, receive, 1500*time.Millisecond); err != nil {
+					return err
+				}
+				for range 20 {
+					if err := quietFor(ctx, 2*time.Second); err != nil {
+						return err
+					}
+					receive(1 << 10)
+				}
+				return nil
+			},
+			asked: []core.Priority{reserve, near}, nearBy: 6 * time.Second, reserveBy: 42 * time.Second,
+		},
+		{
+			name: "read by a player of unknown pace", ahead: -1, reserve: arrives,
+			asked: []core.Priority{reserve, near}, nearBy: 1500 * time.Millisecond, reserveBy: 5 * time.Second,
 		},
 		{
 			name: "one the reserve can't have",
@@ -129,14 +156,15 @@ func TestNearReadAheadTakesOverWhatIsArriving(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := &arrivingFetcher{fakeFetcher: newFakeFetcher(), reserve: tc.reserve}
-				want := mkvBytes(9, 1024)
-				doc := post(t, f.fakeFetcher, 1024, postFile{name: "film.mkv", data: want})
+				want := mkvBytes(9, 50<<10)
+				doc := post(t, f.fakeFetcher, 50<<10, postFile{name: "film.mkv", data: want})
 				e := newTestEngine(t, f, &memSegmentCache{}, Options{Retries: -1})
 				rel, err := e.acquire(doc)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer e.release(rel)
+				rel.files[0].learn(0, 0, int64(len(want)), int64(len(want)), 1)
 				start := time.Now()
 				ask := func(at, leaves time.Duration, prio core.Priority, fo fetchOpts) (took func() (time.Duration, error)) {
 					ctx, cancel := context.WithCancel(t.Context())
@@ -160,7 +188,11 @@ func TestNearReadAheadTakesOverWhatIsArriving(t *testing.T) {
 					return func() (time.Duration, error) { <-done; return after, err }
 				}
 				reserveDone := ask(0, tc.reserveLeaves, reserve, fetchOpts{cacheID: "film", noHot: true, drain: true})
-				nearDone := ask(time.Second, tc.nearLeaves, near, fetchOpts{cacheID: "film", near: true})
+				read := start.Add(time.Second + ahead)
+				if tc.ahead != 0 {
+					read = start.Add(time.Second + max(tc.ahead, 0))
+				}
+				nearDone := ask(time.Second, tc.nearLeaves, near, fetchOpts{cacheID: "film", near: func() time.Duration { return time.Until(read) }})
 				if tc.plays {
 					liveDone := ask(2*time.Second, 0, live, fetchOpts{cacheID: "film"})
 					if took, err := liveDone(); err != nil || took > tc.liveBy {

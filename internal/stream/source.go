@@ -1024,6 +1024,18 @@ func (s *source) repairNeeded(c *cursor, begin, end int64) bool {
 	return false
 }
 
+// untilRead is how long the reader takes to get to off at the pace of the
+// film, 0 when the pace or the reader isn't known.
+func (s *source) untilRead(c *cursor, off int64) time.Duration {
+	rate := s.playRate.Load()
+	if c == nil || rate <= 0 {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return time.Duration(float64(max(0, off-c.next)) / float64(rate) * float64(time.Second))
+}
+
 func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 	lay := s.plan.layout()
 	for _, pc := range lay.pieces(from, to-from) {
@@ -1096,7 +1108,7 @@ func (s *source) scheduleCursor(from, to int64, c *cursor) int64 {
 					return s.repairNeeded(c, inner, innerEnd)
 				}
 				fo.throughputCursor = c
-				fo.near = true
+				fo.near = func() time.Duration { return s.untilRead(c, inner) }
 				if c != nil {
 					fo.tally = c.tally.Load()
 				}

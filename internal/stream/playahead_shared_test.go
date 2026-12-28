@@ -497,7 +497,7 @@ func (l *linkFetcher) BodyPart(ctx context.Context, id string, groups []string, 
 	l.mu.Unlock()
 	// All requests under way share the link: each receives a little of its
 	// article all the time, and none does while the link hangs.
-	for progress := core.SourceProgressFrom(ctx); ; {
+	for progress, rest := core.SourceProgressFrom(ctx), len(b); ; {
 		left := time.Until(until)
 		if left <= 0 {
 			l.mu.Lock()
@@ -505,13 +505,16 @@ func (l *linkFetcher) BodyPart(ctx context.Context, id string, groups []string, 
 			l.got[id] = true
 			return b, part, nil
 		}
+		step := min(left, 100*time.Millisecond)
 		select {
-		case <-time.After(min(left, 100*time.Millisecond)):
+		case <-time.After(step):
 		case <-ctx.Done():
 			return nil, core.ArticlePart{}, ctx.Err()
 		}
 		if now := time.Now(); progress != nil && progress.Received != nil && (now.Before(l.hang) || now.After(l.back)) {
-			progress.Received(1 << 10)
+			n := int(int64(rest) * int64(step) / int64(left))
+			rest -= n
+			progress.Received(n)
 		}
 	}
 }

@@ -1108,9 +1108,57 @@ func alterActions(change string) []string {
 var statementNumbers = regexp.MustCompile(`\d+`)
 
 // statementShape is a statement without what differs between two runs of
-// the same code: its layout and the numbers written into it.
+// the same code: its layout, the numbers written into it and how many rows
+// it names, since a chunk is cut by how long the last one took. For the same
+// reason the first and the last piece of a table are the same as the others.
 func statementShape(query string) string {
-	return statementNumbers.ReplaceAllString(strings.Join(strings.Fields(query), " "), "0")
+	shape := oneRowOfEach(statementNumbers.ReplaceAllString(strings.Join(strings.Fields(query), " "), "0"))
+	return pieceStart.ReplaceAllString(pieceEnd.ReplaceAllString(shape, ""), "0=0")
+}
+
+// Where a piece of a table starts and ends, as the chunks of an upgrade write it.
+var (
+	pieceStart = regexp.MustCompile(`\([\w.,"]+\)>\(\?\)`)
+	pieceEnd   = regexp.MustCompile(` AND \([\w.,"]+\)<=\(\?\)`)
+)
+
+// oneRowOfEach leaves one of the equal groups in brackets, or of the equal
+// placeholders, that follow each other with a comma between them.
+func oneRowOfEach(query string) string {
+	var out strings.Builder
+	for at := 0; at < len(query); {
+		end := at + 1
+		if query[at] == '(' {
+			for depth := 1; end < len(query) && depth > 0; end++ {
+				switch query[end] {
+				case '(':
+					depth++
+				case ')':
+					depth--
+				}
+			}
+		} else if query[at] != '?' {
+			out.WriteByte(query[at])
+			at = end
+			continue
+		}
+		group, next := query[at:end], end
+		for {
+			rest, comma := strings.CutPrefix(query[next:], ",")
+			rest = strings.TrimPrefix(rest, " ")
+			if !comma || !strings.HasPrefix(rest, group) {
+				break
+			}
+			next = len(query) - len(rest) + len(group)
+		}
+		if group == "?" {
+			out.WriteString(group)
+		} else {
+			out.WriteString("(" + oneRowOfEach(group[1:]))
+		}
+		at = next
+	}
+	return out.String()
 }
 
 func statementShapes(work map[string]store.SQLiteStatementWork) map[string]store.SQLiteStatementWork {

@@ -206,18 +206,23 @@ func (p *scheduleBroadcastPlanner) planWorker() {
 		case now := <-p.requests:
 			c := p.s.personalChannel(p.workerCtx, p.channel, &p.user)
 			var ps []Programme
+			var err error
 			if c.Personal != nil {
-				ps, _ = p.s.programmes(p.workerCtx, c, now, now.Add(12*time.Minute))
+				ps, err = p.s.programmes(p.workerCtx, c, now, now.Add(12*time.Minute))
+				if errors.Is(err, errVirtualGuidePreparing) {
+					err = nil // an answer: there is no plan
+				}
 				if welcome, ok := p.s.personalWelcome(c, now); ok {
 					ps = append([]Programme{welcome}, ps...)
 				}
 			} else {
 				ps = p.s.snapshotBroadcastSchedule(p.workerCtx, c, now, now.Add(12*time.Minute), true)
 			}
-			for i := range ps {
-				if ps[i].policyTag == nil {
-					ps[i].policyTag = p.s.programmePolicy(p.workerCtx, ps[i])
-				}
+			if err == nil {
+				err = p.s.tagProgrammes(p.workerCtx, ps)
+			}
+			if err != nil {
+				continue // no answer: the plan read last goes on
 			}
 			p.mu.Lock()
 			p.window = ps

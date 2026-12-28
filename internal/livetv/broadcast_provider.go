@@ -20,21 +20,21 @@ import (
 // reopen, codec-change rejoin, backup source, hot standby) is a new decoder
 // spliced into the same encoder timeline by the broadcast clock.
 type providerBroadcastPlanner struct {
-	provider              providerTracker
-	guideCancel           context.CancelFunc
-	guideDone             chan struct{}
-	guideFrom, guideUntil time.Time
-	guide                 []Programme
-	s                     *Service
-	channel               Channel
-	format                transcode.RawFormat
-	runner                transcode.ContinuousRunner
-	mu                    sync.Mutex
-	lastAired             map[string]time.Duration
-	clockAnew             map[string]bool // see oldForItsWholeTime
-	firstAired            bool
-	startupOutage         bool
-	startupFailures       []TuneInputFailure
+	provider        providerTracker
+	guideCancel     context.CancelFunc
+	guideDone       chan struct{}
+	guideFrom       time.Time // when guide was read
+	guide           []Programme
+	s               *Service
+	channel         Channel
+	format          transcode.RawFormat
+	runner          transcode.ContinuousRunner
+	mu              sync.Mutex
+	lastAired       map[string]time.Duration
+	clockAnew       map[string]bool // see oldForItsWholeTime
+	firstAired      bool
+	startupOutage   bool
+	startupFailures []TuneInputFailure
 
 	ladder          *steadyLadder
 	direct          *directStreamState
@@ -159,7 +159,9 @@ var (
 
 func (p *providerBroadcastPlanner) plans(now time.Time) (broadcastPlan, *broadcastPlan) {
 	p.mu.Lock()
-	ready := !now.Before(p.guideFrom) && now.Before(p.guideUntil)
+	// Without a newer answer the last one holds: a programme until its end, and what
+	// follows is as unknown as a gap in the guide.
+	ready := !p.guideFrom.IsZero() && !now.Before(p.guideFrom)
 	var tag *broadcastPolicyTag
 	if ready {
 		for _, programme := range p.guide {
@@ -173,7 +175,6 @@ func (p *providerBroadcastPlanner) plans(now time.Time) (broadcastPlan, *broadca
 	if !ready {
 		// Hold on a neutral signal screen until the background EPG snapshot is
 		// ready. A placeholder denial must never poison a published screen segment.
-		// Changing identity also retires an active source if its policy expires.
 		return broadcastPlan{id: "provider-policy-wait-" + p.channel.ID}, nil
 	}
 	return broadcastPlan{element: "programme", policy: tag, programme: true, id: "provider-" + p.channel.ID, open: p.open, failed: p.failed}, nil
@@ -1202,24 +1203,25 @@ func (p *providerBroadcastPlanner) startPlanner(parent context.Context) {
 	workers.Add(2)
 	go func() {
 		defer workers.Done()
-		tick := time.NewTicker(30 * time.Second)
-		defer tick.Stop()
 		for {
 			now := p.s.o.Now()
-			until := now.Add(2 * time.Minute)
-			ps, err := p.s.programmes(ctx, p.channel, now, until)
+			next := time.NewTimer(30 * time.Second)
+			ps, err := p.s.programmes(ctx, p.channel, now, now.Add(2*time.Minute))
 			if err == nil {
-				for i := range ps {
-					ps[i].policyTag = p.s.programmePolicy(ctx, ps[i])
-				}
+				err = p.s.tagProgrammes(ctx, ps)
+			}
+			if err == nil {
 				p.mu.Lock()
-				p.guideFrom, p.guideUntil, p.guide = now, until, ps
+				p.guideFrom, p.guide = now, ps
 				p.mu.Unlock()
+			} else {
+				next.Reset(2 * time.Second)
 			}
 			select {
 			case <-ctx.Done():
+				next.Stop()
 				return
-			case <-tick.C:
+			case <-next.C:
 			}
 		}
 	}()

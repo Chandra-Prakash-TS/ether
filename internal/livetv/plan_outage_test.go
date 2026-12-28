@@ -1,0 +1,99 @@
+package livetv
+
+import (
+	"context"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/braedonsaunders/ether/internal/core"
+	"github.com/braedonsaunders/ether/internal/transcode"
+)
+
+// A running channel plays on from the plan it read last while the database gives no
+// answer. The waiting picture is for a channel that has no plan.
+func TestAPersonalChannelKeepsItsTitleWithoutAnAnswer(t *testing.T) {
+	ctx := t.Context()
+	s := testService(t, Options{Picker: personalTestPicker{}})
+	c := testChannel()
+	c.Items = nil
+	c.Personal = &PersonalRecipe{NameFormat: "{viewer} TV", Ingredients: []PersonalIngredient{{Kind: "picked", Share: 100, Enabled: true}}}
+	if _, err := s.SaveChannel(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	u := core.User{ID: 1, Title: "Alice"}
+	if err := s.buildPersonal(ctx, c, &u, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	p := &scheduleBroadcastPlanner{s: s, channel: c, user: u, format: transcode.RawFormat{Width: 320, Height: 180, FPSNum: 25, FPSDen: 1}}
+	p.startPlanner(ctx)
+	defer p.closePlanner()
+	asked := func() {
+		// The third is taken only when the worker is done with the first two.
+		for range 3 {
+			p.requests <- s.o.Now()
+		}
+	}
+	playing := func() string { plan, _ := p.plans(s.o.Now()); return plan.id }
+	asked()
+	title := playing()
+	if title == "screen-"+c.ID {
+		t.Fatal("the channel has no title to begin with")
+	}
+	rename := func(from, to string) {
+		t.Helper()
+		if _, err := s.o.DB.ExecContext(ctx, "ALTER TABLE "+from+" RENAME TO "+to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("livetv_personal", "gone")
+	asked()
+	if got := playing(); got != title {
+		t.Fatalf("without an answer %q is on instead of %q", got, title)
+	}
+	rename("gone", "livetv_personal")
+	if _, err := s.o.DB.ExecContext(ctx, "DELETE FROM livetv_personal"); err != nil {
+		t.Fatal(err)
+	}
+	asked()
+	if got := playing(); got == title {
+		t.Fatal("the title goes on although the answer is that there is no plan")
+	}
+}
+
+func TestAProviderChannelGoesOnWithoutAnAnswer(t *testing.T) {
+	now := time.Now()
+	on := &broadcastPolicyTag{programme: Programme{Item: Item{Title: "The match"}}}
+	p := &providerBroadcastPlanner{channel: Channel{ID: "c"}}
+	if plan, _ := p.plans(now); plan.programme {
+		t.Fatal("the picture is on before anybody knows what it is")
+	}
+	p.guideFrom, p.guide = now, []Programme{{Start: now.Add(-time.Hour), End: now.Add(time.Hour), policyTag: on}}
+	for after, want := range map[time.Duration]*broadcastPolicyTag{time.Minute: on, 10 * time.Minute: on, 2 * time.Hour: nil} {
+		plan, _ := p.plans(now.Add(after))
+		if !plan.programme || plan.policy != want {
+			t.Errorf("%v after the last answer: the picture %v, judged by %v, want %v", after, plan.programme, plan.policy, want)
+		}
+	}
+}
+
+type answeringCatalog struct {
+	core.Catalog
+	err error
+}
+
+func (c answeringCatalog) Get(context.Context, core.RatingKey) (*core.Title, error) { return nil, c.err }
+
+// Nobody may see a title that is not there. One that could not be asked for is not that.
+func TestATitleThatCouldNotBeAskedForIsNotMissing(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		says bool
+	}{{core.ErrNotFound, true}, {syscall.ECONNREFUSED, false}} {
+		s := testService(t, Options{Catalog: answeringCatalog{err: tc.err}})
+		ps := []Programme{{Item: Item{Key: core.MovieKey(1)}}}
+		if err := s.tagProgrammes(t.Context(), ps); (err == nil) != tc.says || (ps[0].policyTag != nil) != tc.says {
+			t.Errorf("%v: tagged %v, %v", tc.err, ps[0].policyTag != nil, err)
+		}
+	}
+}

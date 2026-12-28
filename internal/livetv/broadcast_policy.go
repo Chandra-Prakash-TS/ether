@@ -22,6 +22,28 @@ type broadcastPolicyTag struct {
 }
 
 func (s *Service) programmePolicy(ctx context.Context, p Programme) *broadcastPolicyTag {
+	tag, _ := s.askProgrammePolicy(ctx, p)
+	return tag
+}
+
+// tagProgrammes gives every programme without one its policy. It fails only if the
+// database gave no answer: a title that is unknown for that reason is no title that is
+// not there, which nobody may see.
+func (s *Service) tagProgrammes(ctx context.Context, ps []Programme) error {
+	for i := range ps {
+		if ps[i].policyTag != nil {
+			continue
+		}
+		tag, err := s.askProgrammePolicy(ctx, ps[i])
+		if err != nil {
+			return err
+		}
+		ps[i].policyTag = tag
+	}
+	return nil
+}
+
+func (s *Service) askProgrammePolicy(ctx context.Context, p Programme) (*broadcastPolicyTag, error) {
 	tag := &broadcastPolicyTag{programme: p, catalog: s.o.Catalog != nil}
 	tag.programme.policyTag = nil
 	if p.Item.Key != 0 && s.o.Catalog != nil {
@@ -29,9 +51,11 @@ func (s *Service) programmePolicy(ctx context.Context, p Programme) *broadcastPo
 		if err == nil && title != nil {
 			copy := *title
 			tag.title = &copy
+		} else if err != nil && (store.IsUnavailable(err) || s.o.Database != nil && s.o.Database.Down()) {
+			return tag, err
 		}
 	}
-	return tag
+	return tag, nil
 }
 
 type broadcastViewerPolicy struct {

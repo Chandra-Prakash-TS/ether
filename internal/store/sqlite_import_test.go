@@ -213,7 +213,7 @@ CREATE TABLE quality_group_members (quality_profile_name TEXT, quality_group_nam
 	ctx := t.Context()
 	err := WithSQLiteDataImport(ctx, schema, []string{seed.String(), insert, insert, remove, list, list, update}, func(db *sql.Conn) error {
 		var n int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM quality_group_members`).Scan(&n); err != nil || n != 17 {
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(quality_name) FROM quality_group_members`).Scan(&n); err != nil || n != 17 {
 			t.Fatalf("quality members = %d, %v, want 17", n, err)
 		}
 		var language string

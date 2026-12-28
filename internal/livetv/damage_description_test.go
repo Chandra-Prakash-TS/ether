@@ -16,7 +16,7 @@ import (
 // describedOnce is a stream of six one-second groups whose picture description stands in
 // front of the first and the fifth only, cut in front of each group. Every group begins with
 // a picture that is marked as a place to begin.
-func describedOnce(t *testing.T, codec string) [][]byte {
+func describedOnce(t *testing.T, codec string, open bool) [][]byte {
 	t.Helper()
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
@@ -32,6 +32,9 @@ func describedOnce(t *testing.T, codec string) [][]byte {
 	encoder, params := "libx264", []string{"-x264-params", "keyint=25:min-keyint=25:scenecut=0:nal-hrd=vbr:aud=1"}
 	if codec == "hevc" {
 		encoder, params = "libx265", []string{"-x265-params", "keyint=25:min-keyint=25:scenecut=0:repeat-headers=1:log-level=none"}
+	}
+	if open {
+		params[1] += ":open-gop=1"
 	}
 	whole := filepath.Join(dir, "whole.ts")
 	run(slices.Concat([]string{"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=6", "-pix_fmt", "yuv420p", "-threads", "1", "-c:v", encoder, "-preset", "ultrafast", "-bf", "2", "-b:v", "1M", "-maxrate", "1M", "-bufsize", "1M"}, params, []string{whole})...)
@@ -68,17 +71,18 @@ func undescribed(piece []byte, codec string) []byte {
 
 // A copied piece can begin at a picture whose description stands in the piece before. Alone
 // nothing in it can be decoded, and a sound channel went to an encoder for that. It is judged
-// behind what stands before it. What is really broken is still found.
-func TestAPieceWithoutItsDescriptionIsJudgedBehindTheOneBefore(t *testing.T) {
-	for _, codec := range []string{"h264", "hevc"} {
-		t.Run(codec, func(t *testing.T) {
-			pieces := describedOnce(t, codec)
+// behind the last description. What is really broken is still found.
+func TestAPieceWithoutItsDescriptionIsJudgedBehindTheLastOne(t *testing.T) {
+	for _, form := range []string{"h264", "hevc", "h264 open", "hevc open"} {
+		t.Run(form, func(t *testing.T) {
+			codec, _, open := strings.Cut(form, " ")
+			pieces := describedOnce(t, codec, open)
 			ffmpeg, _ := exec.LookPath("ffmpeg")
 			broken := func(b []byte) []byte {
 				at := len(b) / tsPacket * 2 / 3 * tsPacket
 				return append(append([]byte(nil), b[:at]...), b[at+20*tsPacket:]...)
 			}
-			if damaged, kinds := decodedDamage(t.Context(), ffmpeg, nil, [][]byte{pieces[1]}); !damaged {
+			if damaged, kinds := decodedDamage(t.Context(), ffmpeg, pieces[1]); !damaged {
 				t.Fatalf("the second piece can be decoded alone: %s", kinds)
 			}
 			type step struct {
@@ -102,16 +106,16 @@ func TestAPieceWithoutItsDescriptionIsJudgedBehindTheOneBefore(t *testing.T) {
 					p := &relayProducer{}
 					for i, st := range tc.steps {
 						if st.disc {
-							p.described = nil
+							p.description = nil
 						}
-						before, piece := p.judged(&ownedSegment{ext: "ts", data: st.data, format: mediaFormat{video: codec}})
+						piece := p.judged(&ownedSegment{ext: "ts", data: st.data, format: mediaFormat{video: codec}})
 						if (piece != nil) != st.judged {
 							t.Fatalf("piece %d is judged: %v", i, piece != nil)
 						}
 						if piece == nil {
 							continue
 						}
-						if damaged, kinds := decodedDamage(t.Context(), ffmpeg, before, piece); damaged != st.broken {
+						if damaged, kinds := decodedDamage(t.Context(), ffmpeg, piece...); damaged != st.broken {
 							t.Fatalf("piece %d is broken: %v (%s)", i, damaged, kinds)
 						}
 					}
@@ -145,7 +149,7 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\nif grep -q bad; then echo 'error while decoding MB 1 1' >&2; echo 'error while decoding MB 2 2' >&2; fi\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pieces := describedOnce(t, "h264")
+	pieces := describedOnce(t, "h264", false)
 	bad := func(i int) []byte {
 		stuffing := append([]byte{0x47, 0x1f, 0xff, 0x10}, "bad"...)
 		return append(slices.Clone(pieces[i]), append(stuffing, make([]byte, tsPacket-len(stuffing))...)...)
@@ -190,5 +194,17 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Only a sequence header makes a description. Some channels send the picture header alone
+// with every picture.
+func TestAPictureHeaderAloneIsNoDescription(t *testing.T) {
+	sps, pps, picture := "\x00\x00\x01\x67sps", "\x00\x00\x01\x68pps", "\x00\x00\x01\x65picture"
+	for es, want := range map[string]string{sps + pps + picture: sps + pps, pps + picture: "", picture + sps: ""} {
+		got, known := pictureDescription([]byte(es), "h264")
+		if string(got) != want || !known {
+			t.Errorf("%q brings %q, known %v", es, got, known)
+		}
 	}
 }

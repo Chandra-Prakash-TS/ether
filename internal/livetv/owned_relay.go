@@ -136,9 +136,9 @@ type relayProducer struct {
 	// their length (run loop only).
 	badSegments int
 	badMedia    time.Duration
-	// described is the copied stream from its last picture with a description up to the
-	// piece that comes next, in parts. Pieces that bring none of their own are judged with it.
-	described [][]byte
+	// description is the last one (sequence and picture headers) the copied stream brought.
+	// Pieces that bring none of their own are judged with it.
+	description []byte
 	// overlong is set when a cut outlasted the target for a player that takes
 	// none of those (run loop only).
 	overlong bool
@@ -688,7 +688,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	if seg.format.mislabeled {
 		// A copy remux declares the codec it started with; after a source
 		// codec change its PMT lies about the payload. Drop it and reopen.
-		p.described = nil
+		p.description = nil
 		p.mu.Lock()
 		f := seg.format
 		p.reformat = &f
@@ -705,18 +705,18 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	opened := p.openedMedia
 	dropped := p.droppedSkewed
 	p.mu.Unlock()
-	var lead, piece [][]byte
+	var piece [][]byte
 	if copyMode && !p.copyFirst && seg.ext == "ts" && !p.damaged.Load() && damageCheckable(seg.format) {
 		if !opened && dropped == 0 || seg.disc {
-			p.described = nil // another stream
+			p.description = nil // another stream
 		}
-		lead, piece = p.judged(seg)
+		piece = p.judged(seg)
 	} else {
-		p.described = nil
+		p.description = nil
 	}
 	if !opened && dropped < maxOpeningSkewDrops {
 		reason := p.openingSkewReason(seg, dropped)
-		if reason == "" && dropped > 0 && (lead != nil || len(piece) > 1) {
+		if reason == "" && dropped > 0 && len(piece) > 1 {
 			reason = "its picture description went with the segment before"
 		}
 		if reason != "" {
@@ -731,7 +731,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 		}
 	}
 	if piece != nil && p.s != nil {
-		damaged, detail := p.s.segmentDamaged(lead, piece)
+		damaged, detail := p.s.segmentDamaged(piece...)
 		if !damaged {
 			p.badSegments, p.badMedia = 0, 0
 		} else {
@@ -1479,85 +1479,56 @@ func damageCheckable(f mediaFormat) bool {
 
 // judged is what a copied piece is judged by. One that begins with a picture's description
 // stands for itself. Others begin at a picture the provider marks as a place to begin, or
-// anywhere: alone nothing in them can be decoded, however sound they are. They are judged
-// behind what came since the last description. Where that is gone, only what follows the
-// first description in them is judged, and without one nothing is.
-func (p *relayProducer) judged(seg *ownedSegment) (before, piece [][]byte) {
-	tables, first, last, opens := tsDescriptions(seg.data, seg.format.video)
-	before, piece = p.described, [][]byte{seg.data}
+// anywhere: alone nothing in them can be decoded, however sound they are. The last
+// description is put in front of them. Where there is none, only what follows the first one
+// in them is judged, and without one nothing is.
+func (p *relayProducer) judged(seg *ownedSegment) [][]byte {
+	pictures := readTSPictures(seg.data, seg.format.video)
+	last := p.description
+	if pictures.description != nil {
+		p.description = pictures.description
+	}
 	switch {
-	case opens:
-		before = nil
-	case before == nil && first < 0:
-		piece = nil
-	case before == nil:
-		piece = [][]byte{tables, seg.data[first:]}
+	case pictures.opens:
+		return [][]byte{seg.data}
+	case last != nil:
+		return [][]byte{pictures.describe(last), seg.data}
+	case pictures.first >= 0:
+		return [][]byte{pictures.tables, seg.data[pictures.first:]}
 	}
-	if last >= 0 {
-		p.described = [][]byte{tables, seg.data[last:]}
-	} else if opens {
-		p.described = nil
-	} else if p.described != nil {
-		size := len(seg.data)
-		for _, part := range p.described {
-			size += len(part)
-		}
-		if p.described = append(slices.Clip(p.described), seg.data); size > describedLimit {
-			p.described = nil // it would take too long to decode
-		}
-	}
-	return before, piece
+	return nil
 }
-
-// describedLimit bounds what is kept to judge the next piece with: some eight seconds.
-const describedLimit = 12 << 20
 
 // segmentDamaged decodes one piece (one thread, errors only, bounded) and
 // reports decoder or transport damage: corrupt or missing packets that a copy
-// relay would otherwise pass to the player. before is what the decoder needs to
-// have seen; its own damage does not count. Known benign demuxer/muxer
+// relay would otherwise pass to the player. Known benign demuxer/muxer
 // diagnostics (such as repeated CMAF MOOV atoms) are ignored so healthy copy
 // relays are not unnecessarily escalated to re-encode. A check that cannot
 // finish in time reports no damage.
-func (s *Service) segmentDamaged(before, piece [][]byte) (bool, string) {
+func (s *Service) segmentDamaged(parts ...[]byte) (bool, string) {
 	ffmpeg := s.ffmpegPath()
 	if ffmpeg == "" {
 		return false, ""
 	}
 	ctx, cancel := context.WithTimeout(s.serviceContext(), 700*time.Millisecond)
 	defer cancel()
-	return decodedDamage(ctx, ffmpeg, before, piece)
+	return decodedDamage(ctx, ffmpeg, parts...)
 }
 
-func decodedDamage(ctx context.Context, ffmpeg string, before, piece [][]byte) (bool, string) {
-	decode := func(parts [][]byte) (*segmentDamageScanner, bool) {
-		readers := make([]io.Reader, len(parts))
-		for i, part := range parts {
-			readers[i] = bytes.NewReader(part)
-		}
-		cmd := encguard.Guard(exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-v", "error", "-threads", "1", "-f", "mpegts", "-i", "pipe:0", "-f", "null", "-"))
-		cmd.Stdin = io.MultiReader(readers...)
-		scan := &segmentDamageScanner{}
-		cmd.Stderr = scan
-		if err := cmd.Run(); err != nil && ctx.Err() != nil {
-			return nil, false
-		}
-		return scan, true
+func decodedDamage(ctx context.Context, ffmpeg string, parts ...[]byte) (bool, string) {
+	readers := make([]io.Reader, len(parts))
+	for i, part := range parts {
+		readers[i] = bytes.NewReader(part)
 	}
-	scan, ok := decode(slices.Concat(before, piece))
-	if !ok {
+	// Nobody looks at these pictures: smoothing them would take a fifth of the time.
+	cmd := encguard.Guard(exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-v", "error", "-threads", "1", "-skip_loop_filter", "all", "-f", "mpegts", "-i", "pipe:0", "-f", "null", "-"))
+	cmd.Stdin = io.MultiReader(readers...)
+	var scan segmentDamageScanner
+	cmd.Stderr = &scan
+	if err := cmd.Run(); err != nil && ctx.Err() != nil {
 		return false, ""
 	}
 	damaged, _ := scan.result()
-	if damaged && before != nil {
-		old, ok := decode(before)
-		if !ok {
-			return false, ""
-		}
-		old.result()
-		scan.less(old)
-		damaged, _ = scan.result()
-	}
 	return damaged, scan.kinds()
 }
 
@@ -1641,19 +1612,10 @@ func (s *segmentDamageScanner) count(kind string, n int) {
 	s.lines[kind] += n
 }
 
-// less takes away what the decoder said about the stream before the piece.
-func (s *segmentDamageScanner) less(before *segmentDamageScanner) {
-	for kind, n := range before.lines {
-		n = min(n, s.lines[kind])
-		s.lines[kind] -= n
-		s.damageLines -= n
-	}
-}
-
 // kinds says how many lines of each kind there were, the most frequent first. The first
 // line alone says little: a harmless one often stands before those that count.
 func (s *segmentDamageScanner) kinds() string {
-	kinds := slices.DeleteFunc(slices.Collect(maps.Keys(s.lines)), func(k string) bool { return s.lines[k] == 0 })
+	kinds := slices.Collect(maps.Keys(s.lines))
 	slices.SortFunc(kinds, func(a, b string) int { return cmp.Or(s.lines[b]-s.lines[a], strings.Compare(a, b)) })
 	out := make([]string, 0, 5)
 	for _, kind := range kinds[:min(5, len(kinds))] {
@@ -1702,6 +1664,10 @@ func isBenignSegmentStderrLine(lower string) bool {
 	case strings.HasPrefix(lower, "libva info:"):
 		return true
 	case strings.Contains(lower, "timestamp discontinuity"):
+		return true
+	case strings.Contains(lower, "mmco: unref short failure"):
+		// A picture that is to be let go is not there. A piece can begin behind it, and
+		// nobody sees it. A picture lost on the way brings other lines as well.
 		return true
 	case strings.HasPrefix(lower, "[null @") && strings.Contains(lower, "non monotonically increasing dts"):
 		return true

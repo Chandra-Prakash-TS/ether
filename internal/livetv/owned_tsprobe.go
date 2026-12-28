@@ -1,6 +1,7 @@
 package livetv
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -1054,32 +1055,39 @@ func splitTS(b []byte, maxDur time.Duration) [][]byte {
 	return append(parts, append(append(append([]byte(nil), pat...), pmt...), b[prev:]...))
 }
 
-// tsDescriptions finds the pictures of a transport stream that bring their own description
-// (sequence and picture headers): the offsets of the first and the last one, -1 without
-// any, and whether the first picture is one. tables are the stream's program tables; without
-// them nothing is known, and the stream stands for itself.
-func tsDescriptions(b []byte, codec string) (tables []byte, first, last int, opens bool) {
-	first, last = -1, -1
+// tsPictures is what a transport stream says about the description (sequence and picture
+// headers) of its pictures.
+type tsPictures struct {
+	tables      []byte // the program tables; without them the stream stands for itself
+	pid, next   int    // of the video, and the counter its first packet carries
+	opens       bool   // the first picture brings its description
+	first       int    // where the first picture that brings one begins, -1 without any
+	description []byte // the last one
+}
+
+func readTSPictures(b []byte, codec string) tsPictures {
+	out := tsPictures{pid: -1, first: -1}
 	if !isTS(b) {
-		return nil, first, last, true
+		out.opens = true
+		return out
 	}
 	var pat, pmt []byte
-	pmtPID, videoPID := -1, -1
+	pmtPID := -1
 	at, pictures := -1, 0 // where the picture under way begins; -1 once it is known
 	var head []byte       // its first bytes
 	look := func(end bool) {
 		if at < 0 {
 			return
 		}
-		described, known := describedPicture(head, codec)
+		description, known := pictureDescription(head, codec)
 		if !known && !end && len(head) < 8<<10 {
 			return
 		}
-		if described {
-			if first < 0 {
-				first, opens = at, pictures == 0
+		if description != nil {
+			if out.first < 0 {
+				out.first, out.opens = at, pictures == 0
 			}
-			last = at
+			out.description = description
 		}
 		pictures++
 		at = -1
@@ -1098,11 +1106,14 @@ func tsDescriptions(b []byte, codec string) (tables []byte, first, last int, ope
 			pmt = p
 			for id, st := range ownedParsePMT(payload) {
 				if st.kind == "video" {
-					videoPID = int(id)
+					out.pid = int(id)
 				}
 			}
-		case pid != videoPID:
+		case pid != out.pid:
 		case starts:
+			if at < 0 && pictures == 0 {
+				out.next = int(p[3] & 0x0f)
+			}
 			look(true)
 			if len(payload) >= 9 && payload[0] == 0 && payload[1] == 0 && payload[2] == 1 {
 				at, head = off, append(head[:0], payload[min(9+int(payload[8]), len(payload)):]...)
@@ -1115,35 +1126,73 @@ func tsDescriptions(b []byte, codec string) (tables []byte, first, last int, ope
 	}
 	look(true)
 	if pmt == nil {
-		return nil, -1, -1, true
+		return tsPictures{pid: -1, first: -1, opens: true}
 	}
-	return slices.Concat(pat, pmt), first, last, opens
+	out.tables = slices.Concat(pat, pmt)
+	return out
 }
 
-// describedPicture reports whether a description stands before the picture that es begins
-// with. known is false while neither has come.
-func describedPicture(es []byte, codec string) (described, known bool) {
+// describe is description as the packets that stand right before the stream.
+func (t tsPictures) describe(description []byte) []byte {
+	pes := append([]byte{0, 0, 1, 0xe0, 0, 0, 0x80, 0, 0}, description...)
+	const room = tsPacket - 4
+	n := (len(pes) + room - 1) / room
+	out := slices.Clone(t.tables)
+	for i := range n {
+		part := pes[i*room : min((i+1)*room, len(pes))]
+		head := []byte{0x47, byte(t.pid >> 8), byte(t.pid), 0x10 | byte(t.next-n+i)&0x0f}
+		if i == 0 {
+			head[1] |= 0x40
+		}
+		if fill := room - len(part); fill > 0 {
+			head[3] |= 0x20
+			head = append(head, byte(fill-1))
+			if fill > 1 {
+				head = append(append(head, 0), bytes.Repeat([]byte{0xff}, fill-2)...)
+			}
+		}
+		out = append(append(out, head...), part...)
+	}
+	return out
+}
+
+// pictureDescription is the description that stands before the picture es begins with, nil
+// without one. known is false while the picture itself has not come.
+func pictureDescription(es []byte, codec string) (description []byte, known bool) {
+	from, whole := -1, false // the header under way; one that is complete describes the sequence
+	sequence := false
 	for i := 0; i+3 < len(es); i++ {
 		if es[i] != 0 || es[i+1] != 0 || es[i+2] != 1 {
 			continue
 		}
+		if from >= 0 {
+			description = append(description, es[from:i]...)
+			whole = whole || sequence
+			from = -1
+		}
 		n := es[i+3]
+		header := false
 		switch codec {
 		case "h264":
-			if t := n & 0x1f; t == 7 || t >= 1 && t <= 5 {
-				return t == 7, true
-			}
+			t := n & 0x1f
+			known, sequence, header = t >= 1 && t <= 5, t == 7, t == 7 || t == 8
 		case "hevc":
-			if t := n >> 1 & 0x3f; t == 33 || t < 32 {
-				return t == 33, true
-			}
+			t := n >> 1 & 0x3f
+			known, sequence, header = t < 32, t == 33, t >= 32 && t <= 34
 		case "mpeg2video":
-			if n == 0xb3 || n == 0 {
-				return n == 0xb3, true
-			}
+			known, sequence, header = n == 0, n == 0xb3, n == 0xb3 || n == 0xb5
+		}
+		if known {
+			break
+		}
+		if header {
+			from = i
 		}
 	}
-	return false, false
+	if !whole {
+		return nil, known
+	}
+	return description, known
 }
 
 func parsePESTime(t []byte) uint64 {

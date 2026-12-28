@@ -104,6 +104,21 @@ func (d *providerBroadcastDecoder) awayLeave() time.Duration {
 	return pictureAwayLeave
 }
 
+// pictureLeft reports that the picture has been away for long enough and that there is
+// another source to go to. Without one it is waited for, and the sound goes on.
+func (d *providerBroadcastDecoder) pictureLeft() bool {
+	away := pictureAway(d.currentDecoder())
+	if away == 0 {
+		d.stayedAway = false
+	} else if away >= d.awayLeave() && !d.stayedAway {
+		if len(d.planner.s.orderedSourceCandidates(d.planner.channel, d.sourceID)) > 0 {
+			return true
+		}
+		d.stayedAway = true
+	}
+	return false
+}
+
 type slowLiveVideoRetrier interface {
 	RetrySlowLiveVideo() bool // asks for another decoder
 }
@@ -172,6 +187,10 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			return transcode.RawFrame{}, d.life.Err()
 		case r := <-d.cur.ch:
 			if r.err == nil {
+				if !failed && d.pictureLeft() { // sound goes on without a picture
+					r.frame.ReleaseVideo()
+					return transcode.RawFrame{}, errPictureAway
+				}
 				return r.frame, nil
 			}
 			if !errors.Is(r.err, transcode.ErrInputChanged) {
@@ -215,13 +234,8 @@ func (d *providerBroadcastDecoder) pull(ctx context.Context) (transcode.RawFrame
 			}
 		case <-tick.C:
 		}
-		if away := pictureAway(d.currentDecoder()); away == 0 {
-			d.stayedAway = false
-		} else if away >= d.awayLeave() && !d.stayedAway && !failed {
-			if len(d.planner.s.orderedSourceCandidates(d.planner.channel, d.sourceID)) > 0 {
-				return transcode.RawFrame{}, errPictureAway
-			}
-			d.stayedAway = true // nowhere to go: the picture is waited for
+		if !failed && d.pictureLeft() {
+			return transcode.RawFrame{}, errPictureAway
 		}
 		var starved time.Duration
 		var errored bool

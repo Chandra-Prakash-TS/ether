@@ -238,11 +238,15 @@ func TestLiveChangeStormFailsOver(t *testing.T) {
 }
 
 type awayLiveDecoder struct {
-	life context.Context
-	away time.Duration
+	life  context.Context
+	away  time.Duration
+	sound bool // it goes on with the last picture
 }
 
 func (d awayLiveDecoder) Next(ctx context.Context) (transcode.RawFrame, error) {
+	if d.sound {
+		return transcode.RawFrame{SourcePTSValid: true}, nil
+	}
 	select {
 	case <-ctx.Done():
 		return transcode.RawFrame{}, ctx.Err()
@@ -277,12 +281,19 @@ func TestAPictureThatIsAwayLeavesForAnotherSource(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := testService(t, Options{})
 			p := &providerBroadcastPlanner{ladder: newSteadyLadder(), s: s, channel: Channel{ID: "c", Kind: "iptv", StreamSources: tc.sources}, leftAway: tc.left}
+			with := &providerBroadcastDecoder{decoder: awayLiveDecoder{t.Context(), tc.away, true}, planner: p, sourceID: "one", life: t.Context(), frame: 40 * time.Millisecond, ready: func() {},
+				reopen: func() (transcode.Decoder, error) { return nil, errors.New("no") }}
+			defer with.Close()
+			with.aired.Store(tc.aired)
+			if _, err := with.Next(t.Context()); errors.Is(err, errPictureAway) != tc.leaves || !tc.leaves && err != nil {
+				t.Fatalf("while the sound goes on: %v", err)
+			}
 			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 			defer cancel()
 			if tc.leaves {
 				ctx = t.Context()
 			}
-			d := &providerBroadcastDecoder{decoder: awayLiveDecoder{t.Context(), tc.away}, planner: p, sourceID: "one", life: t.Context(), frame: 40 * time.Millisecond, ready: func() {},
+			d := &providerBroadcastDecoder{decoder: awayLiveDecoder{t.Context(), tc.away, false}, planner: p, sourceID: "one", life: t.Context(), frame: 40 * time.Millisecond, ready: func() {},
 				reopen: func() (transcode.Decoder, error) {
 					t.Error("another decoder was opened on the same source")
 					return nil, errors.New("no")

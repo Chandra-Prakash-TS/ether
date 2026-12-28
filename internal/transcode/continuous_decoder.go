@@ -53,6 +53,7 @@ type continuousDecoder struct {
 	awaySince    atomic.Int64       // since when sound has come without a picture going in
 	flowing      atomic.Int64       // how long the other stream has gone on arriving, 0 while it stands still
 	kept         [2][]decoderBuffer // taken out of a full queue to see whether more arrives
+	alone        *soundAlone        // goes on with the sound while the picture is away; assembler only
 	picturesIn   func() (PictureCount, bool)
 	queuedSince  atomic.Int64 // one stream has a backlog while the other waits
 	otherStream  atomic.Int64 // reads index of the stream not waited for
@@ -318,10 +319,10 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 		paired := false
 		fill := liveFill{fps: f.FPSNum / max(1, f.FPSDen)}
 		defer fill.close()
+		alone := soundAlone{format: f, fill: &fill, at: -1}
+		d.alone = &alone
 		var frame RawFrame
 		defer frame.ReleaseVideo()
-		var pcm []byte
-		ticks := int64(0)
 		for {
 			d.stage.Store(1)
 			v, err := d.receive(p, vq, aq, watch && paired, liveVideoStarved)
@@ -340,10 +341,15 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 					return
 				}
 			}
+			if alone.filled > 0 {
+				alone.filled-- // its time went by with the sound alone
+				frame.ReleaseVideo()
+				continue
+			}
 			if r.Live && !paired {
 				// Lock sound to picture at the source: sample 0 must be the
 				// first picture's source time, whatever each stream's start.
-				skip, err := d.alignAudio(p, aq, vq, &pcm, stamp, frameDuration(f))
+				skip, err := d.alignAudio(p, aq, vq, &alone.pcm, stamp, frameDuration(f))
 				if err != nil {
 					d.readErr = err
 					return
@@ -355,18 +361,17 @@ func (m *Manager) startRawDecoderFor(st *hardwareState, ctx context.Context, r D
 					continue
 				}
 			}
-			for len(pcm) < tickPCM(f, ticks) {
+			for len(alone.pcm) < alone.need() {
 				d.stage.Store(3)
 				b, err := d.receive(p, aq, vq, watch && paired, liveAudioStarved)
 				if err != nil {
 					d.readErr = err
 					return
 				}
-				pcm = append(pcm, b.data...)
+				alone.pcm = append(alone.pcm, b.data...)
 			}
-			a := append([]byte(nil), pcm[:tickPCM(f, ticks)]...)
-			pcm = pcm[tickPCM(f, ticks):]
-			ticks++
+			a := alone.take()
+			alone.at = stamp
 			paired = true
 			frame.PCM, frame.SourcePTS, frame.SourcePTSValid = a, stamp, r.Live && stamp >= 0
 			out := []RawFrame{frame}
@@ -491,6 +496,7 @@ const (
 	liveKeptMax      = 16                     // buffers, and
 	liveKeptBytes    = 32 << 20               // bytes taken out of a full queue
 	liveKeptSound    = 60 * 48000 * 4         // bytes of sound kept for a picture that is away
+	liveSoundAlone   = 3 * time.Second        // the picture may only be late: until then the reserve covers it
 	liveVideoStarved = 16                     // audio ticks queued while no picture arrives (~0.5 s)
 	liveAudioStarved = 6                      // pictures queued while no audio arrives
 )
@@ -500,7 +506,8 @@ const (
 // buffers and goes on arriving, for liveStarvedAfter altogether. While pictures
 // are waited for and none goes into the decoder, nothing has changed: the
 // provider sends none, and its sound is kept for when they come. ffmpeg fills
-// what is missing with the last picture. It reports PictureBackError when pictures go
+// what is missing with the last picture. After liveSoundAlone the sound goes on with
+// that picture meanwhile. It reports PictureBackError when pictures go
 // in again, from a full one on, and none comes out, and when the input was stopped
 // because the picture's time began anew: ffmpeg closes such a step in the picture
 // alone, and the sound would run beside it from then on.
@@ -536,15 +543,28 @@ func (d *continuousDecoder) receive(p *continuousProcess, ch, other chan decoder
 		defer d.awaySince.Store(0)
 	}
 	for {
+		var out chan RawFrame
+		var next RawFrame
+		if self == 0 && wait.away && wait.flow >= liveSoundAlone && d.alone != nil {
+			if next, d.kept[1] = d.alone.next(d.kept[1]); next.Video != nil {
+				out = d.frames
+			}
+		}
 		select {
+		case out <- next:
+			d.alone.sent()
+			continue
 		case b, open := <-ch:
+			next.ReleaseVideo()
 			if !open {
 				return decoderBuffer{}, p.result()
 			}
 			return b, nil
 		case <-p.ctx.Done():
+			next.ReleaseVideo()
 			return decoderBuffer{}, p.result()
 		case now := <-poll:
+			next.ReleaseVideo()
 			in := int64(livePicturesIn)
 			var n PictureCount
 			ok := false
@@ -682,6 +702,60 @@ func (d *continuousDecoder) keepSound(queue chan decoderBuffer) {
 		kept = nil
 	}
 	d.kept[1] = kept
+}
+
+// soundAlone joins sound and picture, and goes on with the sound and the last picture
+// while no other comes. ffmpeg fills that time in the picture when one comes again:
+// as many are left out then.
+type soundAlone struct {
+	format RawFormat
+	fill   *liveFill
+	pcm    []byte        // sound that waits for its picture
+	ticks  int64         // joined so far
+	at     time.Duration // the last picture's source time
+	filled int           // ticks that had no picture of their own
+}
+
+func (s *soundAlone) need() int { return tickPCM(s.format, s.ticks) }
+
+func (s *soundAlone) take() []byte {
+	n := s.need()
+	out := append([]byte(nil), s.pcm[:n]...)
+	s.pcm = s.pcm[n:]
+	s.ticks++
+	return out
+}
+
+// next is the next tick with the last picture, without Video if there is none. It takes
+// what it needs out of kept. The caller releases it unless it is sent.
+func (s *soundAlone) next(kept []decoderBuffer) (RawFrame, []decoderBuffer) {
+	if len(s.fill.pending) > 0 {
+		return s.fill.pending[0].RetainVideo(), kept // came before
+	}
+	for len(s.pcm) < s.need() && len(kept) > 0 {
+		s.pcm = append(s.pcm, kept[0].data...)
+		kept[0] = decoderBuffer{}
+		kept = kept[1:]
+	}
+	if len(s.pcm) < s.need() || s.at < 0 {
+		return RawFrame{}, kept
+	}
+	frame := s.fill.prev.RetainVideo()
+	frame.PCM = append([]byte(nil), s.pcm[:s.need()]...)
+	frame.SourcePTS, frame.SourcePTSValid = s.at+frameDuration(s.format), true
+	return frame, kept
+}
+
+// sent notes that the reader took what next gave.
+func (s *soundAlone) sent() {
+	if len(s.fill.pending) > 0 {
+		s.fill.pending[0].ReleaseVideo()
+		s.fill.pending = s.fill.pending[1:]
+		return
+	}
+	s.take()
+	s.at += frameDuration(s.format)
+	s.filled++
 }
 
 // Live inputs keep their source clock (-copyts) so a reopened input can

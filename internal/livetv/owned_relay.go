@@ -2,10 +2,13 @@ package livetv
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -133,6 +136,9 @@ type relayProducer struct {
 	// their length (run loop only).
 	badSegments int
 	badMedia    time.Duration
+	// described is the copied stream from its last picture with a description up to the
+	// piece that comes next, in parts. Pieces that bring none of their own are judged with it.
+	described [][]byte
 	// overlong is set when a cut outlasted the target for a player that takes
 	// none of those (run loop only).
 	overlong bool
@@ -682,6 +688,7 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	if seg.format.mislabeled {
 		// A copy remux declares the codec it started with; after a source
 		// codec change its PMT lies about the payload. Drop it and reopen.
+		p.described = nil
 		p.mu.Lock()
 		f := seg.format
 		p.reformat = &f
@@ -698,6 +705,15 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 	opened := p.openedMedia
 	dropped := p.droppedSkewed
 	p.mu.Unlock()
+	var lead, piece [][]byte
+	if copyMode && !p.copyFirst && seg.ext == "ts" && !p.damaged.Load() && damageCheckable(seg.format) {
+		if !opened && dropped == 0 || seg.disc {
+			p.described = nil // another stream
+		}
+		lead, piece = p.judged(seg)
+	} else {
+		p.described = nil
+	}
 	if !opened && dropped < maxOpeningSkewDrops {
 		if reason := p.openingSkewReason(seg, dropped); reason != "" {
 			p.mu.Lock()
@@ -710,8 +726,8 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			return false
 		}
 	}
-	if copyMode && !p.copyFirst && seg.ext == "ts" && !p.damaged.Load() && damageCheckable(seg.format) && p.s != nil {
-		damaged, detail := p.s.segmentDamaged(seg.data)
+	if piece != nil && p.s != nil {
+		damaged, detail := p.s.segmentDamaged(lead, piece)
 		if !damaged {
 			p.badSegments, p.badMedia = 0, 0
 		} else {
@@ -1452,27 +1468,88 @@ func damageCheckable(f mediaFormat) bool {
 	return false
 }
 
-// segmentDamaged decodes one segment (one thread, errors only, bounded) and
+// judged is what a copied piece is judged by. One that begins with a picture's description
+// stands for itself. Others begin at a picture the provider marks as a place to begin, or
+// anywhere: alone nothing in them can be decoded, however sound they are. They are judged
+// behind what came since the last description. Where that is gone, only what follows the
+// first description in them is judged, and without one nothing is.
+func (p *relayProducer) judged(seg *ownedSegment) (before, piece [][]byte) {
+	tables, first, last, opens := tsDescriptions(seg.data, seg.format.video)
+	before, piece = p.described, [][]byte{seg.data}
+	switch {
+	case opens:
+		before = nil
+	case before == nil && first < 0:
+		piece = nil
+	case before == nil:
+		piece = [][]byte{tables, seg.data[first:]}
+	}
+	if last >= 0 {
+		p.described = [][]byte{tables, seg.data[last:]}
+	} else if opens {
+		p.described = nil
+	} else if p.described != nil {
+		size := len(seg.data)
+		for _, part := range p.described {
+			size += len(part)
+		}
+		if p.described = append(slices.Clip(p.described), seg.data); size > describedLimit {
+			p.described = nil // it would take too long to decode
+		}
+	}
+	return before, piece
+}
+
+// describedLimit bounds what is kept to judge the next piece with: some eight seconds.
+const describedLimit = 12 << 20
+
+// segmentDamaged decodes one piece (one thread, errors only, bounded) and
 // reports decoder or transport damage: corrupt or missing packets that a copy
-// relay would otherwise pass to the player. Known benign demuxer/muxer
+// relay would otherwise pass to the player. before is what the decoder needs to
+// have seen; its own damage does not count. Known benign demuxer/muxer
 // diagnostics (such as repeated CMAF MOOV atoms) are ignored so healthy copy
 // relays are not unnecessarily escalated to re-encode. A check that cannot
 // finish in time reports no damage.
-func (s *Service) segmentDamaged(data []byte) (bool, string) {
+func (s *Service) segmentDamaged(before, piece [][]byte) (bool, string) {
 	ffmpeg := s.ffmpegPath()
 	if ffmpeg == "" {
 		return false, ""
 	}
 	ctx, cancel := context.WithTimeout(s.serviceContext(), 700*time.Millisecond)
 	defer cancel()
-	cmd := encguard.Guard(exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-v", "error", "-threads", "1", "-f", "mpegts", "-i", "pipe:0", "-f", "null", "-"))
-	cmd.Stdin = bytes.NewReader(data)
-	var scan segmentDamageScanner
-	cmd.Stderr = &scan
-	if err := cmd.Run(); err != nil && ctx.Err() != nil {
+	return decodedDamage(ctx, ffmpeg, before, piece)
+}
+
+func decodedDamage(ctx context.Context, ffmpeg string, before, piece [][]byte) (bool, string) {
+	decode := func(parts [][]byte) (*segmentDamageScanner, bool) {
+		readers := make([]io.Reader, len(parts))
+		for i, part := range parts {
+			readers[i] = bytes.NewReader(part)
+		}
+		cmd := encguard.Guard(exec.CommandContext(ctx, ffmpeg, "-hide_banner", "-v", "error", "-threads", "1", "-f", "mpegts", "-i", "pipe:0", "-f", "null", "-"))
+		cmd.Stdin = io.MultiReader(readers...)
+		scan := &segmentDamageScanner{}
+		cmd.Stderr = scan
+		if err := cmd.Run(); err != nil && ctx.Err() != nil {
+			return nil, false
+		}
+		return scan, true
+	}
+	scan, ok := decode(slices.Concat(before, piece))
+	if !ok {
 		return false, ""
 	}
-	return scan.result()
+	damaged, _ := scan.result()
+	if damaged && before != nil {
+		old, ok := decode(before)
+		if !ok {
+			return false, ""
+		}
+		old.result()
+		scan.less(old)
+		damaged, _ = scan.result()
+	}
+	return damaged, scan.kinds()
 }
 
 const segmentDamageSampleLimit = 200
@@ -1482,6 +1559,8 @@ type segmentDamageScanner struct {
 	damageLines int
 	prevIgnored bool
 	firstSample string
+	lines       map[string]int // of each kind, without addresses and numbers
+	lastKind    string
 }
 
 func (s *segmentDamageScanner) Write(p []byte) (int, error) {
@@ -1513,7 +1592,9 @@ func (s *segmentDamageScanner) consumeLine(raw string) {
 		if s.prevIgnored || s.damageLines == 0 {
 			return
 		}
-		s.damageLines++
+		n := 1
+		_, _ = fmt.Sscanf(lower, "last message repeated %d", &n)
+		s.count(s.lastKind, max(1, n))
 		return
 	}
 	if isBenignSegmentStderrLine(lower) {
@@ -1521,7 +1602,7 @@ func (s *segmentDamageScanner) consumeLine(raw string) {
 		return
 	}
 	s.prevIgnored = false
-	s.damageLines++
+	s.count(damageKind(line), 1)
 	if s.firstSample == "" {
 		if len(line) > segmentDamageSampleLimit {
 			line = textclip.Bytes(line, segmentDamageSampleLimit)
@@ -1537,6 +1618,62 @@ func (s *segmentDamageScanner) result() (bool, string) {
 		s.consumeLine(line)
 	}
 	return s.damageLines >= 2, s.firstSample
+}
+
+func (s *segmentDamageScanner) count(kind string, n int) {
+	s.lastKind = kind
+	s.damageLines += n
+	if s.lines == nil {
+		s.lines = map[string]int{}
+	}
+	if _, known := s.lines[kind]; !known && len(s.lines) >= 32 {
+		kind = "other"
+	}
+	s.lines[kind] += n
+}
+
+// less takes away what the decoder said about the stream before the piece.
+func (s *segmentDamageScanner) less(before *segmentDamageScanner) {
+	for kind, n := range before.lines {
+		n = min(n, s.lines[kind])
+		s.lines[kind] -= n
+		s.damageLines -= n
+	}
+}
+
+// kinds says how many lines of each kind there were, the most frequent first. The first
+// line alone says little: a harmless one often stands before those that count.
+func (s *segmentDamageScanner) kinds() string {
+	kinds := slices.DeleteFunc(slices.Collect(maps.Keys(s.lines)), func(k string) bool { return s.lines[k] == 0 })
+	slices.SortFunc(kinds, func(a, b string) int { return cmp.Or(s.lines[b]-s.lines[a], strings.Compare(a, b)) })
+	out := make([]string, 0, 5)
+	for _, kind := range kinds[:min(5, len(kinds))] {
+		out = append(out, fmt.Sprintf("%dx %s", s.lines[kind], kind))
+	}
+	return strings.Join(out, "; ")
+}
+
+// damageKind is a line without its component's address and with every number as #.
+func damageKind(line string) string {
+	if strings.HasPrefix(line, "[") {
+		if _, rest, ok := strings.Cut(line, "] "); ok {
+			line = rest
+		}
+	}
+	var b strings.Builder
+	digits := false
+	for _, c := range textclip.Bytes(line, segmentDamageSampleLimit) {
+		if c >= '0' && c <= '9' {
+			if !digits {
+				b.WriteByte('#')
+			}
+			digits = true
+			continue
+		}
+		digits = false
+		b.WriteRune(c)
+	}
+	return b.String()
 }
 
 func classifySegmentDamageStderr(stderr string) (bool, string) {

@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1051,6 +1052,98 @@ func splitTS(b []byte, maxDur time.Duration) [][]byte {
 		prev = c
 	}
 	return append(parts, append(append(append([]byte(nil), pat...), pmt...), b[prev:]...))
+}
+
+// tsDescriptions finds the pictures of a transport stream that bring their own description
+// (sequence and picture headers): the offsets of the first and the last one, -1 without
+// any, and whether the first picture is one. tables are the stream's program tables; without
+// them nothing is known, and the stream stands for itself.
+func tsDescriptions(b []byte, codec string) (tables []byte, first, last int, opens bool) {
+	first, last = -1, -1
+	if !isTS(b) {
+		return nil, first, last, true
+	}
+	var pat, pmt []byte
+	pmtPID, videoPID := -1, -1
+	at, pictures := -1, 0 // where the picture under way begins; -1 once it is known
+	var head []byte       // its first bytes
+	look := func(end bool) {
+		if at < 0 {
+			return
+		}
+		described, known := describedPicture(head, codec)
+		if !known && !end && len(head) < 8<<10 {
+			return
+		}
+		if described {
+			if first < 0 {
+				first, opens = at, pictures == 0
+			}
+			last = at
+		}
+		pictures++
+		at = -1
+	}
+	for off := 0; off+tsPacket <= len(b); off += tsPacket {
+		p := b[off : off+tsPacket]
+		if p[0] != 0x47 {
+			continue
+		}
+		pid, starts, payload := int(p[1]&0x1f)<<8|int(p[2]), p[1]&0x40 != 0, tsPayload(p)
+		switch {
+		case payload == nil:
+		case pid == 0 && starts && pat == nil:
+			pat, pmtPID = p, ownedParsePAT(payload)
+		case pid == pmtPID && starts && pmt == nil:
+			pmt = p
+			for id, st := range ownedParsePMT(payload) {
+				if st.kind == "video" {
+					videoPID = int(id)
+				}
+			}
+		case pid != videoPID:
+		case starts:
+			look(true)
+			if len(payload) >= 9 && payload[0] == 0 && payload[1] == 0 && payload[2] == 1 {
+				at, head = off, append(head[:0], payload[min(9+int(payload[8]), len(payload)):]...)
+				look(false)
+			}
+		case at >= 0:
+			head = append(head, payload...)
+			look(false)
+		}
+	}
+	look(true)
+	if pmt == nil {
+		return nil, -1, -1, true
+	}
+	return slices.Concat(pat, pmt), first, last, opens
+}
+
+// describedPicture reports whether a description stands before the picture that es begins
+// with. known is false while neither has come.
+func describedPicture(es []byte, codec string) (described, known bool) {
+	for i := 0; i+3 < len(es); i++ {
+		if es[i] != 0 || es[i+1] != 0 || es[i+2] != 1 {
+			continue
+		}
+		n := es[i+3]
+		switch codec {
+		case "h264":
+			if t := n & 0x1f; t == 7 || t >= 1 && t <= 5 {
+				return t == 7, true
+			}
+		case "hevc":
+			if t := n >> 1 & 0x3f; t == 33 || t < 32 {
+				return t == 33, true
+			}
+		case "mpeg2video":
+			if n == 0xb3 || n == 0 {
+				return n == 0xb3, true
+			}
+		}
+	}
+	return false, false
 }
 
 func parsePESTime(t []byte) uint64 {

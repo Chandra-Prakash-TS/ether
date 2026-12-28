@@ -227,7 +227,7 @@ type pairLock struct{ holder, self *string }
 
 func (l pairLock) Held(context.Context) bool { return *l.holder == *l.self }
 func (l pairLock) Release() {
-	if l.Held(nil) {
+	if l.Held(context.Background()) {
 		*l.holder = ""
 	}
 }

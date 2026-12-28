@@ -340,7 +340,19 @@ func TestLeavingOutGoesOnAfterARestart(t *testing.T) {
 	for seq := int64(8); seq < last; {
 		got, err := enc.index.Wait(ctx, seq)
 		if err != nil {
-			t.Fatal(err)
+			var came []int64
+			for _, segment := range enc.index.Since(-1, 0) {
+				came = append(came, segment.Seq)
+			}
+			child := enc.currentChild()
+			ended := "runs"
+			select {
+			case <-child.proc.done:
+				ended = "has ended"
+			default:
+			}
+			t.Fatalf("%v: segment %d of %d did not come; there are %v. The clock was %d ticks behind after the restart and is %d now, a segment has %d. The converter started at tick %d %s: %s",
+				err, seq+1, last, came, skipped, enc.skipped.Load(), every, child.startTick, ended, child.proc.stderr.String())
 		}
 		if want := origin.Add(format.FrameTime((got.Seq - 9) * every)); got.Start.Sub(want).Abs() > time.Microsecond {
 			t.Fatalf("segment %d begins at %s, want %s", got.Seq, got.Start.Sub(origin), want.Sub(origin))

@@ -1,8 +1,11 @@
 import { Button, Input, Select, Textarea } from "@braedonsaunders/appkit-ui";
 import { useEffect, useId, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { Drawer } from "../../../components/Drawer";
 import { t } from "../../../i18n";
 import { ApiError, apiFetch, errorMessage } from "../../../lib/api";
+import { useAsync } from "../../../lib/hooks";
+import type { RatingSettings } from "../Ratings";
 import {
   applyPresetById,
   applyStyleOverride,
@@ -163,6 +166,22 @@ export function DesignImportDrawer({
       : libraries[Number(source)]
     : reviewed;
   const report = result?.report ?? [];
+  const wantsAwards =
+    postersPlus &&
+    [result?.design.layers?.facts, result?.design.canvas?.landscapeLook?.badgeFacts].some(
+      (facts) => facts?.some((fact) => fact === "award" || fact === "nominee"),
+    );
+  const ratings = useAsync<RatingSettings | undefined>(
+    (signal) =>
+      wantsAwards
+        ? apiFetch<RatingSettings>("/discovery/ratings/settings", { signal })
+        : Promise.resolve(undefined),
+    [wantsAwards],
+  ).data;
+  const hasOMDb =
+    (ratings?.provider === "omdb" && ratings.apiKey.trim() !== "") ||
+    (ratings?.backupProvider === "omdb" && ratings.backupApiKey.trim() !== "");
+  const missingOMDb = wantsAwards && ratings && (!ratings.enabled || !hasOMDb);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => () => request.current?.abort(), []);
@@ -306,6 +325,14 @@ export function DesignImportDrawer({
               <p className="text-fg-muted">{t("Keys and title IDs in the link were left out.")}</p>
             ) : null}
             <ul className="divide-y divide-line">
+              {missingOMDb ? (
+                <li className="py-2">
+                  {t("Emmy and Golden Globe badges need an OMDb key")} ·{" "}
+                  <Link to="/services/ratings" className="text-primary underline">
+                    {t("Integrations")}
+                  </Link>
+                </li>
+              ) : null}
               {report.map((row, index) => {
                 const detail = overlayImportDetail(row.reason);
                 return (

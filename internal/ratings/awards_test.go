@@ -85,8 +85,10 @@ func TestVisibleAwardsFillOldAnswersAndRespectTheProviderPause(t *testing.T) {
 	if !needs(title) || s.NeedsPosterLookup(s.WithPage(ctx, []core.Title{title}), &title, nil) {
 		t.Fatal("the old answer should be due for awards only")
 	}
-	if !s.QueueVisibleAward(title) || !s.QueueVisibleAward(title) || len(s.awardQueue) != 1 {
-		t.Fatal("the same card did not share one queue slot")
+	for range 2 {
+		if !s.QueueVisibleAward(title) || len(s.awardQueue) != 1 {
+			t.Fatal("the same card did not share one queue slot")
+		}
 	}
 	pending := <-s.awardQueue
 	until, paused := s.runQueuedAward(ctx, pending)

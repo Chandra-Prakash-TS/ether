@@ -49,8 +49,10 @@ func TestVisiblePosterQueueLeavesRoomForDetail(t *testing.T) {
 	s := New(nil, Options{})
 	for id := 1; id <= awardQueueLimit; id++ {
 		title := core.Title{Key: core.ShowKey(int64(id)), Type: core.TypeShow}
-		if !s.QueueVisibleAward(title) || !s.QueueVisibleAward(title) {
-			t.Fatalf("award %d was not kept in one slot", id)
+		for range 2 {
+			if !s.QueueVisibleAward(title) || len(s.awardQueue) != id {
+				t.Fatalf("award %d was not kept in one slot", id)
+			}
 		}
 	}
 	if len(s.awardQueue) != awardQueueLimit || s.QueueVisibleAward(core.Title{Key: core.ShowKey(awardQueueLimit + 1)}) {

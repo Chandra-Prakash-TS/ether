@@ -349,6 +349,76 @@ func TestTwoPressesShareTheLastEncoder(t *testing.T) {
 	}
 }
 
+// One person presses, leaves and presses the same channel again while the opening they
+// left still holds the only encoder. A press ends the opening of the same device, if the
+// app says which device it is; without that the second press waits for the first.
+func TestAPressAfterALeftOnePlays(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		always   bool
+		nameless bool // the app names no device, and the first press is left a second later
+	}{
+		{name: "ordinary"},
+		{name: "always converted", always: true},
+		{name: "ordinary, no device named", nameless: true},
+		{name: "always converted, no device named", always: true, nameless: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, c, m, lines := oneLineChannel(t, "libx264", 1, true)
+			if tc.always {
+				c.Transcode = true
+				var err error
+				if c, err = s.SaveChannel(t.Context(), c); err != nil {
+					t.Fatal(err)
+				}
+			}
+			u, caps := &core.User{ID: 2}, tvBox
+			if !tc.nameless {
+				caps.ClientID = "tv"
+			}
+			pressed, leave := context.WithCancel(t.Context())
+			defer leave()
+			first := make(chan error, 1)
+			go func() {
+				_, err := s.Tune(pressed, u, c.ID, caps)
+				first <- err
+			}()
+			opening := func() bool {
+				s.steadyStartMu.Lock()
+				defer s.steadyStartMu.Unlock()
+				return len(s.steadyStarts) == 1
+			}
+			for deadline := time.Now().Add(time.Minute); !opening(); time.Sleep(time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the first press never took the encoder")
+				}
+			}
+			if tc.nameless {
+				time.AfterFunc(time.Second, leave)
+			} else {
+				leave()
+				time.Sleep(100 * time.Millisecond)
+			}
+			info, err := s.Tune(t.Context(), u, c.ID, caps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if code := firstPlaylist(t, s, info.ID, u); code != http.StatusOK {
+				t.Fatalf("the second press got %d", code)
+			}
+			if err := <-first; err == nil {
+				t.Log("the first press had its picture before it was left")
+			}
+			for deadline := time.Now().Add(time.Minute); lines.open.Load() != 1 || m.EncodingCount() != 1; time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("%d lines open, %d encoders", lines.open.Load(), m.EncodingCount())
+				}
+			}
+		})
+	}
+}
+
 // Another size of a running channel needs an encoder of its own. Without one it is
 // copied from the line that is open already.
 func TestAnotherSizeWithoutAnEncoderSharesTheLine(t *testing.T) {

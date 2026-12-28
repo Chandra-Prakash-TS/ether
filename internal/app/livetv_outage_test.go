@@ -31,6 +31,14 @@ func (c *outageCluster) AllNodes(context.Context) ([]cluster.Node, error) {
 	return append([]cluster.Node{{ID: c.Self().ID, Live: true}}, c.other...), nil
 }
 
+// outageApp has the configuration and database of a, a cluster and a database monitor of
+// the test's own, and no workers: those of a would read both while the test sets them.
+// The Live TV services stay those of a, which the placer switches.
+func outageApp(a *App, c *outageCluster, now func() time.Time) *App {
+	c.Cluster = a.cluster
+	return &App{cfg: a.cfg, db: a.db, log: a.log, deployment: a.deployment, livetv: a.livetv, onair: a.onair, cluster: c, dbAvail: store.NewAvailability(now)}
+}
+
 type outageLock struct{ held bool }
 
 func (l *outageLock) Held(context.Context) bool { return l.held }
@@ -61,8 +69,7 @@ func TestLiveTVThroughADatabaseOutage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := setupTestApp(t, true)
 			away, now := false, time.Unix(1_800_000_000, 0)
-			a.cluster = &outageCluster{Cluster: a.cluster, away: &away, other: tc.other}
-			a.dbAvail = store.NewAvailability(func() time.Time { return now })
+			a = outageApp(a, &outageCluster{away: &away, other: tc.other}, func() time.Time { return now })
 			lock, refused := &outageLock{}, false
 			p := newLiveTVPlacer(a)
 			p.now = func() time.Time { return now }
@@ -143,14 +150,13 @@ func TestAnotherServersSilenceAfterAnOutage(t *testing.T) {
 				}
 			}
 			written := now
-			a.cluster = &outageCluster{Cluster: a.cluster, away: &away, nodes: func() []cluster.Node {
+			a = outageApp(a, &outageCluster{away: &away, nodes: func() []cluster.Node {
 				other := cluster.Node{ID: "other", Live: now.Sub(written) < clusterLiveAfter, ProtocolVersion: 1, InternalAddress: "https://127.0.0.1", Caps: cluster.Caps{LiveTVPlacement: true}}
 				if tc.dedicated {
 					other.Caps.Roles = config.NodeRoles{config.RoleLiveTV}
 				}
 				return []cluster.Node{{ID: self, Live: true, ProtocolVersion: 1, Caps: cluster.Caps{LiveTVPlacement: true}}, other}
-			}}
-			a.dbAvail = store.NewAvailability(func() time.Time { return now })
+			}}, func() time.Time { return now })
 			p := newLiveTVPlacer(a)
 			p.now = func() time.Time { return now }
 			p.take = func(context.Context, bool) (liveTVPlaceLock, bool, error) {
@@ -255,10 +261,11 @@ func TestAPairAfterASharedOutage(t *testing.T) {
 					{ID: wid, Live: live(wid), ProtocolVersion: 1, InternalAddress: "https://127.0.0.1", Caps: cluster.Caps{LiveTVPlacement: true, Roles: config.NodeRoles{config.RoleLiveTV}}},
 				}
 			}
+			clock := func() time.Time { return now }
+			server = outageApp(server, &outageCluster{away: &away, nodes: nodes}, clock)
+			worker = outageApp(worker, &outageCluster{away: &away, nodes: nodes}, clock)
 			holder := ""
 			placer := func(a *App, id string) *liveTVPlacer {
-				a.cluster = &outageCluster{Cluster: a.cluster, away: &away, nodes: nodes}
-				a.dbAvail = store.NewAvailability(func() time.Time { return now })
 				p := newLiveTVPlacer(a)
 				p.now = func() time.Time { return now }
 				p.take = func(context.Context, bool) (liveTVPlaceLock, bool, error) {

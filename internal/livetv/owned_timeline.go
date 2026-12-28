@@ -649,10 +649,7 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		case t.recoverySince.IsZero() && !now.Before(t.lastAt.Add(t.nextDueLocked())):
 			t.recoverySince = now
 		case !t.recoverySince.IsZero() && now.Sub(t.recoverySince) >= silentChannelEnd:
-			t.recoveryFailed = ownedStartError("timeout", context.DeadlineExceeded, nil)
-			t.err = t.recoveryFailed
-			t.wakeLocked()
-			t.stopRecovery()
+			t.endSilentLocked()
 			return
 		}
 	}
@@ -708,6 +705,23 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 			// provider may well be back before they are through.
 			quiet, inputFailed, outputLate = false, false, false
 		}
+		if !t.leavesStill.Load() && t.listsHEVCLocked() {
+			// A weak box's HEVC decoder stands still for good after the reconnect
+			// screen, while its player goes on fetching. So the last picture stays as
+			// long as the playlist can still move. After that the channel ends, and
+			// the app starts it anew with a new decoder.
+			quiet, inputFailed, outputLate = false, false, false
+			moved := later(t.lastAt, t.movedAt)
+			if len(t.window) > lateListKeeps && now.Sub(moved) >= 5*t.target/2 {
+				t.unlistOldestLocked()
+				t.movedAt = now
+				changed = true
+			} else if t.stopRecovery != nil && !sending && !t.recoverySince.IsZero() &&
+				now.Sub(t.recoverySince) >= iptvStartMax && now.Sub(moved) >= lateSegmentTargets*t.target {
+				t.endSilentLocked()
+				return
+			}
+		}
 		for (inputFailed || quiet || outputLate) && !now.Before(t.lastAt.Add(t.nextDueLocked())) {
 			if !t.publishSlateLocked() {
 				break
@@ -757,6 +771,21 @@ func (t *ownedTimeline) expectedTarget() time.Duration {
 // silentChannelEnd is how long a channel that had a picture may go without one.
 // The reconnect screen stands meanwhile and the inputs are asked again and again.
 const silentChannelEnd = 5 * time.Minute
+
+func (t *ownedTimeline) endSilentLocked() {
+	t.recoveryFailed = ownedStartError("timeout", context.DeadlineExceeded, nil)
+	t.err = t.recoveryFailed
+	t.wakeLocked()
+	t.stopRecovery()
+}
+
+// listsHEVCLocked reports whether the newest picture on the playlist is HEVC.
+func (t *ownedTimeline) listsHEVCLocked() bool {
+	if t.mapRes != "" {
+		return bytes.Contains(t.resources[t.mapRes].data, []byte("hvcC"))
+	}
+	return t.format.video == "hevc"
+}
 
 // silentFor is how long the channel's next picture has been due.
 func (t *ownedTimeline) silentFor() time.Duration {

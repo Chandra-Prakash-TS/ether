@@ -48,6 +48,15 @@ func (s *Service) askProgrammePolicy(ctx context.Context, p Programme) (*broadca
 	tag.programme.policyTag = nil
 	if p.Item.Key != 0 && s.o.Catalog != nil {
 		title, err := s.o.Catalog.Get(ctx, p.Item.Key)
+		if store.IsTemporary(err) {
+			// Get also asks the metadata provider. Whether the database is silent, only
+			// a read of what is stored can say.
+			if stored, ok := s.o.Catalog.(interface {
+				CachedGet(context.Context, core.RatingKey) (*core.Title, error)
+			}); ok {
+				title, err = stored.CachedGet(ctx, p.Item.Key)
+			}
+		}
 		if err == nil && title != nil {
 			copy := *title
 			tag.title = &copy

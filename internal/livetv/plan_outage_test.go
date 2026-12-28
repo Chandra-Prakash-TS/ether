@@ -169,3 +169,38 @@ func TestAGuideIsNotMadeWithoutAnAnswer(t *testing.T) {
 		}
 	}
 }
+
+type storingCatalog struct {
+	answeringCatalog
+	stored    *core.Title
+	storedErr error
+}
+
+func (c storingCatalog) CachedGet(context.Context, core.RatingKey) (*core.Title, error) {
+	return c.stored, c.storedErr
+}
+
+// A metadata provider that is away concerns the title it was asked for, not the channel.
+func TestAMetadataProviderThatIsAwayHoldsNoPlan(t *testing.T) {
+	kept := &core.Title{Key: core.MovieKey(1)}
+	for _, tc := range []struct {
+		name   string
+		stored *core.Title
+		err    error
+		says   bool
+	}{
+		{"a title that is not stored", nil, core.ErrNotFound, true},
+		{"a stored title", kept, nil, true},
+		{"a database that is away, too", nil, syscall.ECONNREFUSED, false},
+	} {
+		s := testService(t, Options{Catalog: storingCatalog{answeringCatalog{err: context.DeadlineExceeded}, tc.stored, tc.err}})
+		ps := []Programme{{Item: Item{Key: core.MovieKey(1)}}}
+		err := s.tagProgrammes(t.Context(), ps)
+		if (err == nil) != tc.says || (ps[0].policyTag != nil) != tc.says {
+			t.Fatalf("%s: tagged %v, %v", tc.name, ps[0].policyTag != nil, err)
+		}
+		if tc.says && (ps[0].policyTag.title != nil) != (tc.stored != nil) {
+			t.Errorf("%s: judged by %v", tc.name, ps[0].policyTag.title)
+		}
+	}
+}

@@ -70,9 +70,9 @@ func TestPostersPlusTitleUsesOneFontForAllLetters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Pacifico lacks Greek and Creepster lacks Japanese. The Latin letters
+	// Pacifico has Ω as a maths sign but no λ, and Creepster lacks Japanese. The Latin letters
 	// must use the same fallback as the other letters in each title.
-	pacifico, err := titleFont("pacifico", "Harbour Ω")
+	pacifico, err := titleFont("pacifico", "Harbour λ")
 	if err != nil || pacifico != latin {
 		t.Fatalf("Greek title did not fall back to Noto Sans: %v", err)
 	}

@@ -446,6 +446,7 @@ type Catalog struct {
 	titleUnionGates  *lru.Cache[titleUnionCountKey, titleUnionGate]
 	browseBoundary   browseBoundaryMemo
 	showEpisodes     *lru.Cache[core.RatingKey, *showEpisodes]
+	sashSeasons      *sashSeasonCache
 	lateCounts       lateCounts
 	// showVersionsAbsent is when the database was last found without versions.
 	showVersionsAbsent time.Time
@@ -755,6 +756,7 @@ func New(db *sql.DB, client TMDB, cfg config.Catalog, log *slog.Logger, opts ...
 		genres: map[string]map[int]string{}, listCache: map[string]listEntry{},
 		titleCache: map[core.RatingKey]cachedStoredTitle{}, countCache: map[string]cachedCount{},
 		browseCache: newBrowseCache(), showEpisodes: newShowEpisodesCache(), otherTitles: newOtherTitles(), grandCache: map[core.RatingKey]cachedBrowse{}, facetCache: map[string]cachedFacet{},
+		sashSeasons:    newSashSeasonCache(),
 		episodeWalks:   lru.New(lru.Options[episodeWalkKey, episodeWalkCursor]{MaxEntries: 512}),
 		titlePageWalks: lru.New(lru.Options[titlePageScope, []titlePageCursor]{MaxEntries: 64}),
 		personHydrated: map[int64]time.Time{}, listMirrored: map[string]time.Time{}}

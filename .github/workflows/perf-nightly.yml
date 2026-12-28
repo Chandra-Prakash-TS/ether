@@ -150,6 +150,19 @@ jobs:
         run: |
           bash scripts/fetch-ffmpeg.sh linux-amd64
           echo "$GITHUB_WORKSPACE/dist/ffmpeg/linux-amd64" >> "$GITHUB_PATH"
+      - name: Give PostgreSQL room for the locks of several packages at once
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          # Each package makes every table in one transaction, and a job tests
+          # several packages side by side on this one server.
+          docker exec "$PG_CONTAINER" psql -U ether -d ether -c 'ALTER SYSTEM SET max_locks_per_transaction = 1024'
+          docker restart "$PG_CONTAINER"
+          for _ in $(seq 60); do
+            if docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U ether -d ether; then exit 0; fi
+            sleep 1
+          done
+          exit 1
       - name: Test on PostgreSQL
         env:
           CGO_ENABLED: "0"

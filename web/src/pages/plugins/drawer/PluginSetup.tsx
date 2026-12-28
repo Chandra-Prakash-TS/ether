@@ -254,6 +254,7 @@ export function PluginSetup({
       ) : (
         <Section
           title={t("Settings")}
+          bodyClassName={detail.permissions.needsLiveTVSources ? "-mt-px" : undefined}
           footer={<TestButton state={test} onTest={() => void runTest()} />}
         >
           {detail.permissions.needsLiveTVSources ? null : (

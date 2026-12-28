@@ -338,6 +338,11 @@ type tapReader struct {
 	g          *inputGrant
 	paired     *pairedReader // a decoder's input; see pairedInput
 	start, off int64
+	began      time.Time
+	// The first full picture with its description that the reader has been given;
+	// looked is how far the search for it has come. See notePictureLocked.
+	pictureAt            time.Time
+	pictureClock, looked int64
 	// A paced reader (a real-time consumer's grant) shares its grant's
 	// schedule; see tapPace.
 	pace *tapPace
@@ -1158,6 +1163,7 @@ func (t *upstreamTap) readAs(ctx context.Context, rd *tapReader, off int64, p []
 			rd.paired.pictures.Add(t.picturesLocked(off, rd.off))
 			rd.paired.fullOnes.Add(t.fullPicturesLocked(off, rd.off))
 		}
+		t.notePictureLocked(rd)
 		if t.finite {
 			t.cond.Broadcast()
 		}
@@ -1332,7 +1338,7 @@ func (t *upstreamTap) detach() {
 // addReader registers a positioned reader for g; dropReader records where
 // it stopped so a restarted decoder on the same grant resumes there.
 func (t *upstreamTap) addReaderLocked(g *inputGrant, off int64) *tapReader {
-	rd := &tapReader{g: g, start: off, off: off}
+	rd := &tapReader{g: g, start: off, off: off, began: time.Now()}
 	if g != nil && g.reserve > 0 {
 		if t.paces == nil {
 			t.paces = map[*inputGrant]*tapPace{}

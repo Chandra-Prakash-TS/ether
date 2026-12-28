@@ -939,6 +939,12 @@ func (s *Session) finish(r *run) {
 	if s.cur != r {
 		return
 	}
+	if r.leftCard {
+		if retryErr := s.retryRunHardwareLocked(r.next(), r.spec.BigProbe, "no picture from the card"); retryErr != nil {
+			s.failErr = retryErr
+		}
+		return
+	}
 	stderr := r.stderr.String()
 	if err != nil && !s.liveInput && s.total > 0 && r.startSeg < s.total && s.headerFallbackPending != s.input && r.ranEmpty(stderr) {
 		if s.askProcessorLocked(r) {

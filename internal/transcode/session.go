@@ -202,6 +202,8 @@ type sessionInput struct {
 	decision             core.Decision
 	softwareDecode       bool // decoder failed; retain hardware encoder
 	forceCPU             bool
+	liveInputGiven       func(time.Time) (time.Duration, time.Time)
+	leftCard             bool // see leaveSilentCard
 	toneOnProcessor      bool // the card could not take the HDR out; it still decodes and encodes
 	cardMisses           int  // starts in a row that the card failed (takeCardAgainLocked)
 	cardRetakenAfter     int  // the last run before the card was taken again
@@ -546,6 +548,7 @@ type run struct {
 	started            time.Time
 	traceBufferAt      time.Time // rate limit optional playback buffer telemetry
 	mode               SegMode   // plan mode this run produces
+	leftCard           bool      // see leaveSilentCard
 	planEnd            int       // first segment NOT produced by this run (mode change); -1 none
 	track              int       // session track (HLS rung / DASH video rep) encoded
 	dvInit             dv81Init  // profile conversion state owned by the output watcher

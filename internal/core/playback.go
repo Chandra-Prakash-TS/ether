@@ -217,6 +217,11 @@ type HLSRequest struct {
 	// LiveEndOnEOF publishes the final live segments and ends the playlist
 	// on a clean encoder exit, letting an owned relay splice the next input.
 	LiveEndOnEOF bool `json:"-"`
+	// LiveInputGiven reports how much of a channel the input has handed to the reader
+	// that began after a time, counted from its first full picture, and when that was.
+	LiveInputGiven func(from time.Time) (media time.Duration, first time.Time) `json:"-"`
+	// WithoutCard goes on with a channel that has left the graphics card.
+	WithoutCard bool `json:"-"`
 	// CopyTimestamps preserves source timestamps for HTTP Matroska output.
 	CopyTimestamps bool
 	// InputHeaders are optional HTTP headers ffmpeg must send when reading

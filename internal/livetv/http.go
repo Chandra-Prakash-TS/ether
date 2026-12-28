@@ -162,7 +162,7 @@ func (s *Service) startHTTPStream(ctx context.Context, ss *session, id string, i
 	}
 
 	hs, err := s.transcoder().StartHLS(s.serviceContext(), core.HLSRequest{
-		SessionID: "livetv-http-" + id, InputURL: input, LiveInput: liveInput,
+		SessionID: "livetv-http-" + id, InputURL: input, LiveInput: liveInput, LiveInputGiven: s.inputGiven(ss),
 		Info: copyInfo, Decision: dec, Protocol: core.ProtocolHTTP, SegmentDuration: segmentDuration,
 	})
 	if err != nil {

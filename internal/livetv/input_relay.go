@@ -1038,6 +1038,9 @@ func (s *Service) serveInputRelay(w http.ResponseWriter, r *http.Request) {
 			_ = rc.Flush()
 		}
 		if err != nil {
+			if h := g.hlsIfAny(); err == io.EOF && h != nil {
+				h.gave(raw)
+			}
 			if err == io.EOF && fingerprint != nil {
 				var digest [sha256.Size]byte
 				fingerprint.Sum(digest[:0])

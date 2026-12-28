@@ -22,6 +22,9 @@ type runWatchdog struct {
 }
 
 func (w *runWatchdog) check(s *Session, r *run) {
+	if s.leaveSilentCard(r) {
+		return
+	}
 	s.mu.Lock()
 	var stop Process
 	defer func() {

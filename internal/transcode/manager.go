@@ -2337,6 +2337,7 @@ func (m *Manager) startHLS(ctx context.Context, req core.HLSRequest, life *encod
 		return nil, core.ErrNotAvailable
 	}
 	s.mu.Lock()
+	s.liveInputGiven, s.forceCPU = req.LiveInputGiven, req.WithoutCard
 	s.qualityPinned = req.QualityPinned
 	s.copyRecovery, s.recoveryLadder = req.CopyRecovery, req.CopyRecovery != nil
 	s.autoEncodeQuality = autoQuality

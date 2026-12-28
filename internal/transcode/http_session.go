@@ -137,6 +137,7 @@ func (m *Manager) startHTTPWithHW(ctx context.Context, req core.HLSRequest, life
 		req:  req,
 		life: life,
 
+		forceCPU:    req.WithoutCard,
 		gpuFailover: hardwareFailover{stream: cmp.Or(req.ReleaseID, id)},
 
 		log:        stub.log,
@@ -713,6 +714,7 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.mu.Unlock()
 			return
 		}
+		began := time.Now()
 		hw := root
 		accel := hw.hw
 		if s.forceCPU {
@@ -892,6 +894,26 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			close(first)
 		}
+		if spec.LiveInput && encoding && spec.usesHardwarePipeline() && !s.m.opts.hardwareOnly && s.req.LiveInputGiven != nil {
+			go func() {
+				tick := time.NewTicker(250 * time.Millisecond)
+				defer tick.Stop()
+				for {
+					select {
+					case <-proc.Done():
+						return
+					case <-tick.C:
+					}
+					if over.Load() || cardIsSilent(s.req.LiveInputGiven, began) {
+						if over.CompareAndSwap(false, true) {
+							_ = pr.CloseWithError(errSilentLiveCard)
+							proc.Stop()
+						}
+						return
+					}
+				}
+			}()
+		}
 		buf := make([]byte, 32*1024)
 		n, readErr := input.Read(buf)
 		// A converter can write the file's header and die on the first picture.
@@ -906,7 +928,10 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				n = 0
 			}
 		}
-		over.Store(true)
+		leftCard := !over.CompareAndSwap(false, true) // see leaveSilentCard
+		if leftCard {
+			n = 0 // whatever came at the last moment, nobody has it yet
+		}
 		if timer != nil {
 			timer.Stop()
 		}
@@ -969,7 +994,11 @@ func (s *httpSession) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		diagnostics := stderr.String()
 		outputFailed := procErr != nil && outputWriteFailure(diagnostics)
 		hardwareFailed := streamFailed && spec.usesHardwarePipeline() && procErr != nil && looksLikeEncoderFailure(diagnostics, spec)
-		if outputFailed {
+		if leftCard {
+			s.forceCPU, hardwareFailed, outputFailed = true, true, false
+			s.log.Warn("the card gives no picture of this channel back; the processor goes on with it", "hwaccel", spec.Accel.Name)
+			s.m.emitTranscodeFallback(s.id, spec.Accel.Name, "", "the card gave no picture of the channel back")
+		} else if outputFailed {
 			s.log.Warn("could not write stream output", "err", procErr)
 		} else if streamFailed && procErr != nil && !s.toneOnProcessor && toneStepFailed(args, diagnostics) {
 			s.toneOnProcessor, hardwareFailed = true, true

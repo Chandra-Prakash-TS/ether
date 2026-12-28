@@ -152,6 +152,7 @@ type relayProducer struct {
 	created       time.Time // immutable
 	startedAt     time.Time
 	progress      time.Time
+	leftCard      bool // see noteLeftCardLocked
 	openedMedia   bool // true once the current producer published an aligned segment
 	droppedSkewed int  // unaligned opening segments dropped for the current producer
 	closed        bool
@@ -354,6 +355,14 @@ func (p *relayProducer) start(ctx context.Context, info core.MediaInfo, dec core
 	return nil
 }
 
+// noteLeftCardLocked keeps a channel whose card gave no picture back with the processor
+// for as long as this relay runs. The next start of the channel takes the card again.
+func (p *relayProducer) noteLeftCardLocked(hls core.HLSSession) {
+	if left, ok := hls.(interface{ LeftCard() bool }); ok && left.LeftCard() {
+		p.leftCard = true
+	}
+}
+
 func (p *relayProducer) retireForReplacement() bool {
 	p.mu.Lock()
 	old, stop := p.hls, p.cancel
@@ -362,6 +371,7 @@ func (p *relayProducer) retireForReplacement() bool {
 		return false
 	}
 	p.rememberOpeningFailureLocked()
+	p.noteLeftCardLocked(old)
 	p.hls, p.cancel = nil, nil
 	hedge, overlap := p.hedge, p.overlap
 	p.hedge, p.overlap = nil, nil
@@ -393,6 +403,8 @@ func (p *relayProducer) launchFrom(ctx context.Context, ss *session, info core.M
 		return "", nil, nil, err
 	}
 	p.mu.Lock()
+	p.noteLeftCardLocked(p.hls)
+	withoutCard := p.leftCard
 	p.gen++
 	id := "livetv-" + ss.info.ID
 	if p.gen > 1 {
@@ -419,6 +431,7 @@ func (p *relayProducer) launchFrom(ctx context.Context, ss *session, info core.M
 	}
 	hls, cancel, err := p.s.startOwnedHLS(ctx, ss, core.HLSRequest{
 		SessionID: id, InputURL: input, LiveInput: true, OwnedRelay: true, LiveFromBacklog: backlog,
+		LiveInputGiven: p.s.inputGiven(ss), WithoutCard: withoutCard,
 		LiveEndOnEOF: hlsInput, Info: info, Decision: dec, SegmentDuration: cut, MultiviewGroup: ss.caps.MultiviewGroup,
 		LiveKeyframeInput:   keyframeRelayOpening(info),
 		LiveKeyframeOpening: id == "livetv-"+ss.info.ID && keyframeRelayOpening(info),
@@ -448,6 +461,7 @@ func (p *relayProducer) adopt(id string, hls core.HLSSession, cancel context.Can
 	p.steady = nil
 	p.providerFeed.Store(nil)
 	p.rememberOpeningFailureLocked()
+	p.noteLeftCardLocked(old)
 	p.hls, p.cancel, p.info, p.dec, p.cut = hls, cancel, info, dec, cut
 	p.reformat = nil
 	p.openedMedia, p.droppedSkewed = false, 0

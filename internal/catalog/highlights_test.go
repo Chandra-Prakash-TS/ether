@@ -55,6 +55,9 @@ func TestHighlightsComeFromWhatIsStored(t *testing.T) {
 		{film, 3, "A Writer", "Creator", "crew", 0},
 		{show, 4, "A Producer", "Producer", "crew", 0},
 		{show, 5, "The Creator", "Creator", "crew", 1},
+		{film, 6, "The Lead", "Lead", "cast", 0},
+		{film, 7, "Second Billed", "Friend", "cast", 1},
+		{show, 8, "Second Billed", "Friend", "cast", 1},
 	} {
 		if _, err := db.ExecContext(ctx, `INSERT INTO catalog_credits(key,person_tmdb,name,role,kind,ord) VALUES(?,?,?,?,?,?)`, int64(cr.key), cr.person, cr.name, cr.role, cr.kind, cr.ord); err != nil {
 			t.Fatal(err)
@@ -63,6 +66,10 @@ func TestHighlightsComeFromWhatIsStored(t *testing.T) {
 	makers, err := c.LeadMakers(ctx, []core.RatingKey{film, show, core.MovieKey(9)})
 	if err != nil || len(makers) != 2 || makers[film] != "First Director" || makers[show] != "The Creator" {
 		t.Fatalf("makers = %v, %v", makers, err)
+	}
+	cast, err := c.FirstBilled(ctx, []core.RatingKey{film, show})
+	if err != nil || cast[film] != "The Lead" || cast[show] != "" {
+		t.Fatalf("first billed = %v, %v", cast, err)
 	}
 
 	chart := func(typ string, at time.Time, items ...core.Title) {

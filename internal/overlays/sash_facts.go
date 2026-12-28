@@ -15,6 +15,7 @@ const (
 	factTrendingBroad = "trending_broad"
 	factMetacritic    = "metacritic"
 	factStudio        = "studio"
+	factKnownCast     = "known_cast"
 	factForeign       = "foreign"
 	factAnimeForeign  = "anime_foreign"
 	factTrueStory     = "true_story"
@@ -39,7 +40,7 @@ const (
 )
 
 var sashFacts = []string{
-	factKnownMaker,
+	factKnownMaker, factKnownCast,
 	factTrendingBroad, factMetacritic, factStudio, factForeign,
 	factAnimeForeign, factTrueStory, factCult, factShortFilm, factMiniSeries,
 	factBingeReady, factSeasonFinale, factCinema, factStreaming, factPhysical,
@@ -51,6 +52,7 @@ var sashFacts = []string{
 // describes the title itself, independent of a viewer's progress.
 type SashEvidence struct {
 	Metacritic float64
+	FirstCast  string
 	Seasons    []core.SashSeason
 	Home       core.SashHomeDates
 }
@@ -84,7 +86,7 @@ func (s *Service) withSashEvidence(ctx context.Context, titles []core.Title, wan
 func needsSashEvidence(facts []string) bool {
 	return slices.ContainsFunc(facts, func(f string) bool {
 		switch f {
-		case factMetacritic, factMiniSeries, factBingeReady, factSeasonFinale,
+		case factMetacritic, factKnownCast, factMiniSeries, factBingeReady, factSeasonFinale,
 			factCinema, factStreaming, factPhysical, factRecentFilm, factJustAdded,
 			factSeasonStart, factReturning, factAiring, factRenewed:
 			return true
@@ -149,6 +151,10 @@ func sashFactText(fact string, t *core.Title, f Facts, now time.Time, say func(e
 		}
 	case factStudio:
 		return sashStudio(t.Studios)
+	case factKnownCast:
+		if _, known := sashActors[core.FoldSearchText(e.FirstCast)]; known {
+			return shortName(e.FirstCast)
+		}
 	case factForeign, factAnimeForeign:
 		lang := strings.ToLower(strings.TrimSpace(t.Language))
 		anime := t.IsAnime()

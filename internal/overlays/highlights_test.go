@@ -130,6 +130,7 @@ func TestImportedSashFacts(t *testing.T) {
 		{factTrendingBroad, "#41 Today", movie, Facts{Highlight: Highlight{TrendRank: 41}}, func(_ *core.Title, f *Facts) { f.Highlight.TrendRank = 40 }},
 		{factMetacritic, "Critics’ Pick", movie, Facts{sash: SashEvidence{Metacritic: 81}}, func(_ *core.Title, f *Facts) { f.sash.Metacritic = 80 }},
 		{factStudio, "Blumhouse Productions", core.Title{Type: core.TypeMovie, Studios: []string{"Universal Pictures", "Blumhouse Productions"}}, Facts{}, func(t *core.Title, _ *Facts) { t.Studios = []string{"Universal Pictures"} }},
+		{factKnownCast, "M. YEOH", movie, Facts{sash: SashEvidence{FirstCast: "MICHELLE YEOH"}}, func(_ *core.Title, f *Facts) { f.sash.FirstCast = "A Local Actor" }},
 		{factForeign, "Foreign Language", core.Title{Type: core.TypeMovie, Language: "fr"}, Facts{}, func(t *core.Title, _ *Facts) { t.Language = "en" }},
 		{factAnimeForeign, "Foreign Language", core.Title{Type: core.TypeShow, Language: "ja", Genres: []string{"Animation"}}, Facts{}, func(t *core.Title, _ *Facts) { t.Genres = nil }},
 		{factTrueStory, "True Story", core.Title{Type: core.TypeMovie, Keywords: []string{"based on true story"}}, Facts{}, func(t *core.Title, _ *Facts) { t.Keywords = nil }},

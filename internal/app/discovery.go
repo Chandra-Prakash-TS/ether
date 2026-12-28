@@ -763,12 +763,13 @@ func (a *App) overlaySashEvidence(ctx context.Context, titles []core.Title, now 
 	seasons, seasonsErr := a.catalog.SashSeasons(ctx, shows, now)
 	home, homeErr := a.catalog.SashHomeReleases(ctx, movies)
 	scores, scoresErr := a.ratings.CachedMany(ctx, titles)
-	if seasonsErr != nil || homeErr != nil || scoresErr != nil {
+	cast, castErr := a.catalog.FirstBilled(ctx, keys)
+	if seasonsErr != nil || homeErr != nil || scoresErr != nil || castErr != nil {
 		kitimages.MarkProvisional(ctx)
 	}
 	out := make(map[core.RatingKey]overlays.SashEvidence, len(keys))
 	for _, key := range keys {
-		ev := overlays.SashEvidence{Seasons: seasons[key], Home: home[key]}
+		ev := overlays.SashEvidence{Seasons: seasons[key], Home: home[key], FirstCast: cast[key]}
 		for _, badge := range scores[key] {
 			if badge.Source == "metacritic" && badge.Scale > 0 {
 				ev.Metacritic = badge.Value * 100 / badge.Scale

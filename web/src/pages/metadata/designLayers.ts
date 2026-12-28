@@ -262,6 +262,7 @@ export function highlightFactNames(): Record<string, string> {
     trending_broad: t("Trending today (41–100)"),
     metacritic: t("Critics’ Pick"),
     studio: t("Studio"),
+    known_cast: t("Cast"),
     foreign: t("Foreign Language"),
     anime_foreign: t("Foreign Language"),
     true_story: t("True Story"),

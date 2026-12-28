@@ -89,6 +89,34 @@ func (c *Catalog) SashHomeReleases(ctx context.Context, movies []core.RatingKey)
 	return out, rows.Err()
 }
 
+// FirstBilled returns the first stored cast credit for each title on a page.
+// Conflicting first credits leave the billing unknown.
+func (c *Catalog) FirstBilled(ctx context.Context, keys []core.RatingKey) (map[core.RatingKey]string, error) {
+	out := make(map[core.RatingKey]string, len(keys))
+	if len(keys) == 0 {
+		return out, nil
+	}
+	query := keyedTitleRows(c.db, "t.key, cr.name",
+		" JOIN catalog_credits cr ON cr.key=t.key AND cr.kind='cast' AND cr.ord=0", "")
+	rows, err := store.QueryRead(ctx, c.metadataReader(ctx), query, ratingKeyJSON(keys))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key core.RatingKey
+		var name string
+		if err := rows.Scan(&key, &name); err != nil {
+			return out, err
+		}
+		if previous, exists := out[key]; exists && previous != name {
+			name = ""
+		}
+		out[key] = name
+	}
+	return out, rows.Err()
+}
+
 func sashDate(ts int64) time.Time {
 	if ts == 0 {
 		return time.Time{}

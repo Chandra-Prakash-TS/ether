@@ -61,7 +61,7 @@ func sashTone(label, fact string) string {
 		return "nominee"
 	case factTrending, factTrendingBroad:
 		return "trending"
-	case factMaker, factKnownMaker, factNetwork, factMetacritic, factStudio, factCult:
+	case factMaker, factKnownMaker, factKnownCast, factNetwork, factMetacritic, factStudio, factCult:
 		return "prestige"
 	case factRelease, factNewSeason, factNewEpisode, factLeaving, factStatus,
 		factRecentFilm, factJustAdded, factSeasonStart, factSeasonFinale, factReturning, factAiring,

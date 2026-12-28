@@ -1325,7 +1325,11 @@ func (s *Service) virtualGuideTitleFacts(ctx context.Context, schedules ...[]Pro
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if title, err := lookup(ctx, key); err == nil && title != nil {
+		title, err := lookup(ctx, key)
+		if err != nil && store.IsTemporary(err) {
+			return nil, err // not an answer: the guide made last stays
+		}
+		if err == nil && title != nil {
 			copy := *title
 			facts[key] = &copy
 		}

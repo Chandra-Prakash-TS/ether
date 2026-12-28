@@ -153,3 +153,19 @@ func TestATitleThatCouldNotBeAskedForIsNotMissing(t *testing.T) {
 		}
 	}
 }
+
+// The guide holds a mark for every title, too, and it is not asked for again when the
+// title is on. A guide is not made from titles that could not be asked for.
+func TestAGuideIsNotMadeWithoutAnAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		made bool
+	}{{core.ErrNotFound, true}, {syscall.ECONNREFUSED, false}, {busyDatabase(t), false}} {
+		s := testService(t, Options{Catalog: answeringCatalog{err: tc.err}})
+		c := testChannel()
+		entry, err := s.buildVirtualGuideSnapshot(t.Context(), c, time.Now(), 1, nil)
+		if (err == nil) != tc.made || (entry != nil) != tc.made {
+			t.Errorf("%v: a guide was made %v, %v", tc.err, entry != nil, err)
+		}
+	}
+}

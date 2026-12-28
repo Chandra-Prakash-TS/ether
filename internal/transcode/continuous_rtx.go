@@ -260,7 +260,10 @@ func continuousTeeArgs(r EncoderRequest, base string, startSeq, tsOffsetTick int
 	ds := strconv.FormatFloat(duration, 'f', 6, 64)
 	window := continuousWindow(r.DVRWindow, time.Second*time.Duration(g*int64(f.FPSDen))/time.Duration(f.FPSNum)) + 3
 	opt := strings.ReplaceAll(base, ":", `\\\:`)
-	put := "method=PUT:http_persistent=1"
+	// Every file gets a connection of its own. On a reused one ffmpeg ends with the answer
+	// to an earlier file unread: the system then resets the connection, and a last segment
+	// the store has not read yet is gone, though ffmpeg reports no error.
+	put := "method=PUT:http_persistent=0"
 
 	var args []string
 	if tsOffsetTick > 0 {

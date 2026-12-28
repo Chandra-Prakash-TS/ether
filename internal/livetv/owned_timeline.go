@@ -57,6 +57,7 @@ type ownedTimeline struct {
 	leavesStill        atomic.Bool   // see leavesStillPlaylist
 	holdCopyCut        bool          // pace holds while an exact fMP4 copy cut is carried into the encoder
 	target             time.Duration // fixed at the first publication
+	movedAt            time.Time     // when a late segment last let the playlist move without one
 	windowSpan         time.Duration
 	dvrWindow          time.Duration
 	dvr                *transcode.LiveDVRStore
@@ -530,6 +531,9 @@ func (t *ownedTimeline) fail(err error) {
 // after 3.5 of them.
 const lateSegmentTargets = 3
 
+// lateListKeeps is how many segments stay listed while a copy's next one is late.
+const lateListKeeps = 3
+
 // leavesStillPlaylist reports a player that gives a live playlist up when a
 // segment is longer than promised or fails to come: Apple's. An iPhone never
 // asked for a segment of five seconds under a target of two: iOS refuses the
@@ -678,6 +682,18 @@ func (t *ownedTimeline) tickLocked(now time.Time) {
 		await := max(lateSegmentTargets*t.target, t.lastDur+t.target)
 		if t.leavesStill.Load() {
 			await = 5 * t.target / 4 // the longest segment it takes is in by then
+		}
+		if sending && t.slating == 0 && t.copyOutputDeadline && !t.leavesStill.Load() && elapsed < copyCutWait {
+			// A copy is cut where the provider has a full picture, so this segment may
+			// take as long as a copied one can last. The player waits for it as long as
+			// the playlist moves, and to it one segment less at the front is a move.
+			moved := later(t.lastAt, t.movedAt)
+			if len(t.window) > lateListKeeps && lateSegmentTargets*t.target < copyCutWait && now.Sub(moved) >= 5*t.target/2 {
+				t.unlistOldestLocked()
+				t.movedAt, moved = now, now
+				changed = true
+			}
+			await = max(await, min(copyCutWait, moved.Sub(t.lastAt)+lateSegmentTargets*t.target))
 		}
 		if sending && t.slating == 0 && elapsed < await {
 			// The provider is still sending, so the next segment is only
@@ -870,7 +886,6 @@ func (t *ownedTimeline) trimWindowLocked() {
 			}
 		}
 	}
-	dropped := false
 	for len(t.window) > 1 {
 		first := t.window[0]
 		expired := transcode.LiveDVREvict(len(t.window), keep, first.start+first.dur, t.elapsed, t.dvrWindow)
@@ -878,20 +893,23 @@ func (t *ownedTimeline) trimWindowLocked() {
 		if !expired && !unavailable {
 			break
 		}
-		t.window[0] = nil
-		t.window = t.window[1:]
-		if first.disc {
-			t.discSeq++
-		}
-		t.history = append(t.history, first)
-		if len(t.history) > ownedHistory {
-			t.history[0].disk.Forget()
-			t.history[0] = nil
-			t.history = t.history[1:]
-			dropped = true
-		}
+		t.unlistOldestLocked()
 	}
-	if dropped {
+}
+
+// unlistOldestLocked takes the oldest segment off the playlist. It can still be fetched.
+func (t *ownedTimeline) unlistOldestLocked() {
+	first := t.window[0]
+	t.window[0] = nil
+	t.window = t.window[1:]
+	if first.disc {
+		t.discSeq++
+	}
+	t.history = append(t.history, first)
+	if len(t.history) > ownedHistory {
+		t.history[0].disk.Forget()
+		t.history[0] = nil
+		t.history = t.history[1:]
 		t.collectLocked()
 	}
 }

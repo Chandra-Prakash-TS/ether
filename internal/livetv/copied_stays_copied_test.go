@@ -94,15 +94,14 @@ func TestARunningCopyStaysCopied(t *testing.T) {
 		copyFirst bool
 		restarts  bool // Ether's own producer, once it has brought nothing for producerHangs
 		aired     int
-		cards     int // how often the reconnect screen came
 	}{
 		{name: "TS, a cut after 3.9 s", cuts: with(3.9, 2, 2), aired: 8},
 		{name: "MP4, a cut of 2.56 s", container: transcode.ContainerFMP4, cuts: with(2.56, 2, 2), aired: 8},
 		{name: "MP4, a cut of 4 s", container: transcode.ContainerFMP4, cuts: with(4, 2, 2), aired: 8},
 		{name: "a gap of 5 s between keyframes, three times", cuts: with(5, 2, 5, 2, 5, 2), aired: 11},
-		{name: "a keyframe every 10 s", cuts: with(10, 10, 10, 2), aired: 9, cards: 1},
-		{name: "a keyframe every 10.4 s", cuts: with(10.4, 10.4, 10.4, 2), aired: 9, cards: 1},
-		{name: "a keyframe every 12 s", cuts: with(12, 12, 12, 2), aired: 9, cards: 1},
+		{name: "a keyframe every 10 s", cuts: with(10, 10, 10, 2), aired: 9},
+		{name: "a keyframe every 10.4 s", cuts: with(10.4, 10.4, 10.4, 2), aired: 9},
+		{name: "a keyframe every 12 s", cuts: with(12, 12, 12, 2), aired: 9},
 		{name: "no keyframe any more", cuts: steady, restarts: true, aired: 5},
 		{name: "no keyframe any more, Copy first", cuts: steady, copyFirst: true, aired: 5},
 		{name: "the provider is silent", cuts: steady, silent: true, aired: 5},
@@ -162,8 +161,8 @@ func TestARunningCopyStaysCopied(t *testing.T) {
 				}
 				target, cards := p.tl.target, p.tl.slateRuns
 				p.tl.mu.Unlock()
-				if cards != tc.cards {
-					t.Errorf("the reconnect screen came %d times, want %d", cards, tc.cards)
+				if cards != 0 {
+					t.Errorf("the reconnect screen came %d times", cards)
 				}
 				if aired != tc.aired || target != 2*time.Second {
 					t.Errorf("%d cuts aired at a target of %s, want %d at 2s", aired, target, tc.aired)
@@ -247,15 +246,15 @@ func TestAGapTooLongToCopyEndsACopy(t *testing.T) {
 		restarted []float64 // what the copy cuts that is started anew after the last of cuts
 		copyFirst bool
 		converted int // the cut that ends the copy; 0 none
-		cards     int // the first long cut after those of 2 s has one, too
+		cards     int // how often the reconnect screen came
 	}{
-		{name: "three gaps", cuts: seams(10.4, gap, gap, gap), converted: 10, cards: 2},
-		{name: "a gap after a cut that came half a second late", cuts: seams(10.4, 12.4), after: map[int]float64{9: 10.9, 10: 11.9}, converted: 10, cards: 1},
-		{name: "13 s without data, then a jump over them", cuts: seams(10.4, 14), after: map[int]float64{10: 13.5}, silent: true, cards: 2},
-		{name: "two jumps", cuts: seams(10.4, jump, jump), after: map[int]float64{10: 0.1, 16: 0.1}, cards: 1},
-		{name: "a keyframe every 10 s, a jump makes one cut 13 s long", cuts: seams(10, 13), after: map[int]float64{10: 10}, cards: 2},
-		{name: "a jump as a new producer starts", cuts: seams(10.4), restarted: []float64{jump, 2, 2, 2, 2}, cards: 2},
-		{name: "three gaps, Copy first", cuts: seams(10.4, gap, gap, gap), copyFirst: true, cards: 4},
+		{name: "three gaps", cuts: seams(10.4, gap, gap, gap), converted: 10, cards: 1},
+		{name: "a gap after a cut that came half a second late", cuts: seams(10.4, 12.4), after: map[int]float64{9: 10.9, 10: 11.9}, converted: 10},
+		{name: "13 s without data, then a jump over them", cuts: seams(10.4, 14), after: map[int]float64{10: 13.5}, silent: true, cards: 1},
+		{name: "two jumps", cuts: seams(10.4, jump, jump), after: map[int]float64{10: 0.1, 16: 0.1}},
+		{name: "a keyframe every 10 s, a jump makes one cut 13 s long", cuts: seams(10, 13), after: map[int]float64{10: 10}, cards: 1},
+		{name: "a jump as a new producer starts", cuts: seams(10.4), restarted: []float64{jump, 2, 2, 2, 2}, cards: 1},
+		{name: "three gaps, Copy first", cuts: seams(10.4, gap, gap, gap), copyFirst: true, cards: 3},
 		{name: "iPhone", caps: core.ClientCaps{Product: "Vela", Platform: "ios"}, cuts: []float64{2, 2, 2, 2, 2, gap, 2, 2}, converted: 5, cards: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -39,6 +39,7 @@ const (
 )
 
 var sashFacts = []string{
+	factKnownMaker,
 	factTrendingBroad, factMetacritic, factStudio, factForeign,
 	factAnimeForeign, factTrueStory, factCult, factShortFilm, factMiniSeries,
 	factBingeReady, factSeasonFinale, factCinema, factStreaming, factPhysical,

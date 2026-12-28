@@ -163,3 +163,21 @@ func TestImportedSashFacts(t *testing.T) {
 		})
 	}
 }
+
+func TestImportedDirectorBadgeUsesEtherList(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	title := core.Title{Type: core.TypeMovie, Language: "fr"}
+	for _, tc := range []struct {
+		first, maker, fact, label string
+	}{
+		{factKnownMaker, "ANG LÉE", factKnownMaker, "ANG LÉE"},
+		{factKnownMaker, "A Local Director", factForeign, "Foreign Language"},
+		{factMaker, "A Local Director", factMaker, "A. Director"},
+	} {
+		f := Facts{Highlight: Highlight{Maker: tc.maker}}
+		fact, label := highlight([]string{tc.first, factForeign}, &title, f, now, "en")
+		if fact != tc.fact || label != tc.label {
+			t.Errorf("maker %q with %q: %q %q, want %q %q", tc.maker, tc.first, fact, label, tc.fact, tc.label)
+		}
+	}
+}

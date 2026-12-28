@@ -18,7 +18,7 @@ var postersPlusSlots = []postersPlusSlot{
 	{"pic_noms", factNominee}, {"metacritic", factMetacritic}, {"gg_noms", factNominee},
 	{"trending", factTrending}, {"trending_broad", factTrendingBroad},
 	{"new_release", factRecentFilm}, {"just_added", factJustAdded}, {"new_season", factSeasonStart}, {"season_finale", factSeasonFinale},
-	{"studio", factStudio}, {"director", ""}, {"cast", ""}, {"blockbuster", ""},
+	{"studio", factStudio}, {"director", factKnownMaker}, {"cast", ""}, {"blockbuster", ""},
 	{"cult", factCult}, {"foreign", factForeign}, {"true_story", factTrueStory}, {"short_film", factShortFilm},
 	{"mini_series", factMiniSeries}, {"binge_ready", factBingeReady}, {"returning", factReturning},
 	{"airing", factAiring}, {"premiere", factPremiere}, {"cancelled", factCancelled}, {"ended", factEnded},
@@ -67,8 +67,8 @@ func (m *postersPlusMapper) facts(report *postersPlusMapper, label string) []str
 				name += " (festival prizes are not stored)"
 			case "blockbuster":
 				name += " (box office is not stored)"
-			case "director", "cast":
-				name += " (no list of award-recognized credits)"
+			case "cast":
+				name += " (no curated first-billed list)"
 			}
 			skipped = append(skipped, name)
 			continue
@@ -98,6 +98,8 @@ func downgradeSashFacts(labels []string) []string {
 	var facts []string
 	for _, fact := range labels {
 		switch fact {
+		case factKnownMaker:
+			fact = factMaker
 		case factTrendingBroad:
 			fact = factTrending
 		case factRecentFilm, factJustAdded, factPremiere:

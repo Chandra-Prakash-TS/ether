@@ -242,11 +242,11 @@ func TestPostersPlusLabelOrderBecomesTheFacts(t *testing.T) {
 		return tall, strings.Join(look.BadgeLabels, ",")
 	}
 	const all = "watchlist,wins,gg_wins,festival,pic_noms,metacritic,gg_noms,trending,trending_broad,new_release,just_added,new_season,season_finale,studio,director,cast,blockbuster,cult,foreign,true_story,short_film,mini_series,binge_ready,returning,airing,premiere,cancelled,ended,physical,streaming,cinema,production,renewed"
-	const usual = "award,nominee,metacritic,trending,trending_broad,recent_film,just_added,season_start,season_finale,studio,cult,foreign,true_story,short_film,mini_series,binge_ready,returning,airing,premiere,cancelled,ended,physical,streaming,cinema,production,renewed,anime_foreign"
+	const usual = "award,nominee,metacritic,trending,trending_broad,recent_film,just_added,season_start,season_finale,studio,known_maker,cult,foreign,true_story,short_film,mini_series,binge_ready,returning,airing,premiere,cancelled,ended,physical,streaming,cinema,production,renewed,anime_foreign"
 	for link, want := range map[string][2]string{
 		"":                                       {usual, usual},
 		"&sp=" + all:                             {usual, usual},
-		"&sp=wins,director,-trending":            {"award", "award"},
+		"&sp=wins,director,-trending":            {"award,known_maker", "award,known_maker"},
 		"&sp=foreign,ended&afs=false":            {"foreign,ended", "foreign,ended"},
 		"&_sp=trending":                          {usual, "trending"},
 		"&sp=-wins,-trending&_sp=ended,trending": {"off", "ended,trending"},
@@ -262,10 +262,10 @@ func TestPostersPlusLabelOrderBecomesTheFacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !hasPostersPlusRow(got, "watchlist (Ether watchlists are per person), festival (festival prizes are not stored), director (no list of award-recognized credits), cast (no list of award-recognized credits), blockbuster (box office is not stored)", "skipped") {
+	if !hasPostersPlusRow(got, "watchlist (Ether watchlists are per person), festival (festival prizes are not stored), cast (no curated first-billed list), blockbuster (box office is not stored)", "skipped") {
 		t.Errorf("missing combined skipped sash report: %+v", got.Report)
 	}
-	const downgrade = "award,nominee,trending,new_release,new_season,new_episode,status"
+	const downgrade = "award,nominee,trending,new_release,new_season,maker,new_episode,status"
 	if tall, wide := strings.Join(got.Design.Layers.Facts, ","), strings.Join(got.Design.Canvas.LandscapeLook.BadgeFacts, ","); tall != downgrade || wide != downgrade {
 		t.Errorf("orders read by older Ether: poster %q, wide %q, both want %q", tall, wide, downgrade)
 	}

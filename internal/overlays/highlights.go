@@ -32,6 +32,7 @@ const (
 	factRelease    = "new_release"
 	factLeaving    = "leaving"
 	factMaker      = "maker"
+	factKnownMaker = "known_maker"
 	factNetwork    = "network"
 	factStatus     = "status"
 )
@@ -74,7 +75,7 @@ func (v Settings) badgeFacts() []string {
 func (v Settings) wantsHighlights() bool {
 	facts := v.badgeFacts()
 	return slices.ContainsFunc(facts, func(f string) bool {
-		return f == factAward || f == factNominee || f == factTrending || f == factTrendingBroad || f == factMaker
+		return f == factAward || f == factNominee || f == factTrending || f == factTrendingBroad || f == factMaker || f == factKnownMaker
 	})
 }
 
@@ -176,6 +177,10 @@ func factLabel(fact string, t *core.Title, f Facts, now time.Time, lang string) 
 		}
 	case factMaker:
 		return shortName(f.Highlight.Maker)
+	case factKnownMaker:
+		if _, known := sashMakers[core.FoldSearchText(f.Highlight.Maker)]; known {
+			return shortName(f.Highlight.Maker)
+		}
 	case factNetwork:
 		if t.Type == core.TypeShow && t.PosterBrand != nil {
 			return sanitizeLabel(t.PosterBrand.Name)

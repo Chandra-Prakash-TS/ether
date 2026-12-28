@@ -256,6 +256,7 @@ export function highlightFactNames(): Record<string, string> {
     new_episode: t("New Episode"),
     leaving: t("Leaving soon"),
     maker: t("Director"),
+    known_maker: t("Director"),
     network: t("Network"),
     status: t("Status"),
     trending_broad: t("Trending today (41–100)"),

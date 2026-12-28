@@ -694,7 +694,7 @@ func TestPluginLiveTVSharesProviderConnectionLimit(t *testing.T) {
 		defer open.Add(-1)
 		w.Header().Set("Content-Type", "video/mp2t")
 		for i := 0; ; i++ {
-			if _, err := fmt.Fprintf(w, "PKT%05d", i); err != nil {
+			if _, err := fmt.Fprintf(w, "PKT\x00%05d", i); err != nil {
 				return
 			}
 			w.(http.Flusher).Flush()

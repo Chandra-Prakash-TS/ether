@@ -66,6 +66,14 @@ func (v Settings) wantsHighlights() bool {
 	})
 }
 
+func (v Settings) wantsAwards() bool {
+	if v.RibbonShape == RibbonShapeOff || v.Canvas != nil && v.Canvas.isHidden("ribbon") {
+		return false
+	}
+	facts := v.badgeFacts()
+	return slices.Contains(facts, factAward) || slices.Contains(facts, factNominee)
+}
+
 type highlightsKey struct{ service *Service }
 
 // withHighlights reads the highlights of a page of titles at once.

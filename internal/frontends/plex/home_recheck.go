@@ -478,6 +478,7 @@ func (s *Server) shownNow(r *http.Request, pr *Request, e *homeEntry, now homeSt
 	shown := &homeEntry{untold: cut.untold, body: e.body, gz: e.gz, offset: e.offset, total: e.total, partial: e.partial || missing || cut.short,
 		impressions: e.impressions, warm: e.warm, section: e.section}
 	if len(cut.cards) == 0 && cut.rows == nil {
+		shown.posterAwards = e.posterAwards
 		return shown
 	}
 	body, went, err := cutHome(e.body, pr.Format, cut)

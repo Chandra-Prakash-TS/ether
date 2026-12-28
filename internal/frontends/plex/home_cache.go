@@ -131,6 +131,8 @@ type homeEntry struct {
 	savedSince  time.Time   // since when that holds
 	savedLayout string
 	layoutRows  map[string]string // what the layout had for each row (frontend.Host.ShownRows)
+
+	posterAwards *posterAwardBatch
 }
 
 type homeCache struct {
@@ -358,6 +360,7 @@ func (s *Server) prepareHomeEntry(r *http.Request, b homeBuild, e homeEntry) (*h
 		return nil, err
 	}
 	e.body, e.gz = body, gzipBody(body)
+	e.posterAwards = b.posterRatings.awardBatch(b.mc.Hub)
 	e.offset, e.total = b.mc.Offset, b.mc.TotalSize
 	e.builtAt = time.Now()
 	e.usedAt = e.builtAt
@@ -537,6 +540,9 @@ func (s *Server) writeHomeBuild(w http.ResponseWriter, r *http.Request, b homeBu
 	pr := FromContext(r.Context())
 	if s.writeStatus(w, r, http.StatusOK, b.mc) {
 		b.submitPosterRatings()
+		if r.Method == http.MethodGet {
+			b.posterRatings.awardBatch(b.mc.Hub).submit()
+		}
 	}
 	if pr.versionErr == nil {
 		s.recordCompactImpressions(pr, s.hubContext(pr, b.section), s.impressionHubs(pr, b.mc.Hub, b.served))
@@ -821,6 +827,9 @@ func (s *Server) keepHome(ctx context.Context, e *homeEntry) (no string) {
 		return "check"
 	}
 	e.size = int64(len(e.body)+len(e.gz)) + 2048 + e.shows.size()
+	if e.posterAwards != nil {
+		e.size += e.posterAwards.bytes
+	}
 	for _, r := range e.impressions {
 		e.size += int64(len(r.id)+len(r.title)) + 8*int64(len(r.keys)) + 64
 	}

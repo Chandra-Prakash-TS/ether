@@ -2060,6 +2060,7 @@ func (s *Server) handleHubItems(w http.ResponseWriter, r *http.Request) {
 	s.log.Debug("shelf items rendered", "id", id, "user", pr.User.ID, "start", pr.Start, "requested", pr.Size, "size", mc.Size, "total", total)
 	if s.writeStatus(w, r, http.StatusOK, mc) {
 		posterRatings.submit(mc.Metadata)
+		posterRatings.awardBatch([]model.Hub{{Metadata: mc.Metadata}}).submit()
 	}
 }
 

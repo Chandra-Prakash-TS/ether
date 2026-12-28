@@ -60,6 +60,36 @@ func mdblistAward(data []byte) string {
 	return award
 }
 
+func awardSource(cfg Settings, title *core.Title) (string, string) {
+	for _, provider := range [...]string{"omdb", "mdblist"} {
+		if !eligible(title, provider) {
+			continue
+		}
+		switch {
+		case cfg.Provider == provider && cfg.APIKey != "":
+			return provider, cfg.APIKey
+		case cfg.BackupProvider == provider && cfg.BackupAPIKey != "":
+			return provider, cfg.BackupAPIKey
+		}
+	}
+	return "", ""
+}
+
+// NeedsPosterAward uses the existing page snapshot, including checked misses.
+func (s *Service) NeedsPosterAward(ctx context.Context, title *core.Title) bool {
+	page, _ := ctx.Value(pageSnapshotKey{s}).(pageSnapshot)
+	row, checked := page.rows[title.Key]
+	if !checked || row.awardsChecked(sourceOf(title)) {
+		return false
+	}
+	cfg, err := s.settings(ctx)
+	if err != nil || !cfg.Enabled || page.provider != cacheProvider(cfg) {
+		return false
+	}
+	provider, _ := awardSource(cfg, title)
+	return provider != ""
+}
+
 // Awards returns the leading award of each title whose ratings are cached. It
 // asks no provider.
 func (s *Service) Awards(ctx context.Context, titles []core.Title) map[core.RatingKey]string {

@@ -695,6 +695,9 @@ func (s *Server) writeStoredHome(w http.ResponseWriter, r *http.Request, e *home
 func (s *Server) writeHomeEntry(w http.ResponseWriter, r *http.Request, e *homeEntry) bool {
 	pr := FromContext(r.Context())
 	written := s.writeBody(w, r, http.StatusOK, e.body, e.gz, e.offset, e.total)
+	if written && r.Method == http.MethodGet {
+		e.posterAwards.submit()
+	}
 	s.recordCompactImpressions(pr, s.hubContext(pr, e.section), e.impressions)
 	s.warmKey(r.Context(), pr, e.warm)
 	return written

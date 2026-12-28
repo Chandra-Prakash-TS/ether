@@ -7,6 +7,8 @@ import (
 
 	"github.com/braedonsaunders/ether/internal/core"
 	"github.com/braedonsaunders/ether/internal/overlays/landscapelook"
+	"github.com/braedonsaunders/ether/internal/ratings"
+	"github.com/braedonsaunders/ether/internal/store"
 )
 
 // The badge shows the first fact, in the design's order, that is true of the
@@ -86,5 +88,29 @@ func TestShortNameFitsABadge(t *testing.T) {
 		if got := shortName(name); got != want {
 			t.Errorf("shortName(%q) = %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestPosterAwardDemandFollowsTheCardDesign(t *testing.T) {
+	db := store.OpenTest(t)
+	r := ratings.New(db, ratings.Options{})
+	if err := r.SaveSettings(t.Context(), ratings.Settings{Enabled: true, Provider: "omdb", APIKey: "k", CacheHours: 168}); err != nil {
+		t.Fatal(err)
+	}
+	s := New(db, Options{Ratings: r})
+	defer s.Close()
+	title := core.Title{Key: core.ShowKey(1), Type: core.TypeShow, IDs: core.IDs{IMDB: "tt0000001"}}
+	design := Settings{
+		Enabled: true, Status: true, RibbonShape: RibbonShapeNotch, RibbonTrigger: RibbonTriggerAutomatic,
+		Layers: &DesignLayers{Facts: []string{factMaker}},
+		Canvas: &CanvasDesign{LandscapeLook: &landscapelook.Settings{Badge: "on", BadgeFacts: []string{factNominee}}},
+	}
+	ctx := context.WithValue(t.Context(), previewSettingsKey{}, design)
+	ctx, err := s.WithTitlePage(ctx, nil, []core.Title{title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.NeedsPosterRating(ctx, &title) || s.NeedsPosterAward(ctx, &title, false) || !s.NeedsPosterAward(ctx, &title, true) {
+		t.Fatal("only the wide card has an award layer, and neither card shows scores")
 	}
 }

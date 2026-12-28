@@ -79,14 +79,18 @@ type Service struct {
 	flights flight.Group[refreshKey, lookupResult]
 	// Publication serializes cache and catalogue writes with settings saves.
 	// Queue admission uses only qmu and never waits on database or network I/O.
-	publication sync.Mutex
-	qmu         sync.Mutex
-	generation  uint64
-	active      map[core.RatingKey]*refreshState
-	cooldown    map[string]*ProviderError
-	queue       chan core.Title
-	queued      map[core.RatingKey]core.Title
-	retryAt     map[core.RatingKey]queueRetry
+	publication  sync.Mutex
+	qmu          sync.Mutex
+	generation   uint64
+	active       map[core.RatingKey]*refreshState
+	cooldown     map[string]*ProviderError
+	queue        chan core.Title
+	queued       map[core.RatingKey]core.Title
+	retryAt      map[core.RatingKey]queueRetry
+	awardQueue   chan core.Title
+	awardQueued  map[core.RatingKey]bool
+	awardRetryAt map[core.RatingKey]queueRetry
+	awardChanged chan struct{}
 
 	backfillMu    sync.Mutex
 	backfillAfter core.RatingKey
@@ -113,6 +117,8 @@ func New(db *sql.DB, o Options) *Service {
 		db: db, o: o, queue: make(chan core.Title, 128),
 		queued: make(map[core.RatingKey]core.Title), retryAt: make(map[core.RatingKey]queueRetry),
 		active: make(map[core.RatingKey]*refreshState), cooldown: make(map[string]*ProviderError),
+		awardQueue: make(chan core.Title, awardQueueLimit), awardQueued: make(map[core.RatingKey]bool),
+		awardRetryAt: make(map[core.RatingKey]queueRetry), awardChanged: make(chan struct{}, 1),
 	}
 }
 
@@ -358,6 +364,11 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings) error {
 		s.generation++
 		clear(s.cooldown)
 		clear(s.retryAt)
+		clear(s.awardRetryAt)
+		select {
+		case s.awardChanged <- struct{}{}:
+		default:
+		}
 		s.qmu.Unlock()
 		reqmemo.Forget(ctx, fmt.Sprintf("ratings:settings:%p", s.db))
 		if s.settingsCache != nil {

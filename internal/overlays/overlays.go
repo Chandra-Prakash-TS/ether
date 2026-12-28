@@ -372,7 +372,7 @@ func (s *Service) WithTitlePage(ctx context.Context, viewer *core.User, titles [
 	wide := cfg.forLandscape()
 	status := cfg.Status || wide.Status
 	needRatings := cfg.Ratings || wide.Ratings || (status && cfg.RibbonTrigger == RibbonTriggerTopRated)
-	if needRatings && s.o.Ratings != nil {
+	if (needRatings || cfg.wantsAwards() || wide.wantsAwards()) && s.o.Ratings != nil {
 		ctx = s.o.Ratings.WithPage(ctx, titles)
 	}
 	ctx = s.withHighlights(ctx, cfg, titles)

@@ -32,12 +32,16 @@ type refreshKey struct {
 }
 
 type lookupResult struct {
-	badges    []Badge
-	checked   bool
-	backupErr *ProviderError
+	badges     []Badge
+	checked    bool
+	awardsDone bool
+	awardOnly  bool
+	backupErr  *ProviderError
 }
 
 const retryDelay = 15 * time.Minute
+
+type awardLookup struct{}
 
 // Refresh uses a current cached result when available. Concurrent work for
 // the same identity is shared with the queue, scheduler and owner rechecks.
@@ -59,18 +63,23 @@ func (s *Service) coordinate(ctx context.Context, t *core.Title, recheck, queued
 	}
 	title := *t
 	source := sourceOf(&title)
+	awards := ctx.Value(awardLookup{}) != nil
 	s.qmu.Lock()
 	if pending, exists := s.queued[t.Key]; exists {
-		if queued && source != sourceOf(&pending) {
+		if (queued || awards) && source != sourceOf(&pending) {
 			s.qmu.Unlock()
 			return nil, nil
 		}
-		if !queued {
+		if !queued && !awards {
 			s.queued[t.Key] = title
 		}
 	}
 	key := refreshKey{key: t.Key, generation: s.generation}
 	state := s.active[t.Key]
+	if awards && state != nil && state.source != source {
+		s.qmu.Unlock()
+		return nil, nil
+	}
 	if state == nil {
 		state = &refreshState{source: source}
 		s.active[t.Key] = state
@@ -98,10 +107,11 @@ func (s *Service) coordinate(ctx context.Context, t *core.Title, recheck, queued
 	result, err := s.flights.Do(ctx, key, do)
 	// An owner recheck can join a cache-only flight. In that case it still
 	// owes the owner a lookup. A shared fetch already satisfies the recheck.
-	for recheck && err == nil && !result.checked {
+	for (!awards && result.awardOnly) ||
+		err == nil && (recheck && !result.checked || awards && !result.awardsDone && result.backupErr == nil) {
 		result, err = s.flights.Do(ctx, key, do)
 	}
-	if err == nil && result.backupErr != nil && ctx.Value(maintenanceLookup{}) != nil {
+	if err == nil && result.backupErr != nil && (awards || ctx.Value(maintenanceLookup{}) != nil) {
 		err = result.backupErr
 	}
 	return result.badges, err
@@ -141,7 +151,7 @@ func (s *Service) applyCertification(ctx context.Context, key core.RatingKey, pr
 
 func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKey, cfg Settings, recheck bool) (lookupResult, error) {
 	if !s.current(key) {
-		return lookupResult{checked: true}, nil
+		return lookupResult{checked: true, awardsDone: true}, nil
 	}
 	provider := cacheProvider(cfg)
 	row, err := s.readCache(ctx, t.Key, provider)
@@ -156,9 +166,19 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 		}
 	}
 	fresh := row.fresh(cfg, source, s.o.Now())
+	awards := ctx.Value(awardLookup{}) != nil
+	awardProvider, awardKey := awardSource(cfg, t)
+	if awards {
+		if awardProvider == "" || row.awardsChecked(source) {
+			return lookupResult{badges: row.entry.Badges, awardsDone: true, awardOnly: true}, nil
+		}
+		if fresh {
+			return s.refreshKeptAward(ctx, t, key, provider, row, awardProvider, awardKey)
+		}
+	}
 	retryBackup := fresh && row.entry.BackupRetryAt != 0
 	if !recheck && fresh && (!retryBackup || s.o.Now().Unix() < row.entry.BackupRetryAt) {
-		return lookupResult{badges: row.entry.Badges}, nil
+		return lookupResult{badges: row.entry.Badges, awardsDone: row.awardsChecked(source)}, nil
 	}
 
 	entry := cacheEntry{Source: &source, Badges: []Badge{}}
@@ -167,19 +187,25 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 	skipPrimary := !recheck && retryBackup
 	if skipPrimary {
 		entry, updated = row.entry, row.updated
-	} else if primaryEligible {
+	} else if row.awardsChecked(source) {
+		entry.Award, entry.AwardsChecked = row.entry.Award, true
+	}
+	if !skipPrimary && primaryEligible {
 		reply, _, err := s.lookup(ctx, t, key, cfg.Provider, cfg.APIKey)
 		if err != nil {
 			return lookupResult{checked: true}, err
 		}
 		entry.Badges = append(entry.Badges, reply.badges...)
-		entry.Award = reply.award
+		if !entry.AwardsChecked || cfg.Provider == awardProvider {
+			entry.Award = reply.award
+		}
+		entry.AwardsChecked = entry.AwardsChecked || cfg.Provider == awardProvider
 		s.setCertification(&entry, t, reply.certification, cfg.Provider)
 	}
 
 	var backupErr *ProviderError
 	backupEligible := eligible(t, cfg.BackupProvider) &&
-		(needsBackup(cfg, entry.Badges) || s.needsPosterBackup(ctx, cfg.BackupProvider, entry.Badges))
+		(needsBackup(cfg, entry.Badges) || s.needsPosterBackup(ctx, cfg.BackupProvider, entry.Badges) || awards && cfg.BackupProvider == awardProvider)
 	if backupEligible {
 		reply, pausedUntil, err := s.lookup(ctx, t, key, cfg.BackupProvider, cfg.BackupAPIKey)
 		if err != nil {
@@ -208,13 +234,19 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 			if entry.Award == "" {
 				entry.Award = reply.award
 			}
+			if cfg.BackupProvider == awardProvider {
+				entry.AwardsChecked = true
+				if reply.award != "" {
+					entry.Award = reply.award
+				}
+			}
 		}
 	}
 	if !primaryEligible && !backupEligible {
-		return lookupResult{checked: true}, nil
+		return lookupResult{checked: true, awardsDone: true}, nil
 	}
 
-	result := lookupResult{badges: entry.Badges, checked: !skipPrimary, backupErr: backupErr}
+	result := lookupResult{badges: entry.Badges, checked: !skipPrimary, awardsDone: entry.AwardsChecked, backupErr: backupErr}
 	s.publication.Lock()
 	defer s.publication.Unlock()
 	if !s.current(key) {
@@ -225,6 +257,25 @@ func (s *Service) refreshTitle(ctx context.Context, t *core.Title, key refreshKe
 		_, err = s.applyCertification(ctx, t.Key, provider, next)
 	}
 	return result, err
+}
+
+func (s *Service) refreshKeptAward(ctx context.Context, t *core.Title, key refreshKey, cacheKey string, row cacheRow, provider, apiKey string) (lookupResult, error) {
+	reply, _, err := s.lookup(ctx, t, key, provider, apiKey)
+	if err != nil {
+		return lookupResult{badges: row.entry.Badges, awardOnly: true}, err
+	}
+	entry := row.entry
+	entry.AwardsChecked = true
+	if reply.award != "" {
+		entry.Award = reply.award
+	}
+	s.publication.Lock()
+	defer s.publication.Unlock()
+	if s.current(key) {
+		// An awards lookup does not change the score or its refresh time.
+		_, err = s.writeCache(ctx, key.key, cacheKey, row, entry, row.updated)
+	}
+	return lookupResult{badges: entry.Badges, awardsDone: true, awardOnly: true}, err
 }
 
 func hasBadge(badges []Badge, source string) bool {

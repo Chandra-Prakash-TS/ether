@@ -316,3 +316,32 @@ func TestEveryCallerInTheLineHasAConnectionComing(t *testing.T) {
 		})
 	}
 }
+
+// Whoever closes a database may replace or delete its file next, and Windows refuses that
+// while a connection has it open. An opening that the close ends hands its connection to
+// those that are closed off the request path, and the last one copies the write-ahead log.
+func TestCloseWaitsForAConnectionThatWasBeingOpened(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		over := false
+		pool := newSQLiteConns(func(ctx context.Context) (*sqliteConn, error) {
+			<-ctx.Done()
+			return nil, errors.Join(ctx.Err(), retireSQLiteConnection(func() error {
+				time.Sleep(time.Second)
+				over = true
+				return nil
+			}))
+		}, nil, 1)
+		pool.mu.Lock()
+		pool.live++
+		pool.beginOpening(&connWaiter{ready: make(chan *sqliteConn, 1), opening: true, out: true}, nil, always(false))
+		pool.mu.Unlock()
+		synctest.Wait()
+		if err := pool.close(); err != nil {
+			t.Fatal(err)
+		}
+		if !over {
+			t.Error("the close returned while a connection still had the file open")
+		}
+		time.Sleep(time.Minute) // for a closer that nobody waited for
+	})
+}

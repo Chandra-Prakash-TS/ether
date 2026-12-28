@@ -700,10 +700,13 @@ func (p *sqliteConns) close() error {
 	p.own.Wait()
 	limit := time.NewTimer(sqliteOpenEndLimit)
 	defer limit.Stop()
-	for _, ended := range []<-chan struct{}{opened, retiredSQLiteConnectionsClosed()} {
-		if ended != nil {
+	// An opening that was told to end hands its connection to those that are closed off
+	// the request path. Ask for these only when no opening is left.
+	openings := func() <-chan struct{} { return opened }
+	for _, ended := range []func() <-chan struct{}{openings, retiredSQLiteConnectionsClosed} {
+		if over := ended(); over != nil {
 			select {
-			case <-ended:
+			case <-over:
 			case <-limit.C:
 				return err
 			}

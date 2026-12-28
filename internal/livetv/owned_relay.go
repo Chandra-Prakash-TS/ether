@@ -739,7 +739,9 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// Give subsequent opening cuts a chance before escalating.
 			p.badSegments++
 			p.badMedia += seg.dur
-			if !opened && dropped < maxOpeningSkewDrops {
+			// An encoder still has to bring its first picture within this start.
+			late := !p.tl.started() && time.Since(p.created)+seg.dur > iptvStartFloor/2
+			if !opened && dropped < maxOpeningSkewDrops && !late {
 				p.mu.Lock()
 				p.droppedSkewed++
 				p.mu.Unlock()
@@ -754,8 +756,8 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// stops at that for good. Only a picture that stays broken goes
 			// to a re-encode, which conceals; that segment stays off the
 			// playlist. Before the start nobody has a picture yet: there three
-			// are enough, however short.
-			if p.badSegments >= brokenAfterSegments && (!p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
+			// are enough, however short, or one that leaves too little time.
+			if late || p.badSegments >= brokenAfterSegments && (!p.tl.started() || p.badMedia >= brokenAfterSegments*cut) {
 				p.damaged.Store(true)
 				return false
 			}
@@ -791,7 +793,8 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 }
 
 // brokenAfterSegments is how many damaged segments in a row end a copy, once
-// they also last that many targets or the channel has not started.
+// they also last that many targets or the channel has not started. A start that has
+// used half its time waits for no other.
 const brokenAfterSegments = 3
 
 // copyCutWait is how long a running copy may go without a cut while the input

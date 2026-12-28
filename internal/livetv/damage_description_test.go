@@ -158,12 +158,17 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 		name  string
 		steps []step
 		ends  bool
+		dur   time.Duration
+		at    []time.Duration // when each comes, counted from the start
 	}{
-		{"the first", []step{{bad(0), false}, {pieces[4], true}, {pieces[5], true}}, false},
-		{"the first, the next relies on it", []step{{bad(0), false}, {pieces[1], false}, {pieces[4], true}}, false},
-		{"the second", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false},
-		{"three at the start", []step{{bad(0), false}, {bad(4), false}, {bad(0), false}}, true},
-		{"three later on", []step{{pieces[0], true}, {bad(4), true}, {bad(0), true}, {bad(4), false}}, true},
+		{"the first", []step{{bad(0), false}, {pieces[4], true}, {pieces[5], true}}, false, 0, nil},
+		{"the first, the next relies on it", []step{{bad(0), false}, {pieces[1], false}, {pieces[4], true}}, false, 0, nil},
+		{"the second", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false, 0, nil},
+		{"three at the start", []step{{bad(0), false}, {bad(4), false}, {bad(0), false}}, true, 0, nil},
+		{"three later on", []step{{pieces[0], true}, {bad(4), true}, {bad(0), true}, {bad(4), false}}, true, 0, nil},
+		// Broken from the first piece on. The encoder keeps at least half of the start.
+		{"all of 2 s", []step{{bad(0), false}, {bad(4), false}}, true, 2 * time.Second, []time.Duration{1500 * time.Millisecond, 3500 * time.Millisecond}},
+		{"all of 4 s", []step{{bad(0), false}}, true, 4 * time.Second, []time.Duration{time.Second}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := testService(t, Options{Transcoder: &decoderAt{path: bin}})
@@ -171,7 +176,11 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 			info := core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{{Type: "video", Codec: "h264"}}}
 			p := s.newRelayProducer(ss, info, core.ClientCaps{}, core.Decision{Container: "mpegts", VideoCopy: true}, 2*time.Second)
 			for i, st := range tc.steps {
-				seg := &ownedSegment{ext: "ts", dur: time.Second, data: st.data, format: mediaFormat{known: true, video: "h264", width: 640, height: 360}}
+				p.created = time.Now().Add(time.Hour) // however slow this machine is
+				if tc.at != nil {
+					p.created = time.Now().Add(-tc.at[i])
+				}
+				seg := &ownedSegment{ext: "ts", dur: max(tc.dur, time.Second), data: st.data, format: mediaFormat{known: true, video: "h264", width: 640, height: 360}}
 				if aired := p.accept(seg); aired != st.aired {
 					t.Fatalf("piece %d is shown: %v", i, aired)
 				}

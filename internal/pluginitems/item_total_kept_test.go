@@ -16,15 +16,19 @@ import (
 // its list by that number: 1,025 cut the list short, and the size of the whole library
 // left empty places at its end.
 func TestAPluginListTellsItsExactTotalAtOnce(t *testing.T) {
+	// A list with limits is counted again each minute, so the minute must not turn
+	// between two of its pages.
+	now := time.Now()
+	opts := Options{Now: func() time.Time { return now }}
 	for name, open := range map[string]func(t *testing.T) *Service{
-		"one connection": func(t *testing.T) *Service { s, _ := openTestService(t, Options{}); return s },
+		"one connection": func(t *testing.T) *Service { s, _ := openTestService(t, opts); return s },
 		"file": func(t *testing.T) *Service {
 			db, err := store.Open(t.Context(), t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { db.Close() })
-			s, err := New(t.Context(), db, Options{})
+			s, err := New(t.Context(), db, opts)
 			if err != nil {
 				t.Fatal(err)
 			}

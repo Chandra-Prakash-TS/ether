@@ -51,7 +51,7 @@ func (s *Service) askProgrammePolicy(ctx context.Context, p Programme) (*broadca
 		if err == nil && title != nil {
 			copy := *title
 			tag.title = &copy
-		} else if err != nil && (store.IsUnavailable(err) || s.o.Database != nil && s.o.Database.Down()) {
+		} else if err != nil && (store.IsTemporary(err) || s.o.Database != nil && s.o.Database.Down()) {
 			return tag, err
 		}
 	}

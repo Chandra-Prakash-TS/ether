@@ -2,6 +2,8 @@ package livetv
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -82,14 +84,68 @@ type answeringCatalog struct {
 	err error
 }
 
-func (c answeringCatalog) Get(context.Context, core.RatingKey) (*core.Title, error) { return nil, c.err }
+func (c answeringCatalog) Get(context.Context, core.RatingKey) (*core.Title, error) {
+	return nil, c.err
+}
+
+// busyDatabase is what SQLite says while another writer holds the file.
+func busyDatabase(t *testing.T) error {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "busy.db")+"?_pragma=busy_timeout(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var writers [2]*sql.Conn
+	for i := range writers {
+		if writers[i], err = db.Conn(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		defer writers[i].Close()
+	}
+	if _, err := writers[0].ExecContext(t.Context(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = writers[1].ExecContext(t.Context(), "BEGIN IMMEDIATE"); err == nil {
+		t.Fatal("two writers at once")
+	}
+	return err
+}
+
+type countingPlanner struct {
+	broadcastFakePlanner
+	started *int
+}
+
+func (p countingPlanner) startPlanner(context.Context) { *p.started++ }
+func (p countingPlanner) closePlanner()                {}
+
+// What a channel asks while the database is away does not grow with its viewers: all of
+// them share one output, and only its planner asks.
+func TestOnePlannerAsksForAllViewers(t *testing.T) {
+	registry := &broadcastRegistry{}
+	defer registry.close()
+	runner, started := &broadcastFakeRunner{}, 0
+	for range 5 {
+		viewer, err := registry.acquire(t.Context(), broadcastKey{channelID: "one"}, "main", core.Decision{MaxHeight: 720}, func() (*broadcast, error) {
+			return newBroadcast(context.Background(), runner, countingPlanner{broadcastFakePlanner{plan: broadcastPlan{id: "screen"}}, &started}, smallBroadcastFormat())
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer viewer.close()
+	}
+	if started != 1 {
+		t.Fatalf("%d planners ask for five viewers of one channel", started)
+	}
+}
 
 // Nobody may see a title that is not there. One that could not be asked for is not that.
 func TestATitleThatCouldNotBeAskedForIsNotMissing(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
 		says bool
-	}{{core.ErrNotFound, true}, {syscall.ECONNREFUSED, false}} {
+	}{{core.ErrNotFound, true}, {syscall.ECONNREFUSED, false}, {busyDatabase(t), false}} {
 		s := testService(t, Options{Catalog: answeringCatalog{err: tc.err}})
 		ps := []Programme{{Item: Item{Key: core.MovieKey(1)}}}
 		if err := s.tagProgrammes(t.Context(), ps); (err == nil) != tc.says || (ps[0].policyTag != nil) != tc.says {

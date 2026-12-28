@@ -183,7 +183,7 @@ func TestDownloadWatchdogFinalizeTimeoutWithSourceErrorRetries(t *testing.T) {
 
 		fr := newFakeRunner()
 		fr.runFunc = func(ctx context.Context, cmd Command) error {
-			if !isMP4DownloadCommand(cmd.Args) {
+			if !hasArg(cmd.Args, "-movflags") {
 				return errUnhandled
 			}
 			if cmd.Stdout != nil {
@@ -223,7 +223,7 @@ func TestDownloadWatchdogLastMinuteLongFilmStallsFast(t *testing.T) {
 
 		fr := newFakeRunner()
 		fr.runFunc = func(ctx context.Context, cmd Command) error {
-			if !isMP4DownloadCommand(cmd.Args) {
+			if !hasArg(cmd.Args, "-movflags") {
 				return errUnhandled
 			}
 			if cmd.Stdout != nil {
@@ -268,7 +268,7 @@ func TestDownloadWatchdogDisabledStaysOffNearEnd(t *testing.T) {
 
 		fr := newFakeRunner()
 		fr.runFunc = func(ctx context.Context, cmd Command) error {
-			if !isMP4DownloadCommand(cmd.Args) {
+			if !hasArg(cmd.Args, "-movflags") {
 				return errUnhandled
 			}
 			out := cmd.Args[len(cmd.Args)-1]

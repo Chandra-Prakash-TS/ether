@@ -739,8 +739,9 @@ func (p *relayProducer) accept(seg *ownedSegment) bool {
 			// Give subsequent opening cuts a chance before escalating.
 			p.badSegments++
 			p.badMedia += seg.dur
-			// An encoder still has to bring its first picture within this start.
-			late := !p.tl.started() && time.Since(p.created)+seg.dur > iptvStartFloor/2
+			// While nothing is shown yet an encoder still has to bring the first picture
+			// within this start. Behind a sound piece the picture is on its way.
+			late := !opened && !p.tl.started() && time.Since(p.created)+seg.dur > iptvStartFloor/2
 			if !opened && dropped < maxOpeningSkewDrops && !late {
 				p.mu.Lock()
 				p.droppedSkewed++

@@ -168,6 +168,7 @@ func TestADamagedOpeningPieceDoesNotEndTheCopy(t *testing.T) {
 		{"three later on", []step{{pieces[0], true}, {bad(4), true}, {bad(0), true}, {bad(4), false}}, true, 0, nil},
 		// Broken from the first piece on. The encoder keeps at least half of the start.
 		{"all of 2 s", []step{{bad(0), false}, {bad(4), false}}, true, 2 * time.Second, []time.Duration{1500 * time.Millisecond, 3500 * time.Millisecond}},
+		{"the second of 4 s", []step{{pieces[0], true}, {bad(4), true}, {pieces[0], true}}, false, 4 * time.Second, []time.Duration{4 * time.Second, 8 * time.Second, 12 * time.Second}},
 		{"all of 4 s", []step{{bad(0), false}}, true, 4 * time.Second, []time.Duration{time.Second}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -228,4 +230,165 @@ func TestRowsOfAStoredHomeGoOn(t *testing.T) {
 			}
 		})
 	}
+}
+
+type homeLinkRows struct {
+	fakeRecommender
+	owner, kid core.Hub
+}
+
+func (r homeLinkRows) HomeHubs(_ context.Context, viewer *core.User, _ int) ([]core.Hub, error) {
+	if viewer.IsOwner {
+		return []core.Hub{r.owner}, nil
+	}
+	return []core.Hub{r.kid}, nil
+}
+
+func TestStoredHomeCollectionMetadataAndQueueLinks(t *testing.T) {
+	const id = "trending.week.movie"
+	kid := core.User{ID: 3, Username: "kid", MaxContentRating: "PG", AllowedLibraries: []core.LibraryID{1}}
+	film := func(n int64, name string) core.Title {
+		return core.Title{Key: core.MovieKey(n), Type: core.TypeMovie, Title: name, ContentRating: "G", Year: 2001, Released: fixedNow.AddDate(-20, 0, 0)}
+	}
+	changed, shared := film(61001, "Changed"), film(61002, "Shared")
+	first, last, ownerOnly := film(61003, "First"), film(61004, "Last"), film(61005, "Owner's choice")
+	hidden := core.Title{Key: core.ShowKey(61006), Type: core.TypeShow, Title: "Unshared", ContentRating: "TV-G", Year: 2001, Released: shared.Released}
+	row := func(items ...core.Title) core.Hub {
+		return core.Hub{ID: id, Title: "Trending", Type: core.TypeMovie, Items: items}
+	}
+	collectionKey := core.CollectionKey(61007)
+	var revision atomic.Int64
+	f := newFixture(func(d *testServerDeps) {
+		d.DisableEnrichment = true
+		setDepsAuth(d, &fakeAuth{users: map[string]core.User{"kid": kid, ownerToken: ownerUser}})
+		d.HomeCache = &testHomeCache{Revision: func(context.Context, *core.User) (experience.HomeRevision, error) {
+			n := revision.Load()
+			return experience.HomeRevision{Policy: n}, nil
+		}}
+		catalog := d.Catalog.(*fakeCatalog)
+		for _, title := range []core.Title{changed, shared, first, last, ownerOnly, hidden} {
+			catalog.titles[title.Key] = title
+		}
+		d.Catalog = batchCatalog{catalog, nil, nil, nil}
+		cols := d.Collections.(*fakeCollections)
+		cols.cols[collectionKey] = core.Collection{Key: collectionKey, Title: "Collection", Type: core.TypeMovie, ChildCount: 2}
+		cols.items[collectionKey] = []core.Title{changed, shared}
+	})
+	defer f.srv.Close()
+	// Keep the links that the row renderer gave Home before the change.
+	publish := func(viewer *core.User, h core.Hub) model.Hub {
+		t.Helper()
+		pr := ParseRequest(httptest.NewRequest(http.MethodGet, "/hubs/promoted?count=2", nil))
+		pr.User = viewer
+		ctx := withRequest(t.Context(), pr)
+		link := f.srv.renderHub(ctx, pr, hubSpec{Hub: h}, hubCtx{visible: 2})
+		if !strings.Contains(link.Key, "etherShelf=") || !strings.Contains(link.HubKey, "etherShelf=") {
+			t.Fatalf("row has no kept links: %q, %q", link.Key, link.HubKey)
+		}
+		return link
+	}
+	kidRow := publish(&kid, row(changed, shared, last))
+	ownerRow := publish(&ownerUser, row(fightClub, shared, ownerOnly))
+	collection := publish(&kid, core.Hub{ID: "collection.home.links", Key: collectionKey, Title: "Collection", Type: core.TypeMovie, Items: []core.Title{changed, shared}})
+	ask := func(t *testing.T, method, who, path string, want ...core.Title) model.MediaContainer {
+		t.Helper()
+		headers := map[string]string{"Accept": "application/json", "X-Plex-Token": who}
+		w := f.request(t, method, path, headers)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", method, path, w.Code, w.Body.String())
+		}
+		var keys []string
+		for _, title := range want {
+			keys = append(keys, title.Key.String())
+		}
+		mc := decodeShelfContainer(t, w.Body.Bytes())
+		var got []string
+		for _, item := range mc.Metadata {
+			got = append(got, item.RatingKey)
+		}
+		if !slices.Equal(got, keys) {
+			t.Errorf("%s %s: got %v, want %v", method, path, got, keys)
+		}
+		return mc
+	}
+	queue := func(uri string) string {
+		return "/playQueues?type=video&uri=" + url.QueryEscape(uri)
+	}
+	ask(t, http.MethodPost, "kid", queue(kidRow.Key), changed, shared, last)
+	changed.ContentRating = "R"
+	f.catalog.mu.Lock()
+	f.catalog.titles[changed.Key] = changed
+	f.catalog.mu.Unlock()
+	f.cols.items[collectionKey] = []core.Title{first, changed, last, shared}
+	revision.Add(1)
+	f.srv.setRecommender(&homeLinkRows{owner: row(ownerOnly, shared, last), kid: row(last, changed, shared, first)})
+
+	t.Run("collection after a rating change", func(t *testing.T) {
+		ask(t, http.MethodGet, "kid", collection.Key, first, last, shared)
+	})
+	t.Run("metadata after a rating change", func(t *testing.T) {
+		ask(t, http.MethodGet, "kid", kidRow.HubKey, shared)
+	})
+	t.Run("queue after a rating change", func(t *testing.T) {
+		ask(t, http.MethodPost, "kid", queue(kidRow.Key), last, shared, first)
+		w := f.request(t, http.MethodPost, queue(kidRow.Key)+"&X-Plex-Container-Start=0&X-Plex-Container-Size=2",
+			map[string]string{"Accept": "application/json", "X-Plex-Token": "kid"})
+		if w.Code != http.StatusOK {
+			t.Fatalf("paged queue: %d", w.Code)
+		}
+		mc := decodeJSON(t, w)
+		if mc["size"] != float64(2) || mc["playQueueTotalCount"] != float64(3) {
+			t.Errorf("paged queue: size %v, total %v, want 2 of 3", mc["size"], mc["playQueueTotalCount"])
+		}
+	})
+	t.Run("metadata from an owner's link", func(t *testing.T) {
+		link, err := url.Parse(ownerRow.HubKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		link.Path += "," + hidden.Key.String() + "," + first.Key.String()
+		ask(t, http.MethodGet, "kid", link.String(), shared, first)
+	})
+	t.Run("paged hubKey from an owner's link", func(t *testing.T) {
+		for _, page := range []struct {
+			start int
+			want  []core.Title
+		}{
+			{0, []core.Title{last, shared}},
+			{2, []core.Title{first}},
+		} {
+			path := fmt.Sprintf("%s&X-Plex-Container-Start=%d&X-Plex-Container-Size=2", ownerRow.HubKey, page.start)
+			mc := ask(t, http.MethodGet, "kid", path, page.want...)
+			if mc.TotalSize == nil || *mc.TotalSize != 3 || mc.Offset == nil || *mc.Offset != page.start {
+				t.Errorf("%s: want total 3 and offset %d, got %+v", path, page.start, mc)
+			}
+		}
+	})
+	t.Run("queue from an owner's link", func(t *testing.T) {
+		ask(t, http.MethodPost, "kid", queue(ownerRow.Key), last, shared, first)
+	})
+	_, rawQuery, _ := strings.Cut(ownerRow.Key, "?")
+	generation := shelfToken(rawQuery)
+	f.srv.shelfMu.Lock()
+	g := f.srv.shelfGenerations[generation]
+	g.expires = fixedNow.Unix() - 1
+	f.srv.shelfGenerations[generation] = g
+	f.srv.shelfMu.Unlock()
+	t.Run("expired queue", func(t *testing.T) {
+		// The memory-only renderer can still reuse this viewer's last shelf cut.
+		ask(t, http.MethodPost, ownerToken, queue(ownerRow.Key), fightClub, shared, ownerOnly)
+	})
+	t.Run("wrong queue path", func(t *testing.T) {
+		for _, uri := range []string{"/hubs/items?identifier=" + id + "&" + rawQuery, "/hubs/items/another.row?" + rawQuery} {
+			if w := f.request(t, http.MethodPost, queue(uri), nil); w.Code != http.StatusNotFound {
+				t.Errorf("%s: %d, want 404", uri, w.Code)
+			}
+		}
+	})
+	f.srv.shelfMu.Lock()
+	delete(f.srv.shelfGenerations, generation)
+	f.srv.shelfMu.Unlock()
+	t.Run("missing queue generation", func(t *testing.T) {
+		ask(t, http.MethodPost, ownerToken, queue(ownerRow.Key), ownerOnly, shared, last)
+	})
 }

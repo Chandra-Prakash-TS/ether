@@ -140,8 +140,7 @@ func (s *Server) shelfAuthorizationScope(ctx context.Context, pr *Request) (stri
 	return s.shelfScopeHash(pr, rev), true
 }
 
-// Version the scope so an older generation is a cache miss while a current
-// generation belonging to another viewer still fails authorization.
+// Version the scope so a generation of an older version is a cache miss.
 const shelfScopePrefix = "v3:"
 
 func (s *Server) shelfScopeHash(pr *Request, rev frontend.HomeRevision) string {
@@ -627,10 +626,8 @@ func shelfContainsAll(ctx context.Context, titles []frontend.Title) bool {
 	return true
 }
 
-// Registered after authentication. Missing shared generations fall through to
-// the current route's build. So does the row of a screen whose generation is of
-// another scope: Home can be shown for longer than that holds. A collection or
-// titles of another scope still fail current authorization.
+// Registered after authentication. Home links can outlast their generation
+// or scope. Fall back to the current route without the stored membership.
 func (s *Server) serveShelfGeneration(w http.ResponseWriter, r *http.Request) bool {
 	generation := shelfToken(r.URL.RawQuery)
 	if generation == "" {
@@ -647,18 +644,23 @@ func (s *Server) serveShelfGeneration(w http.ResponseWriter, r *http.Request) bo
 		}
 	}
 	scope, valid := s.shelfAuthorizationScope(r.Context(), pr)
-	if valid && g.scope != scope && g.hub.id != "" && strings.HasPrefix(r.URL.Path, "/hubs/items") {
-		return false // built for whoever asks now, with nothing of that generation (readPublishedHub)
+	address, metadata := strings.CutPrefix(r.URL.Path, "/library/metadata/")
+	if valid && g.scope != scope {
+		row := g.hub.id != "" && strings.HasPrefix(r.URL.Path, "/hubs/items")
+		metadataLink := metadata && !strings.Contains(address, "/")
+		collection := r.URL.Path == g.path && strings.HasPrefix(g.path, "/library/collections/") && strings.HasSuffix(g.path, "/children")
+		if row || metadataLink || collection {
+			return false
+		}
 	}
 	if !valid || g.scope != scope {
 		writeHTTPError(w, http.StatusNotFound)
 		return true
 	}
-	metadata := strings.HasPrefix(r.URL.Path, "/library/metadata/")
 	var requested []frontend.RatingKey
 	if metadata {
 		var err error
-		requested, err = parseKeys(strings.TrimPrefix(r.URL.Path, "/library/metadata/"))
+		requested, err = parseKeys(address)
 		if err != nil || len(requested) > total || !s.shelfContainsOrdered(r.Context(), generation, g, requested) {
 			writeHTTPError(w, http.StatusNotFound)
 			return true

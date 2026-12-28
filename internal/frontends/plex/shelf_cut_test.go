@@ -200,16 +200,11 @@ func shelfGenerationPagingInvariant(t *testing.T, collection, evidence bool) {
 	} {
 		changed := maps.Clone(headers)
 		changed[header] = value
-		// A collection's address is good for its own viewer and app only, and so are the
-		// titles a row began with. A row itself is built for whoever asks.
-		want := http.StatusOK
-		if collection {
-			want = http.StatusNotFound
-		}
-		if response := f.request(t, "GET", initial[0].Key, changed); response.Code != want {
+		// Each address falls through to the current route for this scope.
+		if response := f.request(t, "GET", initial[0].Key, changed); response.Code != http.StatusOK {
 			t.Fatalf("generation with changed %s: %d", header, response.Code)
 		}
-		if response := f.request(t, "GET", initial[0].HubKey, changed); response.Code != http.StatusNotFound {
+		if response := f.request(t, "GET", initial[0].HubKey, changed); response.Code != http.StatusOK {
 			t.Fatalf("titles of a generation with changed %s: %d", header, response.Code)
 		}
 	}

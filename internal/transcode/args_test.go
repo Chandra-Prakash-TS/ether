@@ -1001,6 +1001,40 @@ func TestColdSourceLowResolutionX265KeepsHDRWithNoLookahead(t *testing.T) {
 	mustContain(t, buildArgs(s), "-preset veryfast", "bframes=4:b-pyramid=1")
 }
 
+// An encoder on a VA-API card that is left to its own B-frames can take a whole
+// channel in without giving a picture back. A film keeps the driver's default.
+func TestLiveChannelOnAVAAPICardHasNoBFrames(t *testing.T) {
+	last := func(args []string, option string) (value string) {
+		for i, arg := range args[:len(args)-1] {
+			if arg == option {
+				value = args[i+1]
+			}
+		}
+		return value
+	}
+	for _, codec := range []string{"h264", "hevc"} {
+		for _, container := range []string{ContainerMPEGTS, ContainerFMP4} {
+			spec := runSpec{
+				Input: "http://127.0.0.1/channel.ts", LiveInput: true, Protocol: core.ProtocolHLS, SegDur: 2 * time.Second,
+				Info: core.MediaInfo{Container: "mpegts", Streams: []core.StreamInfo{
+					{Index: 0, Type: "video", Codec: "h264", Width: 1280, Height: 720, FrameRate: 60},
+					{Index: 1, Type: "audio", Codec: "aac", Channels: 2, SampleRate: 48000},
+				}},
+				Decision: core.Decision{Kind: core.DecisionTranscode, VideoCodec: codec, AudioCopy: true, AudioStream: 1, SubtitleStream: -1, Container: container},
+				Accel:    core.HWAccel{Name: AccelVAAPI, Encoders: []string{"h264_vaapi", "hevc_vaapi"}},
+			}
+			args := buildArgs(spec)
+			if last(args, "-c:v") != codec+"_vaapi" || last(args, "-bf") != "0" {
+				t.Errorf("a channel to %s in %s: encoder %q, B-frames %q, want %s_vaapi and 0", codec, container, last(args, "-c:v"), last(args, "-bf"), codec)
+			}
+			spec.LiveInput = false
+			if bf := last(buildArgs(spec), "-bf"); bf != "" {
+				t.Errorf("a film to %s in %s: B-frames %q, want the driver's default", codec, container, bf)
+			}
+		}
+	}
+}
+
 func TestLiveHTTPMatroskaAndAudioSyncArgs(t *testing.T) {
 	httpArgs := httpMuxArgs(runSpec{
 		LiveInput: true,

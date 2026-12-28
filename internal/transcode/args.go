@@ -2511,8 +2511,9 @@ func planEncodeArgs(s runSpec, pic picturePlan, enc, codec string, hwFrames bool
 	if codec == "hevc" {
 		e = append(e, "-tag:v", "hvc1")
 	}
-	liveToneMap := s.LiveInput && strings.HasSuffix(enc, "_vaapi") && pic.tonemap && s.Info.Video() != nil && s.Info.Video().FrameRate > 30
-	if liveToneMap || s.LiveInput && enc == "h264_vaapi" && PreferH264LiveRelay(s.Accel, s.Info, pic.tonemap) {
+	if s.LiveInput && strings.HasSuffix(enc, "_vaapi") {
+		// With its own B-frame default a card's driver can take every picture of
+		// a channel and give none back, depending on where the stream was joined.
 		e = append(e, "-bf", "0")
 	} else if (s.AdaptiveHLS || s.joinsWithoutReorder()) && enc != "libx264" && enc != "libx265" {
 		// Hardware presets can choose different reordering between rungs, and

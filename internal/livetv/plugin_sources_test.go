@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -362,6 +363,10 @@ func TestPluginSourceChannelsLargePaginationAndBoundedMemory(t *testing.T) {
 		t.Fatalf("got %d unique channels across %d pages, want %d", len(seen), pages, largeN)
 	}
 
+	if raceEnabled {
+		return // the race detector empties pools at will, so what a page allocates says nothing
+	}
+
 	// Warm caches and measure heap bytes allocated per page (small vs 20x larger source).
 	smallWarm, err := smallSvc.PluginSourceChannels(ctx, smallSrc.ID, false, PluginChannelsOptions{Limit: 50})
 	if err != nil || len(smallWarm.Channels) != 50 {
@@ -372,19 +377,22 @@ func TestPluginSourceChannelsLargePaginationAndBoundedMemory(t *testing.T) {
 		t.Fatalf("large warm: %v", err)
 	}
 
+	// The counter is the whole process's, and the service works beside this. The call that
+	// was least disturbed shows what a page costs.
 	measureAllocPerPage := func(s *Service, srcID, cur string) uint64 {
 		t.Helper()
-		const runs = 5
+		least := uint64(math.MaxUint64)
 		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
-		for i := 0; i < runs; i++ {
+		for range 50 {
+			runtime.ReadMemStats(&before)
 			page, err := s.PluginSourceChannels(ctx, srcID, false, PluginChannelsOptions{Limit: 50, Cursor: cur})
+			runtime.ReadMemStats(&after)
 			if err != nil || len(page.Channels) != 50 {
 				t.Fatalf("measure page (%s): len=%d err=%v", srcID, len(page.Channels), err)
 			}
+			least = min(least, after.TotalAlloc-before.TotalAlloc)
 		}
-		runtime.ReadMemStats(&after)
-		return (after.TotalAlloc - before.TotalAlloc) / runs
+		return least
 	}
 
 	smallBytes := measureAllocPerPage(smallSvc, smallSrc.ID, smallMidCursor)

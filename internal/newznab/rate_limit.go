@@ -337,11 +337,15 @@ func (c *Client) responseRateHeaders(ctx context.Context, resp *http.Response) (
 }
 
 func rateHeaderReset(raw string, now time.Time) time.Duration {
-	// Some servers send Unix seconds, others send seconds until reset.
+	// Some servers send Unix seconds or milliseconds, others send seconds
+	// until reset.
 	n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
 	if err == nil && n >= 1_000_000_000 {
-		d := time.Unix(n, 0).Sub(now)
-		return min(max(0, d), maxRateLimitPause)
+		at := time.Unix(n, 0)
+		if n >= 1_000_000_000_000 {
+			at = time.UnixMilli(n)
+		}
+		return min(max(0, at.Sub(now)), maxRateLimitPause)
 	}
 	d, _ := retryafter.Parse(raw, now, maxRateLimitPause)
 	return d

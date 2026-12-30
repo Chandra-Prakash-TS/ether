@@ -234,3 +234,41 @@ func TestAnIndexerPauseDoesNotWaitForTheWriter(t *testing.T) {
 		t.Errorf("stored until %s, %v, want two minutes", until.Sub(now), err)
 	}
 }
+
+func TestRateHeaderResetReadsEpochSecondsAndMilliseconds(t *testing.T) {
+	now := time.Date(2026, 12, 29, 20, 0, 0, 0, time.UTC)
+	reset := now.Add(time.Minute)
+	for _, tc := range []struct {
+		name, raw string
+		want      time.Duration
+	}{
+		{name: "seconds until reset", raw: "60", want: time.Minute},
+		{name: "epoch seconds", raw: fmt.Sprint(reset.Unix()), want: time.Minute},
+		{name: "epoch milliseconds", raw: fmt.Sprint(reset.UnixMilli()), want: time.Minute},
+		{name: "past epoch milliseconds", raw: fmt.Sprint(now.Add(-time.Minute).UnixMilli()), want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := rateHeaderReset(tc.raw, now); got != tc.want {
+				t.Fatalf("rateHeaderReset(%q) = %v, want %v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestExhaustedAllowanceWithMillisecondResetPausesUntilReset(t *testing.T) {
+	now := time.Date(2026, 12, 29, 20, 0, 0, 0, time.UTC)
+	c := New(testConfig("https://indexer.example"), nil, Options{Now: func() time.Time { return now }})
+	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header)}
+	resp.Header.Set("X-RateLimit-Limit", "30")
+	resp.Header.Set("X-RateLimit-Remaining", "0")
+	resp.Header.Set("X-RateLimit-Reset", fmt.Sprint(now.Add(time.Minute).UnixMilli()))
+
+	retry := c.observeRateHeaders(t.Context(), resp)
+	retryAt, err := http.ParseTime(retry)
+	if err != nil {
+		t.Fatalf("Retry-After %q: %v", retry, err)
+	}
+	if pause := retryAt.Sub(now); pause != time.Minute {
+		t.Fatalf("pause = %v, want %v", pause, time.Minute)
+	}
+}
